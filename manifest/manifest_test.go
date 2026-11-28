@@ -25,6 +25,9 @@ webhooks:
   - path: /hooks/github
     from: GitHub
     purpose: Rebuilds the public pages when their copy changes
+roles:
+  - name: admin
+    label: Administrator
 members:
   - fellowship_coordinators
 `
@@ -34,7 +37,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Port != 8080 || m.SiteHost() != "enquiries.{$DOMAIN}" || len(m.Hosts()) != 1 {
+	if m.Port != 8080 || m.SiteHost() != "enquiries.{$DOMAIN}" || len(m.Hosts()) != 1 || len(m.Roles) != 1 || m.Roles[0].Label != "Administrator" {
 		t.Fatalf("%+v", m)
 	}
 	page := m.ConnectionsPage()
@@ -68,6 +71,11 @@ func TestRefusals(t *testing.T) {
 		"missing purpose": "name: a\ntitle: A\nsubdomain: a\ndata_class: none\noutbound:\n  - host: x.org\n    data: d\n",
 		"bad name":        "name: My App\ntitle: A\nsubdomain: a\ndata_class: none\n",
 		"role as members": "name: a\ntitle: A\nsubdomain: a\ndata_class: none\nmembers: [admin]\n",
+		"user declared":   "name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: user\n    label: User\n",
+		"bad role name":   "name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: Admin\n    label: A\n",
+		"role twice":      "name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: admin\n    label: A\n  - name: admin\n    label: B\n",
+		"no label":        "name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: admin\n",
+		"quote in title":  "name: a\ntitle: 'A \"B\"'\nsubdomain: a\ndata_class: none\n",
 	} {
 		if _, err := Parse([]byte(y)); err == nil {
 			t.Errorf("%s: accepted", name)

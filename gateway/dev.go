@@ -26,8 +26,9 @@ func devIdentity(r *http.Request) (Identity, bool) {
 	if err != nil {
 		return Identity{}, false
 	}
-	email, groups, _ := strings.Cut(v, "|")
-	id, err := parse(strings.ToLower(strings.TrimSpace(email)), "", groups)
+	email, roles, _ := strings.Cut(v, "|")
+	email = strings.ToLower(strings.TrimSpace(email))
+	id, err := parse(email, email, roles)
 	if err != nil {
 		return Identity{}, false
 	}
@@ -42,8 +43,8 @@ var devPage = template.Must(template.New("dev").Parse(`<!doctype html>
 <form method="post" action="/dev/identity">
 <input type="hidden" name="next" value="{{.Next}}">
 <p><label>Email <input name="email" value="staff@example.org"></label></p>
-<p><label>Remote-Groups <input name="groups" value="user"></label></p>
-<p>The role comes first (admin, user or guest), then any groups.</p>
+<p><label>Remote-Roles <input name="roles" value="user"></label></p>
+<p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a request admitted by a network, with nobody signed in.</p>
 <p><button>Continue</button></p>
 </form>
 <form method="post" action="/dev/identity"><input type="hidden" name="clear" value="1"><button>Sign out</button></form>`))
@@ -56,7 +57,7 @@ var DevHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *ht
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("groups"))
+		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("roles"))
 		http.SetCookie(w, &http.Cookie{Name: devCookie, Value: url.QueryEscape(v), Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		next := r.FormValue("next")
 		if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {

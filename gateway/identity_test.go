@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -13,19 +14,23 @@ func TestFromRequest(t *testing.T) {
 		want    Identity
 		err     error
 	}{
-		{"user with groups", map[string][]string{
-			HeaderEmail: {"Ann@RCH.org.au"}, HeaderUser: {"ann@rch.org.au"}, HeaderGroups: {"user, Fellows ,fellows,"},
-		}, Identity{Email: "ann@rch.org.au", Name: "ann@rch.org.au", Role: RoleUser, Groups: []string{"fellows"}}, nil},
-		{"guest", map[string][]string{HeaderEmail: {"x@gmail.com"}, HeaderGroups: {"guest"}},
-			Identity{Email: "x@gmail.com", Role: RoleGuest}, nil},
+		{"user", map[string][]string{
+			HeaderEmail: {"Ann@RCH.org.au"}, HeaderUser: {"ann@rch.org.au"}, HeaderRoles: {"user"},
+		}, Identity{Email: "ann@rch.org.au", Name: "ann@rch.org.au", Roles: []string{"user"}}, nil},
+		{"several roles, tidied", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" Admin ,user,admin,"}},
+			Identity{Email: "a@x.org", Roles: []string{"admin", "user"}}, nil},
+		{"network, nobody signed in", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {"user"}},
+			Identity{Roles: []string{"user"}}, nil},
+		{"groups are ignored", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"admin"}, HeaderRoles: {"user"}},
+			Identity{Email: "a@x.org", Roles: []string{"user"}}, nil},
 		{"nothing", map[string][]string{}, Identity{}, ErrNoIdentity},
-		{"groups without email", map[string][]string{HeaderGroups: {"admin"}}, Identity{}, ErrNoIdentity},
-		{"repeated email", map[string][]string{HeaderEmail: {"a@x.org", "b@x.org"}, HeaderGroups: {"user"}}, Identity{}, ErrRepeatedHeader},
-		{"repeated groups", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"user", "admin"}}, Identity{}, ErrRepeatedHeader},
-		{"role not first", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"fellows,admin"}}, Identity{}, ErrBadRole},
-		{"empty role", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {""}}, Identity{}, ErrBadRole},
-		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@rch.org.au"}, HeaderGroups: {"user"}}, Identity{}, ErrBadEmail},
-		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderGroups: {"user"}}, Identity{}, ErrBadEmail},
+		{"an older gateway's groups alone", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderGroups: {"admin"}}, Identity{}, ErrNoIdentity},
+		{"empty roles", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" , "}}, Identity{}, ErrNoIdentity},
+		{"repeated email", map[string][]string{HeaderEmail: {"a@x.org", "b@x.org"}, HeaderRoles: {"user"}}, Identity{}, ErrRepeatedHeader},
+		{"repeated roles", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user", "admin"}}, Identity{}, ErrRepeatedHeader},
+		{"not a role name", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user,a b"}}, Identity{}, ErrBadRole},
+		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@rch.org.au"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -42,32 +47,44 @@ func TestFromRequest(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if got.Email != c.want.Email || got.Name != c.want.Name || got.Role != c.want.Role || len(got.Groups) != len(c.want.Groups) {
+			if got.Email != c.want.Email || got.Name != c.want.Name || !slices.Equal(got.Roles, c.want.Roles) {
 				t.Fatalf("got %+v, want %+v", got, c.want)
-			}
-			for i := range got.Groups {
-				if got.Groups[i] != c.want.Groups[i] {
-					t.Fatalf("groups %v, want %v", got.Groups, c.want.Groups)
-				}
 			}
 		})
 	}
 }
 
-func TestMembership(t *testing.T) {
-	admin := Identity{Email: "a@rch.org.au", Role: RoleAdmin}
-	if !admin.InGroup("admin") || !admin.InGroup("ADMIN") {
-		t.Fatal("admin role should satisfy the admin group")
+func TestHasRole(t *testing.T) {
+	admin := Identity{Email: "a@rch.org.au", Roles: []string{"admin"}}
+	if !admin.HasRole("admin") || !admin.HasRole("ADMIN") || !admin.HasRole("user") {
+		t.Fatal("an admin holds admin, and any role satisfies user")
 	}
-	u := Identity{Email: "u@sub.rch.org.au", Role: RoleUser, Groups: []string{"fellows"}}
-	if u.InGroup("admin") || u.InGroup("fellow") || !u.InGroup("fellows") {
-		t.Fatal("group match must be exact")
+	if admin.HasRole("editor") || admin.HasRole("") {
+		t.Fatal("a role must be held exactly")
 	}
-	if u.AtDomain("rch.org.au") {
-		t.Fatal("a subdomain must not match its parent domain")
+	if (Identity{Email: "a@x.org"}).HasRole("user") {
+		t.Fatal("no roles satisfies nothing")
 	}
-	if !u.AtDomain("sub.rch.org.au") {
-		t.Fatal("exact domain should match")
+	net := Identity{Roles: []string{"user"}}
+	if net.Named() || net.Domain() != "" || net.AtDomain("") {
+		t.Fatal("a network request names nobody")
+	}
+	u := Identity{Email: "u@sub.rch.org.au", Roles: []string{"user"}}
+	if u.AtDomain("rch.org.au") || !u.AtDomain("sub.rch.org.au") {
+		t.Fatal("a domain must match exactly")
+	}
+}
+
+func TestStripHeaders(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
+		r.Header.Set(h, "x")
+	}
+	StripHeaders(r)
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
+		if r.Header.Get(h) != "" {
+			t.Errorf("%s survived", h)
+		}
 	}
 }
 
@@ -83,21 +100,26 @@ func TestDevBuildAbsent(t *testing.T) {
 }
 
 func FuzzFromRequest(f *testing.F) {
-	f.Add("a@x.org", "user,a,b")
+	f.Add("a@x.org", "user,admin")
 	f.Add("a@gmail.com@rch.org.au", "admin")
-	f.Add("", "guest")
-	f.Fuzz(func(t *testing.T, email, groups string) {
+	f.Add("", "user")
+	f.Fuzz(func(t *testing.T, email, roles string) {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, email)
-		r.Header.Set(HeaderGroups, groups)
+		r.Header.Set(HeaderRoles, roles)
 		id, err := FromRequest(r)
 		if err != nil {
 			return
 		}
-		if id.Role != RoleAdmin && id.Role != RoleUser && id.Role != RoleGuest {
-			t.Fatalf("accepted role %q", id.Role)
+		if len(id.Roles) == 0 {
+			t.Fatal("accepted an identity with no role")
 		}
-		if id.Domain() == "" {
+		for _, role := range id.Roles {
+			if !RoleNameRe.MatchString(role) {
+				t.Fatalf("accepted role %q", role)
+			}
+		}
+		if id.Email != "" && id.Domain() == "" {
 			t.Fatalf("accepted address %q without a domain", id.Email)
 		}
 	})

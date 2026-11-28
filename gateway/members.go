@@ -19,7 +19,7 @@ import (
 // The gateway's members endpoint lets an app ask who is in a group when
 // nobody is signed in, as a weekly email to the group needs. Membership
 // stays in the gateway: the app reads it at the moment it needs it and keeps
-// no copy. The gateway serves it on its internal port (http://auth:8081),
+// no copy. The gateway serves it on its internal port (http://auth-members:8081),
 // reachable only over the app's own <app>_members network, which the
 // server's route renderer creates for apps whose app.yaml lists members.
 
@@ -43,7 +43,7 @@ type MembersClient struct {
 }
 
 // NewMembersClient returns a client for the gateway at baseURL, such as
-// http://auth:8081, using the app's token. Both come from the app's .env.
+// http://auth-members:8081, using the app's token. Both come from the app's .env.
 // With either empty, it returns a client whose every call returns
 // ErrMembersNotConfigured, so an app can start without the feature.
 func NewMembersClient(baseURL, token string) (*MembersClient, error) {
@@ -53,7 +53,7 @@ func NewMembersClient(baseURL, token string) (*MembersClient, error) {
 	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-		return nil, fmt.Errorf("gateway: GATEWAY_MEMBERS_URL must be the gateway's internal address, such as http://auth:8081")
+		return nil, fmt.Errorf("gateway: GATEWAY_MEMBERS_URL must be the gateway's internal address, such as http://auth-members:8081")
 	}
 	if len(token) < 32 {
 		return nil, errors.New("gateway: GATEWAY_MEMBERS_TOKEN must be at least 32 characters")

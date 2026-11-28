@@ -59,37 +59,39 @@ func newTestRouter() *Router {
 			return
 		}
 		// Proves a handler on an anonymous route sees no identity header.
-		w.Write([]byte("anon:" + r.Header.Get(gateway.HeaderEmail) + r.Header.Get(gateway.HeaderGroups)))
+		w.Write([]byte("anon:" + r.Header.Get(gateway.HeaderEmail) + r.Header.Get(gateway.HeaderRoles)))
 	}
 	rt.HandleFunc("GET /{$}", access.Public("landing page"), echo)
 	rt.HandleFunc("POST /enquire", access.Public("enquiry form"), echo)
 	rt.Handle("POST /hooks/github", access.Webhook("repository pushes"),
 		webhook.Handler(webhook.NewGitHub(hookKey), &memReplay{}, webhook.Options{}, func(w http.ResponseWriter, r *http.Request, _ []byte) { echo(w, r) }))
-	rt.HandleFunc("GET /home", access.SignedIn(), echo)
-	rt.HandleFunc("GET /apply", access.SignedInOrGuest(), echo)
-	rt.HandleFunc("GET /staff/", access.Domain("rch.org.au"), echo)
-	rt.HandleFunc("GET /admin/", access.Group("fellowship_admin"), echo)
-	rt.HandleFunc("POST /admin/{id}/note", access.Group("fellowship_admin"), echo)
+	rt.HandleFunc("GET /home", access.Role("user"), echo)
+	rt.HandleFunc("GET /reviews/", access.Role("reviewer"), echo)
+	rt.HandleFunc("GET /admin/", access.Role("admin"), echo)
+	rt.HandleFunc("POST /admin/{id}/note", access.Role("admin"), echo)
 	return rt
 }
 
-type ident struct{ email, groups string }
+type ident struct{ email, roles string }
 
 var (
-	anon   = ident{}
-	guest  = ident{"g@gmail.com", "guest"}
-	user   = ident{"u@monash.edu", "user"}
-	staff  = ident{"s@rch.org.au", "user"}
-	member = ident{"m@monash.edu", "user,fellowship_admin"}
-	admin  = ident{"a@elsewhere.org", "admin"}
+	anon     = ident{}
+	user     = ident{"u@monash.edu", "user"}
+	reviewer = ident{"r@rch.org.au", "reviewer"}
+	admin    = ident{"a@elsewhere.org", "admin"}
+	network  = ident{"", "user"}
 )
+
+// Site is the test router's site, with the roles its routes name.
+var testSite = Site{Name: "fellows", Host: "enquiries.{$DOMAIN}", Label: "Fellowship enquiries",
+	Roles: []RoleDecl{{"admin", "Administrator"}, {"reviewer", "Reviewer"}}}
 
 func do(rt http.Handler, method, path string, id ident, extra map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
-	if id.email != "" {
+	if id.roles != "" {
 		r.Header.Set(gateway.HeaderEmail, id.email)
 		r.Header.Set(gateway.HeaderUser, id.email)
-		r.Header.Set(gateway.HeaderGroups, id.groups)
+		r.Header.Set(gateway.HeaderRoles, id.roles)
 	}
 	if method != "GET" {
 		r.Header.Set("Origin", origin)
@@ -113,20 +115,20 @@ func TestAccessMatrix(t *testing.T) {
 		want         int
 	}{
 		{"GET", "/home", anon, 401},
-		{"GET", "/home", guest, 403},
 		{"GET", "/home", user, 200},
-		{"GET", "/apply", guest, 200},
-		{"GET", "/apply", anon, 401},
-		{"GET", "/staff/rota", staff, 200},
-		{"GET", "/staff/rota", user, 403},
-		{"GET", "/staff/rota", admin, 403},
-		{"GET", "/admin/", member, 200},
-		{"GET", "/admin/", staff, 403},
-		{"GET", "/admin/", guest, 403},
-		{"POST", "/admin/7/note", member, 200},
+		{"GET", "/home", admin, 200},
+		{"GET", "/home", reviewer, 200},
+		{"GET", "/home", network, 403},
+		{"GET", "/reviews/3", reviewer, 200},
+		{"GET", "/reviews/3", admin, 403},
+		{"GET", "/reviews/3", user, 403},
+		{"GET", "/admin/", admin, 200},
+		{"GET", "/admin/", user, 403},
+		{"GET", "/admin/", reviewer, 403},
+		{"POST", "/admin/7/note", admin, 200},
 		{"GET", "/", anon, 200},
 		{"GET", "/healthz", anon, 200},
-		{"GET", "/nowhere", member, 404},
+		{"GET", "/nowhere", admin, 404},
 	}
 	for _, c := range cases {
 		w := do(rt, c.method, c.path, c.who, nil)
@@ -150,8 +152,8 @@ func TestRepeatedHeaderRefused(t *testing.T) {
 	rt := newTestRouter()
 	r := httptest.NewRequest("GET", "/home", nil)
 	r.Header.Add(gateway.HeaderEmail, "u@monash.edu")
-	r.Header.Add(gateway.HeaderGroups, "user")
-	r.Header.Add(gateway.HeaderGroups, "admin")
+	r.Header.Add(gateway.HeaderRoles, "user")
+	r.Header.Add(gateway.HeaderRoles, "admin")
 	w := httptest.NewRecorder()
 	rt.ServeHTTP(w, r)
 	if w.Code != 401 {
@@ -162,7 +164,7 @@ func TestRepeatedHeaderRefused(t *testing.T) {
 func TestCrossSiteWrites(t *testing.T) {
 	rt := newTestRouter()
 	foreign := map[string]string{"Origin": "https://other.example.org"}
-	if w := do(rt, "POST", "/admin/7/note", member, foreign); w.Code != 403 {
+	if w := do(rt, "POST", "/admin/7/note", admin, foreign); w.Code != 403 {
 		t.Errorf("gated write from a sibling: %d", w.Code)
 	}
 	if w := do(rt, "POST", "/enquire", anon, foreign); w.Code != 403 {
@@ -198,11 +200,11 @@ func TestRegistrationMistakesPanic(t *testing.T) {
 	mustPanic("zero level", func() { New(Options{PublicOrigin: origin}).HandleFunc("GET /x", access.Level{}, h) })
 	mustPanic("two levels one path", func() {
 		rt := New(Options{PublicOrigin: origin})
-		rt.HandleFunc("GET /x", access.SignedIn(), h)
+		rt.HandleFunc("GET /x", access.Role("user"), h)
 		rt.HandleFunc("POST /x", access.Public("form"), h)
 	})
-	mustPanic("host in pattern", func() { New(Options{PublicOrigin: origin}).HandleFunc("GET example.org/x", access.SignedIn(), h) })
-	mustPanic("reserved dev path", func() { New(Options{PublicOrigin: origin}).HandleFunc("GET /dev/x", access.SignedIn(), h) })
+	mustPanic("host in pattern", func() { New(Options{PublicOrigin: origin}).HandleFunc("GET example.org/x", access.Role("user"), h) })
+	mustPanic("reserved dev path", func() { New(Options{PublicOrigin: origin}).HandleFunc("GET /dev/x", access.Role("user"), h) })
 	mustPanic("no origin", func() { New(Options{}) })
 }
 
@@ -213,17 +215,19 @@ func TestDevRouteAbsent(t *testing.T) {
 }
 
 func TestCaddySnippet(t *testing.T) {
-	out, err := newTestRouter().Caddy(Site{Name: "fellows", Host: "enquiries.{$DOMAIN}"})
+	out, err := newTestRouter().Caddy(testSite)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"enquiries.{$DOMAIN} {",
 		"path /admin /admin/*",
-		`import protected_groups "fellowship_admin" fellows:8080`,
-		`import protected_domains "rch.org.au" fellows:8080`,
-		"import protected_open fellows:8080",
-		"import protected fellows:8080",
+		`# scaffold-app-label: "Fellowship enquiries"`,
+		`# scaffold-roles: admin "Administrator" reviewer "Reviewer"`,
+		`import role "fellows" "admin" fellows:8080`,
+		`import role "fellows" "reviewer" fellows:8080`,
+		`import role "fellows" "user" fellows:8080`,
+		`import role_gate "fellows" "user"`,
 		"import strip_public",
 		"# scaffold-lint: open-path -- /: landing page",
 		"# scaffold-lint: open-path -- /hooks/github: a signed webhook from repository pushes",
@@ -255,7 +259,7 @@ func TestCaddyRefusesAmbiguousPrefixes(t *testing.T) {
 	rt := New(Options{PublicOrigin: origin})
 	h := func(http.ResponseWriter, *http.Request) {}
 	rt.HandleFunc("GET /p/{id}", access.Public("profile pages"), h)
-	rt.HandleFunc("GET /p/{id}/edit", access.SignedIn(), h)
+	rt.HandleFunc("GET /p/{id}/edit", access.Role("user"), h)
 	if _, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}"}); err == nil {
 		t.Fatal("expected an error: Caddy cannot tell these two apart")
 	}
@@ -281,14 +285,16 @@ func TestCaddyPaths(t *testing.T) {
 }
 
 func TestCaddyMembersMarker(t *testing.T) {
-	out, err := newTestRouter().Caddy(Site{Name: "fellows", Host: "x.{$DOMAIN}", MemberGroups: []string{"coordinators", "leads"}})
+	s := testSite
+	s.MemberGroups = []string{"coordinators", "leads"}
+	out, err := newTestRouter().Caddy(s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "# scaffold-members: coordinators leads -- ") {
 		t.Fatalf("no marker:\n%s", out)
 	}
-	plain, _ := newTestRouter().Caddy(Site{Name: "fellows", Host: "x.{$DOMAIN}"})
+	plain, _ := newTestRouter().Caddy(testSite)
 	if strings.Contains(plain, "scaffold-members") {
 		t.Fatal("a marker without member groups")
 	}
@@ -311,7 +317,7 @@ func TestConcurrentRequests(t *testing.T) {
 			t.Fatal("registering after serving must panic")
 		}
 	}()
-	rt.HandleFunc("GET /late", access.SignedIn(), func(http.ResponseWriter, *http.Request) {})
+	rt.HandleFunc("GET /late", access.Role("user"), func(http.ResponseWriter, *http.Request) {})
 }
 
 func TestWebhookRoutesMustVerify(t *testing.T) {
@@ -362,5 +368,25 @@ func TestAllPublicSiteCarriesPublicMarker(t *testing.T) {
 	}
 	if strings.Contains(out, "open-path") {
 		t.Fatal("an all-public site needs no open-path markers")
+	}
+}
+
+func TestCaddyRoleDeclarations(t *testing.T) {
+	undeclared := testSite
+	undeclared.Roles = []RoleDecl{{"admin", "Administrator"}}
+	if _, err := newTestRouter().Caddy(undeclared); err == nil || !strings.Contains(err.Error(), "reviewer") {
+		t.Fatalf("a route needing an undeclared role: %v", err)
+	}
+	rt := New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /admin", access.Role("admin"), func(http.ResponseWriter, *http.Request) {})
+	if _, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{"admin", "Administrator"}}}); err == nil {
+		t.Fatal("a site with role routes but none for user must be refused, as the renderer refuses it")
+	}
+	for _, bad := range []RoleDecl{{"user", "User"}, {"Admin", "A"}, {"admin", ""}, {"admin", `say "hi"`}} {
+		s := testSite
+		s.Roles = append([]RoleDecl{bad}, testSite.Roles...)
+		if _, err := newTestRouter().Caddy(s); err == nil {
+			t.Errorf("declaration %+v accepted", bad)
+		}
 	}
 }
