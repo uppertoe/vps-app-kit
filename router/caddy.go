@@ -23,9 +23,24 @@ type Site struct {
 	// "scaffold-members" marker, from which the server's route renderer
 	// creates the app's private network to the gateway.
 	MemberGroups []string
+	// Label is the name the gateway's admin pages show for the app
+	// (app.yaml's title).
+	Label string
+	// Roles are the app's roles beyond user (app.yaml's roles). Every role
+	// a route needs, other than user, must be declared here.
+	Roles []RoleDecl
 }
 
-var siteNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+// RoleDecl is one declared role.
+type RoleDecl struct {
+	Name  string
+	Label string
+}
+
+var (
+	siteNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	roleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+)
 
 // caddyMatch is one generated handle block.
 type caddyMatch struct {
@@ -109,17 +124,51 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	// The server's route renderer requires every site to declare who may
 	// reach it: a site with a gate marks each open block with an open-path
 	// marker; a site with no gate at all carries one public marker.
-	gated := false
+	gated, hasUser := false, false
+	declared := map[string]bool{}
+	for _, r := range site.Roles {
+		if !roleNameRe.MatchString(r.Name) || r.Name == "user" {
+			return "", fmt.Errorf("router: declared role %q must be a role name other than user", r.Name)
+		}
+		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "\"{}\r\n") {
+			return "", fmt.Errorf("router: role %q needs a one-line label without quotes or braces", r.Name)
+		}
+		declared[r.Name] = true
+	}
 	var reasons []string
 	for _, m := range matches {
 		if m.level.Anonymous() {
 			reasons = append(reasons, m.level.Reason())
-		} else {
-			gated = true
+			continue
 		}
+		gated = true
+		role := m.level.RoleName()
+		if role == "user" {
+			hasUser = true
+		} else if !declared[role] {
+			return "", fmt.Errorf("router: %s needs the role %q, which app.yaml does not declare under roles", m.from[0], role)
+		}
+	}
+	if gated && !hasUser {
+		// The gateway's manifest needs the user role on every app.
+		return "", fmt.Errorf("router: the app has role routes but none needs the user role; give at least one route access.Role(\"user\")")
 	}
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
+	} else {
+		if site.Label != "" {
+			if strings.ContainsAny(site.Label, "\"{}\r\n") {
+				return "", fmt.Errorf("router: app label %q must be one line without quotes or braces", site.Label)
+			}
+			w(0, fmt.Sprintf("# scaffold-app-label: %q", site.Label))
+		}
+		if len(site.Roles) > 0 {
+			var decl []string
+			for _, r := range site.Roles {
+				decl = append(decl, fmt.Sprintf("%s %q", r.Name, r.Label))
+			}
+			w(0, "# scaffold-roles: "+strings.Join(decl, " "))
+		}
 	}
 	w(0, site.Host+" {")
 	for i, m := range matches {
@@ -134,15 +183,17 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			}
 			w(2, "# scaffold-lint: open-path -- "+strings.Join(m.paths, " ")+": "+reason)
 		}
-		for _, line := range m.level.CaddyLines(upstream, rt.opts.MaxWebhookBody) {
+		for _, line := range m.level.CaddyLines(site.Name, upstream, rt.opts.MaxWebhookBody) {
 			w(2, line)
 		}
 		w(1, "}")
 	}
-	w(1, "# Any path the app did not register.")
+	w(1, "# Any path the app did not register: answered 404 by Caddy, so nothing")
+	w(1, "# undeclared reaches the app. On a site with roles it is answered only")
+	w(1, "# to a holder of the user role, as the renderer requires of a catch-all.")
 	w(1, "handle {")
 	if gated {
-		w(2, "# scaffold-lint: open-path -- every other path: answered 404 by Caddy, nothing reaches the app")
+		w(2, fmt.Sprintf("import role_gate %q %q", site.Name, "user"))
 	}
 	w(2, "respond 404")
 	w(1, "}")

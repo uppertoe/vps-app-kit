@@ -7,13 +7,12 @@ import (
 )
 
 func TestAllowsMatrix(t *testing.T) {
-	admin := gateway.Identity{Email: "boss@elsewhere.org", Role: gateway.RoleAdmin}
-	staff := gateway.Identity{Email: "ann@rch.org.au", Role: gateway.RoleUser}
-	member := gateway.Identity{Email: "bob@monash.edu", Role: gateway.RoleUser, Groups: []string{"fellows"}}
-	other := gateway.Identity{Email: "cat@monash.edu", Role: gateway.RoleUser}
-	guest := gateway.Identity{Email: "dan@gmail.com", Role: gateway.RoleGuest}
-	guestAtDomain := gateway.Identity{Email: "eve@rch.org.au", Role: gateway.RoleGuest}
-	guestInGroup := gateway.Identity{Email: "fay@gmail.com", Role: gateway.RoleGuest, Groups: []string{"fellows"}}
+	user := gateway.Identity{Email: "ann@rch.org.au", Roles: []string{"user"}}
+	admin := gateway.Identity{Email: "boss@rch.org.au", Roles: []string{"admin"}}
+	both := gateway.Identity{Email: "cat@rch.org.au", Roles: []string{"user", "admin"}}
+	editor := gateway.Identity{Email: "dan@monash.edu", Roles: []string{"editor"}}
+	network := gateway.Identity{Roles: []string{"user"}}
+	none := gateway.Identity{Email: "eve@rch.org.au"}
 
 	type row struct {
 		id   gateway.Identity
@@ -23,45 +22,44 @@ func TestAllowsMatrix(t *testing.T) {
 		level Level
 		rows  []row
 	}{
-		{SignedIn(), []row{{admin, true}, {staff, true}, {member, true}, {guest, false}, {guestInGroup, false}}},
-		{SignedInOrGuest(), []row{{staff, true}, {guest, true}, {guestInGroup, true}}},
-		{Domain("rch.org.au"), []row{{staff, true}, {admin, false}, {member, false}, {guestAtDomain, false}}},
-		{Group("fellows"), []row{{member, true}, {guestInGroup, true}, {staff, false}, {admin, false}, {guest, false}}},
-		{Group("admin"), []row{{admin, true}, {staff, false}}},
-		{DomainOrGroup([]string{"rch.org.au"}, []string{"fellows"}), []row{
-			{staff, true}, {member, true}, {guestInGroup, true}, {guestAtDomain, false}, {other, false}, {admin, false},
-		}},
-		{Public("landing page"), []row{{staff, false}}},
-		{Webhook("github pushes"), []row{{staff, false}}},
+		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {none, false}}},
+		{Role("admin"), []row{{admin, true}, {both, true}, {user, false}, {editor, false}, {network, false}}},
+		{Role("Editor"), []row{{editor, true}, {admin, false}}},
+		{Public("landing page"), []row{{user, false}}},
+		{Webhook("github pushes"), []row{{user, false}}},
 	}
 	for _, c := range cases {
 		for _, r := range c.rows {
 			if got := c.level.Allows(r.id); got != r.want {
-				t.Errorf("%s allows %s (%s): got %v, want %v", c.level, r.id.Email, r.id.Role, got, r.want)
+				t.Errorf("%s allows %q %v: got %v, want %v", c.level, r.id.Email, r.id.Roles, got, r.want)
 			}
 		}
 	}
 }
 
+func TestCaddyLines(t *testing.T) {
+	got := Role("admin").CaddyLines("block-skills", "block-skills:8080", 0)
+	if len(got) != 1 || got[0] != `import role "block-skills" "admin" block-skills:8080` {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestZeroLevelIsInvalid(t *testing.T) {
 	var l Level
-	if l.Valid() || l.Allows(gateway.Identity{Email: "a@x.org", Role: gateway.RoleAdmin}) {
+	if l.Valid() || l.Allows(gateway.Identity{Email: "a@x.org", Roles: []string{"admin"}}) {
 		t.Fatal("the zero level must admit nobody")
 	}
 }
 
 func TestConstructorsRefuseBadInput(t *testing.T) {
 	bad := map[string]func(){
-		"empty reason":     func() { Public("") },
-		"brace in reason":  func() { Public("see {x}") },
-		"newline":          func() { Webhook("a\nb") },
-		"role as group":    func() { Group("user") },
-		"guest as group":   func() { Group("guest") },
-		"no groups":        func() { Group() },
-		"bad group":        func() { Group("a b") },
-		"quote in group":   func() { Group(`a"`) },
-		"bad domain":       func() { Domain("rch") },
-		"domain with path": func() { Domain("rch.org.au/x") },
+		"empty reason":    func() { Public("") },
+		"brace in reason": func() { Public("see {x}") },
+		"newline":         func() { Webhook("a\nb") },
+		"empty role":      func() { Role("") },
+		"space in role":   func() { Role("a b") },
+		"quote in role":   func() { Role(`a"`) },
+		"leading hyphen":  func() { Role("-admin") },
 	}
 	for name, f := range bad {
 		t.Run(name, func(t *testing.T) {

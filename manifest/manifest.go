@@ -51,6 +51,10 @@ type Manifest struct {
 	Email *Email `yaml:"email"`
 	// Webhooks lists every service that sends the app signed deliveries.
 	Webhooks []Webhook `yaml:"webhooks"`
+	// Roles declares the app's roles beyond user, which every app has. The
+	// gateway's admin pages show each role by its label and decide who
+	// holds it. A route needs a role with access.Role(name).
+	Roles []RoleDecl `yaml:"roles"`
 	// Members lists the gateway groups whose members the app reads when
 	// nobody is signed in, such as for a weekly email to a group. The
 	// server's route renderer gives the app a private network to the
@@ -61,6 +65,12 @@ type Manifest struct {
 	// fails on an undeclared one, so a library that brings its own network
 	// client or runs programs is seen in review.
 	Libraries []Library `yaml:"libraries"`
+}
+
+// RoleDecl is one role the app declares.
+type RoleDecl struct {
+	Name  string `yaml:"name"`
+	Label string `yaml:"label"`
 }
 
 // Library is one direct third-party dependency.
@@ -92,8 +102,9 @@ type Webhook struct {
 }
 
 var (
-	nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	roleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	hostRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	// The docs-site contract refuses secret-shaped setting names and GUIDs;
 	// manifest text is published there, so it is refused here first.
 	secretNameRe = regexp.MustCompile(`[A-Z0-9_]*_(TOKEN|SECRET|PASSWORD|PASS|KEY)\b`)
@@ -135,6 +146,24 @@ func (m *Manifest) validate() error {
 	}
 	if strings.TrimSpace(m.Title) == "" {
 		bad("title is required")
+	}
+	if strings.ContainsAny(m.Title, "\"{}\r\n") {
+		bad("title must be one line without quotes or braces, since the Caddy snippet carries it")
+	}
+	seenRole := map[string]bool{}
+	for i, r := range m.Roles {
+		switch {
+		case !roleNameRe.MatchString(r.Name):
+			bad("roles[%d]: name %q must be lower-case letters, digits, - and _", i, r.Name)
+		case r.Name == "user":
+			bad("roles[%d]: every app has the user role; declare only the others", i)
+		case seenRole[r.Name]:
+			bad("roles[%d]: %q is declared twice", i, r.Name)
+		}
+		seenRole[r.Name] = true
+		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "\"{}\r\n") {
+			bad("roles[%d]: label %q must be one line without quotes or braces", i, r.Label)
+		}
 	}
 	switch m.DataClass {
 	case DataNone, DataPersonal, DataHealth:

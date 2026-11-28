@@ -1,13 +1,15 @@
 // Command kitgate tests an app's access rules through the real sign-in chain.
 //
 // Given the app's image, it reads the app's own route list and generated
-// Caddy snippet from the image, then starts the production Caddy with the
-// gateway's guard snippets, the published gateway image, a feed that puts one
-// test user in every group the routes use, and the app. It signs in for real,
-// reading each one-time code from the gateway's log, and requests every route
-// as each kind of person. Each route must admit exactly the people its access
-// level names, and must refuse path variants, forged identity headers and
-// cross-site writes.
+// Caddy snippet from the image, renders the snippet with the scaffold's route
+// renderer (which also writes the app-roles manifest the gateway reads), then
+// starts the production Caddy with the gateway's guard snippets, the published
+// gateway image and the app. An administrator signs in and gives each role the
+// routes use to its own test person, as the gateway's admin pages do on a
+// server. Every person signs in for real, reading each one-time code from the
+// gateway's log, and requests every route. Each route must admit exactly the
+// holders of its role, and must refuse path variants, forged identity headers
+// and cross-site writes.
 //
 //	kitgate -image app:ci
 //
@@ -40,11 +42,11 @@ import (
 // The versions under test. Renovate keeps the image digests current; the
 // guard snippets come from the gateway's repository at the commit named here.
 const (
-	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:d2dd0bea3ad0bbae8243d30ea7fbb85a29aca669f690c9bbb9bad7e4a01d94a7"
-	defaultGatewayRef   = "e4390c3f9affd51f1c9a608ea17fb6409c9f6bf2"
+	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:1d892d3fd81e580d0ab5a468db4ea0559472f60fc23542187056b998ec10b532"
+	defaultGatewayRef   = "4a7862e5ef19581ae972b3492e0b31b2fbc1ff58"
 	// The scaffold commit whose route renderer must accept the app's snippet,
 	// as the server repo's render will. Keep it at vps-base-template's main.
-	defaultScaffoldRef = "f7c9dea7dad7b397a7263071754489439efedf90"
+	defaultScaffoldRef = "e96d3178a27225752b7499d664d08cae4aa9b50c"
 	defaultCaddyImage  = "caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5"
 	domain             = "e2e.test"
 	project            = "kitgate"
@@ -96,9 +98,8 @@ type route struct {
 }
 
 type level struct {
-	kind    string // public webhook signedin open domain group either
-	domains []string
-	groups  []string
+	kind string // public, webhook, role or unknown
+	role string // for a role level, the role it needs
 }
 
 func parseLevel(s string) level {
@@ -107,17 +108,10 @@ func parseLevel(s string) level {
 		return level{kind: "public"}
 	case strings.HasPrefix(s, "webhook"):
 		return level{kind: "webhook"}
-	case s == "signed in":
-		return level{kind: "signedin"}
-	case s == "signed in or guest":
-		return level{kind: "open"}
-	case strings.HasPrefix(s, "domain ") && strings.Contains(s, " or group "):
-		d, g, _ := strings.Cut(strings.TrimPrefix(s, "domain "), " or group ")
-		return level{kind: "either", domains: strings.Fields(d), groups: strings.Fields(g)}
-	case strings.HasPrefix(s, "domain "):
-		return level{kind: "domain", domains: strings.Fields(strings.TrimPrefix(s, "domain "))}
-	case strings.HasPrefix(s, "group "):
-		return level{kind: "group", groups: strings.Fields(strings.TrimPrefix(s, "group "))}
+	case strings.HasPrefix(s, "role "):
+		if f := strings.Fields(strings.TrimPrefix(s, "role ")); len(f) == 1 {
+			return level{kind: "role", role: f[0]}
+		}
 	}
 	return level{kind: "unknown"}
 }
@@ -143,52 +137,22 @@ func concrete(p string) string {
 // --- people -----------------------------------------------------------------
 
 type person struct {
-	name   string
-	email  string
-	role   string // admin, user, guest, or "" for anonymous
-	groups []string
-	b      *browser
+	name  string
+	email string // "" for anonymous
+	// role is the one role this person holds in the app, or "" for a
+	// signed-in person the administrator has given no role.
+	role string
+	b    *browser
 }
 
+// admitted reports whether the route's level admits this person. Any role
+// satisfies the user role, as the gateway's own check does.
 func (p *person) admitted(l level) bool {
-	if p.role == "" {
-		return l.kind == "public" || l.kind == "webhook"
-	}
-	at := p.email[strings.LastIndex(p.email, "@")+1:]
-	inDomain := func() bool {
-		for _, d := range l.domains {
-			if d == at {
-				return p.role != "guest"
-			}
-		}
-		return false
-	}
-	inGroup := func() bool {
-		for _, g := range l.groups {
-			if g == "admin" && p.role == "admin" {
-				return true
-			}
-			for _, mine := range p.groups {
-				if g == mine {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	switch l.kind {
 	case "public", "webhook":
 		return true
-	case "signedin":
-		return p.role == "admin" || p.role == "user"
-	case "open":
-		return true
-	case "domain":
-		return inDomain()
-	case "group":
-		return inGroup()
-	case "either":
-		return inDomain() || inGroup()
+	case "role":
+		return p.role != "" && (p.role == l.role || l.role == "user")
 	}
 	return false
 }
@@ -197,6 +161,10 @@ func (p *person) admitted(l level) bool {
 
 type tester struct {
 	service      string
+	app          string // the app's name in the gateway's role manifest
+	roles        []string
+	appRoles     string // the rendered app-roles manifest
+	authCaddy    string
 	memberGroups []string
 	dir          string
 	appHost      string
@@ -235,7 +203,7 @@ func (t *tester) logs(service string) string {
 }
 
 func (t *tester) printLogs() {
-	for _, s := range []string{"auth", "caddy", "app", "feed"} {
+	for _, s := range []string{"auth", "caddy", t.service} {
 		lines := strings.Split(strings.TrimSpace(t.logs(s)), "\n")
 		if len(lines) > 40 {
 			lines = lines[len(lines)-40:]
@@ -258,7 +226,8 @@ func dockerRun(args ...string) (string, error) {
 var (
 	membersRe  = regexp.MustCompile(`(?m)^# scaffold-members: ([a-z0-9_ -]+?) --`)
 	siteRe     = regexp.MustCompile(`(?m)^([a-z0-9-]+)\.\{\$DOMAIN\} \{$`)
-	upstreamRe = regexp.MustCompile(`(?m)(?:reverse_proxy|import protected\S*)(?: "[^"]*")* ([a-z0-9-]+):(\d+)\b`)
+	upstreamRe = regexp.MustCompile(`(?m)(?:reverse_proxy|import role)(?: "[^"]*")* ([a-z0-9-]+):(\d+)\b`)
+	appRe      = regexp.MustCompile(`(?m)^\s*import role "([a-z0-9_-]+)"`)
 )
 
 func (t *tester) run() error {
@@ -283,67 +252,129 @@ func (t *tester) run() error {
 		t.memberGroups = strings.Fields(mm[1])
 	}
 
-	// Who to test as, from what the routes use.
-	domains, groups := map[string]bool{}, map[string]bool{}
-	hasOpen := false
+	if m := appRe.FindStringSubmatch(snippet); m != nil {
+		t.app = m[1]
+	}
+
+	// Who to test as: one holder for each role the routes use, a signed-in
+	// person with no role in the app, and nobody at all.
+	used := map[string]bool{}
 	for _, r := range t.routes {
 		l := parseLevel(r.level)
-		for _, d := range l.domains {
-			domains[d] = true
+		if l.kind == "unknown" {
+			return fmt.Errorf("the route table has a level kitgate does not know: %q", r.level)
 		}
-		for _, g := range l.groups {
-			if g != "admin" {
-				groups[g] = true
-			}
+		if l.kind == "role" {
+			used[l.role] = true
 		}
-		hasOpen = hasOpen || l.kind == "open"
 	}
-	for _, g := range t.memberGroups {
-		groups[g] = true
+	t.roles = sorted(used)
+	if len(t.roles) > 0 && t.app == "" {
+		return errors.New("the routes need roles, but the snippet names no app in an import role guard")
 	}
-	staffDomain := "example.org"
-	if len(domains) > 0 {
-		staffDomain = sorted(domains)[0]
+	t.people = []*person{{name: "anonymous"}}
+	for _, role := range t.roles {
+		t.people = append(t.people, &person{name: "holder of " + role, email: role + "-holder@example.org", role: role})
 	}
-	allowed := map[string]bool{"example.org": true, "example.net": true}
-	for d := range domains {
-		allowed[d] = true
-	}
-	t.people = []*person{
-		{name: "anonymous"},
-		{name: "staff at " + staffDomain, email: "staff@" + staffDomain, role: "user"},
-		{name: "user at another domain", email: "visitor@example.net", role: "user"},
-		{name: "member of every group", email: "member@example.net", role: "user", groups: sorted(groups)},
-		{name: "gateway admin", email: "boss@example.net", role: "admin"},
-	}
-	if hasOpen {
-		t.people = append(t.people, &person{name: "guest", email: "stranger@guests.example", role: "guest"})
+	if len(t.roles) > 0 {
+		t.people = append(t.people, &person{name: "signed in with no role in the app", email: "outsider@example.net"})
 	}
 
+	authCaddy, err := fetch("https://raw.githubusercontent.com/uppertoe/vps-scaffold-auth/" + *gatewayRef + "/deploy/auth.caddy")
+	if err != nil {
+		return fmt.Errorf("fetching the gateway's guard snippets: %w", err)
+	}
+	// A server's copy marks the sign-in site public, as the renderer requires
+	// of every site; the gateway's own copy leaves that to the server.
+	if !strings.Contains(authCaddy, "# scaffold-lint: public -- the sign-in service") {
+		authCaddy = strings.Replace(authCaddy, "\nauth.{$DOMAIN} {", "\n# scaffold-lint: public -- the sign-in service itself\nauth.{$DOMAIN} {", 1)
+	}
+	t.authCaddy = authCaddy
 	t.checkRender(snippet, service)
+	if t.appRoles == "" && len(t.roles) > 0 {
+		return errors.New("the render wrote no app-roles manifest, so the gateway would know none of the app's roles")
+	}
 
-	if err := t.writeStack(snippet, service, sorted(allowed), sorted(groups), hasOpen); err != nil {
+	if err := t.writeStack(snippet, service); err != nil {
 		return err
 	}
-	fmt.Println("kitgate: starting Caddy, the gateway, the feed and", *image)
+	fmt.Println("kitgate: starting Caddy, the gateway and", *image)
 	if err := t.compose("up", "-d", "--wait", "--wait-timeout", "120"); err != nil {
 		return err
 	}
 	t.started = time.Now()
 
 	t.testAnonymous()
-	if len(groups) > 0 || len(t.memberGroups) > 0 {
-		// The gateway fills groups from their feeds a minute after it starts,
-		// and a person's groups are read when they sign in.
-		if wait := 70*time.Second - time.Since(t.started); wait > 0 {
-			fmt.Printf("kitgate: waiting %s for the gateway's first group sync\n", wait.Round(time.Second))
-			time.Sleep(wait)
+	if len(t.roles) > 0 || len(t.memberGroups) > 0 {
+		if err := t.administer(); err != nil {
+			return fmt.Errorf("giving the app's roles: %w", err)
 		}
 	}
 	for _, p := range t.people[1:] {
 		t.testPerson(p)
 	}
 	t.testMembers()
+	return nil
+}
+
+// administer signs the gateway's administrator in and makes the changes an
+// owner makes on a server: each role the routes use goes to its own person,
+// and each group the app reads members of becomes a list holding one member.
+// The administrator signs in before any role is given, because the sign-in
+// page declines an address early when a role is held only by domain groups.
+func (t *tester) administer() error {
+	boss := &person{name: "gateway administrator", email: "boss@admins.example", b: newBrowser()}
+	start := ""
+	for _, rt := range t.routes {
+		if parseLevel(rt.level).kind == "role" && rt.method == "GET" {
+			start = concrete(rt.path)
+			break
+		}
+	}
+	if start == "" {
+		start = "/kitgate-unregistered"
+	}
+	fmt.Println("kitgate: signing in as the gateway's administrator to give the app's roles")
+	if err := t.signIn(boss, start); err != nil {
+		return err
+	}
+	authHost := "https://auth." + domain
+	page, err := boss.b.do("GET", authHost+"/admin/groups/new", "", nil, nil)
+	if err != nil {
+		return err
+	}
+	csrf := hidden(page.body).Get("csrf")
+	if csrf == "" {
+		return fmt.Errorf("no form token on the gateway's new-group page (%d)", page.status)
+	}
+	post := func(path string, form url.Values) (reply, error) {
+		form.Set("csrf", csrf)
+		return boss.b.do("POST", authHost+path, "", form, map[string]string{"Origin": authHost, "Sec-Fetch-Site": "same-origin"})
+	}
+	for _, g := range t.memberGroups {
+		if r, err := post("/admin/groups", url.Values{"name": {g}, "label": {"Kitgate " + g}}); err != nil || r.status >= 400 {
+			return fmt.Errorf("creating the list %s: %v %s", g, err, describe(r))
+		}
+		if r, err := post("/admin/groups/"+g+"/members", url.Values{"email": {"member@example.net"}}); err != nil || r.status >= 400 {
+			return fmt.Errorf("adding a member to %s: %v %s", g, err, describe(r))
+		}
+	}
+	if len(t.roles) == 0 {
+		return nil
+	}
+	form := url.Values{}
+	for _, p := range t.people {
+		if p.role != "" {
+			form.Add("c", "give|"+p.role+"|person|"+p.email+"|0")
+		}
+	}
+	r, err := post("/admin/apps/"+t.app+"/save", form)
+	if err != nil {
+		return err
+	}
+	if r.status != http.StatusFound {
+		return fmt.Errorf("saving the roles of %s answered %s: %.300s", t.app, describe(r), r.body)
+	}
 	return nil
 }
 
@@ -375,6 +406,8 @@ func (t *tester) testMembers() {
 // checkRender runs the server's route renderer over the app's snippet, as
 // the server repo will when the app is added, with the gateway's guard
 // snippets beside it. A snippet the renderer refuses could not be deployed.
+// The render also writes the app-roles manifest, which the gateway is given
+// below, so the roles under test are the ones a server would declare.
 func (t *tester) checkRender(snippet, service string) {
 	fmt.Println("kitgate: rendering the snippet with the scaffold's route renderer")
 	dir, err := os.MkdirTemp("", "kitgate-render-")
@@ -383,21 +416,23 @@ func (t *tester) checkRender(snippet, service string) {
 		return
 	}
 	defer os.RemoveAll(dir)
-	renderer, err := fetch("https://raw.githubusercontent.com/uppertoe/vps-base-template/" + *scaffoldRef + "/docker/render-caddy-routes.sh")
-	if err != nil {
-		t.failf("render check: fetching the renderer: %v", err)
-		return
-	}
-	// The auth app is present, as on a server, so an app that reads group
-	// members can be rendered; its own snippet is not under test here.
-	authCaddy := "# scaffold-lint: public -- the sign-in service\nauth.{$DOMAIN} {\n\treverse_proxy auth:8080 {\n\t\timport strip_public\n\t}\n}\n"
+	base := "https://raw.githubusercontent.com/uppertoe/vps-base-template/" + *scaffoldRef + "/docker/"
+	// The route renderer runs the app-roles renderer from its own directory,
+	// so both are fetched and kept side by side.
 	files := map[string]string{
-		"render.sh":                                  renderer,
 		"docker-compose.yml":                         "include:\n  - apps/auth/docker-compose.yml\n  - apps/" + service + "/docker-compose.yml\n",
 		"apps/auth/docker-compose.yml":               "services:\n  auth:\n    image: example/auth\n",
-		"apps/auth/auth.caddy":                       authCaddy,
+		"apps/auth/auth.caddy":                       t.authCaddy,
 		"apps/" + service + "/docker-compose.yml":    "services:\n  " + service + ":\n    image: example/app\n",
 		"apps/" + service + "/" + service + ".caddy": snippet,
+	}
+	for _, s := range []string{"render-caddy-routes.sh", "render-app-roles.sh"} {
+		body, err := fetch(base + s)
+		if err != nil {
+			t.failf("render check: fetching %s: %v", s, err)
+			return
+		}
+		files["bin/"+s] = body
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)
@@ -410,8 +445,11 @@ func (t *tester) checkRender(snippet, service string) {
 			return
 		}
 	}
-	out, err := exec.Command("bash", filepath.Join(dir, "render.sh"), dir, filepath.Join(dir, "out")).CombinedOutput()
+	out, err := exec.Command("bash", filepath.Join(dir, "bin", "render-caddy-routes.sh"), dir, filepath.Join(dir, "out")).CombinedOutput()
 	t.check(err == nil, "the server's route renderer refuses the app's snippet:\n%s", out)
+	if b, err := os.ReadFile(filepath.Join(dir, "out", "app-roles.tsv")); err == nil {
+		t.appRoles = string(b)
+	}
 }
 
 func sorted(m map[string]bool) []string {
@@ -429,42 +467,37 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func (t *tester) writeStack(snippet, service string, allowed, groups []string, hasOpen bool) error {
+func (t *tester) writeStack(snippet, service string) error {
 	dir, err := os.MkdirTemp("", "kitgate-")
 	if err != nil {
 		return err
 	}
 	t.dir = dir
-	authCaddy, err := fetch("https://raw.githubusercontent.com/uppertoe/vps-scaffold-auth/" + *gatewayRef + "/deploy/auth.caddy")
-	if err != nil {
-		return fmt.Errorf("fetching the gateway's guard snippets: %w", err)
-	}
-	feedToken := randHex(16)
-	var feedRoutes, feeds, feedEnv strings.Builder
-	for _, g := range groups {
-		fmt.Fprintf(&feedRoutes, "\thandle /%s {\n\t\t@ok header Authorization \"Bearer %s\"\n\t\thandle @ok {\n\t\t\theader Content-Type application/json\n\t\t\trespond `[\"member@example.net\"]` 200\n\t\t}\n\t\trespond 401\n\t}\n", g, feedToken)
-		fmt.Fprintf(&feeds, "%s=http://feed/%s ", g, g)
-		fmt.Fprintf(&feedEnv, "      - GROUP_FEED_TOKEN_%s=%s\n", strings.ToUpper(strings.NewReplacer("-", "_").Replace(g)), feedToken)
-	}
-	openHosts := ""
-	if hasOpen {
-		openHosts = t.appHost
-	}
 	// The app's token for the gateway's members endpoint, when it reads any.
-	var readers, appMembers string
+	// As on a server, the app and the gateway share an internal network on
+	// which the gateway is known as auth-members, and the members endpoint
+	// answers only there.
+	var readers, appMembers, authNets, appNets, nets string
 	if len(t.memberGroups) > 0 {
 		readerToken := randHex(32)
 		envName := strings.ToUpper(strings.NewReplacer("-", "_").Replace(service))
 		readers = fmt.Sprintf("      - MEMBER_READERS=%s=%s\n      - MEMBER_READER_TOKEN_%s=%s\n",
 			service, strings.Join(t.memberGroups, ","), envName, readerToken)
-		appMembers = "      - GATEWAY_MEMBERS_URL=http://auth:8081\n      - GATEWAY_MEMBERS_TOKEN=" + readerToken + "\n"
+		appMembers = "      - GATEWAY_MEMBERS_URL=http://auth-members:8081\n      - GATEWAY_MEMBERS_TOKEN=" + readerToken + "\n"
+		authNets = "    networks:\n      default:\n      members:\n        aliases: [auth-members]\n"
+		appNets = "    networks: [default, members]\n"
+		nets = "networks:\n  default:\n  members:\n    internal: true\n"
+	}
+	appRoles := t.appRoles
+	if appRoles == "" {
+		appRoles = "# The app declares no roles.\n"
 	}
 	files := map[string]string{
-		"auth.caddy": authCaddy,
-		"app.caddy":  snippet,
+		"auth.caddy":    t.authCaddy,
+		"app.caddy":     snippet,
+		"app-roles.tsv": appRoles,
 		"Caddyfile": "{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\tauto_https disable_redirects\n}\n\n" +
 			"import /etc/caddy/auth.caddy\nimport /etc/caddy/app.caddy\n",
-		"feed.Caddyfile": ":80 {\n" + feedRoutes.String() + "\trespond 404\n}\n",
 		"compose.yml": fmt.Sprintf(`services:
   caddy:
     image: %[1]s
@@ -490,32 +523,28 @@ func (t *tester) writeStack(snippet, service string, allowed, groups []string, h
     tmpfs: [/tmp]
     volumes:
       - auth_data:/data
+      - ./app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
     environment:
       - DOMAIN=%[2]s
       - AUTH_PUBLIC_URL=https://auth.%[2]s
-      - ALLOWED_EMAIL_DOMAINS=%[6]s
-      - ADMIN_EMAILS=boss@example.net
-      - OPEN_REGISTRATION_HOSTS=%[7]s
-      - SESSION_SECRET=%[8]s
-      - DATA_ENCRYPTION_KEY=%[9]s
+      - ALLOWED_EMAIL_DOMAINS=example.org,example.net
+      - ADMIN_EMAILS=boss@admins.example
+      - SESSION_SECRET=%[6]s
+      - DATA_ENCRYPTION_KEY=%[7]s
       - EMAIL_BACKEND=log
       - EMAIL_FROM=Sign-in <auth@%[2]s>
       - COOKIE_INSECURE=true
       - TOTP_ENABLED=false
       - OTP_LENGTH=8
       - RATELIMIT_PER_IP=200/15m
-      - GROUP_FEEDS=%[10]s
-%[11]s%[14]s    healthcheck:
+      - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
+%[8]s%[11]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
       retries: 30
-  feed:
-    image: %[1]s
-    volumes:
-      - ./feed.Caddyfile:/etc/caddy/Caddyfile:ro
   %[4]s:
-    image: %[12]s
+    image: %[9]s
     user: "65532:65532"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -524,8 +553,8 @@ func (t *tester) writeStack(snippet, service string, allowed, groups []string, h
     volumes:
       - app_data:/data
     environment:
-      - PUBLIC_URL=https://%[13]s
-%[15]s    healthcheck:
+      - PUBLIC_URL=https://%[10]s
+%[12]s%[13]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
@@ -533,12 +562,8 @@ func (t *tester) writeStack(snippet, service string, allowed, groups []string, h
 volumes:
   auth_data:
   app_data:
-`, *caddyImage, domain, *port, service, *gatewayImage, strings.Join(allowed, ","), openHosts,
-			randHex(32), randHex(32), strings.TrimSpace(feeds.String()), feedEnv.String(), *image, t.appHost,
-			readers, appMembers),
-	}
-	if len(groups) == 0 {
-		files["compose.yml"] = strings.Replace(files["compose.yml"], "      - GROUP_FEEDS=\n", "", 1)
+%[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), randHex(32),
+			readers, *image, t.appHost, authNets, appMembers, appNets, nets),
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -753,13 +778,12 @@ func (t *tester) testAnonymous() {
 			t.check(r.status == http.StatusUnauthorized && !strings.HasPrefix(r.location, "https://auth."),
 				"%s %s: an unsigned delivery must reach the app and be refused there, got %s", rt.method, path, describe(r))
 		}
-		if l.kind == "public" || l.kind == "webhook" || rt.method != "GET" {
+		if l.kind != "role" || rt.method != "GET" {
 			continue
 		}
-		// Forged identity headers never admit anyone.
-		forged, err := t.request(anon, rt, path, map[string]string{
-			"Remote-Email": "boss@example.net", "Remote-User": "boss@example.net", "Remote-Groups": "admin," + strings.Join(l.groups, ","),
-		})
+		// Forged identity headers never admit anyone: Caddy deletes them
+		// before it asks the gateway, and the gateway sees no session.
+		forged, err := t.request(anon, rt, path, forgedIdentity(l.role))
 		if err == nil {
 			t.check(gatewayRefused(forged), "%s %s with forged identity headers: got %s, want the gateway to refuse", rt.method, path, describe(forged))
 		}
@@ -768,7 +792,7 @@ func (t *tester) testAnonymous() {
 		for _, m := range []string{"HEAD", "POST", "DELETE"} {
 			r, err := anon.b.do(m, "https://"+t.appHost+path, "", nil, map[string]string{"Origin": "https://" + t.appHost})
 			if err == nil {
-				t.check(gatewayRefused(r), "%s %s (gated) as anonymous: got %s, want the gateway to refuse", m, path, describe(r))
+				t.check(gatewayRefused(r), "%s %s (role %s) as anonymous: got %s, want the gateway to refuse", m, path, l.role, describe(r))
 			}
 		}
 		// Spellings of the same path must not slip past the gate.
@@ -780,9 +804,25 @@ func (t *tester) testAnonymous() {
 			t.check(r.status < 200 || r.status >= 300, "GET %s (a variant of gated %s) answered %d to anonymous", v.show(), path, r.status)
 		}
 	}
+	// A path the app did not register reaches nothing. On a site with roles
+	// the catch-all is answered only to a holder of the user role, so
+	// anonymous is sent to sign in; on an all-public site Caddy answers 404.
 	r, err := anon.b.do("GET", "https://"+t.appHost+"/kitgate-unregistered-"+randHex(4), "", nil, nil)
 	if err == nil {
-		t.check(r.status == http.StatusNotFound, "an unregistered path answered %s, want 404", describe(r))
+		if len(t.roles) > 0 {
+			t.check(gatewayRefused(r), "an unregistered path answered %s to anonymous, want the gateway to refuse", describe(r))
+		} else {
+			t.check(r.status == http.StatusNotFound, "an unregistered path answered %s, want 404", describe(r))
+		}
+	}
+}
+
+// forgedIdentity is every identity header a client might send to pass as a
+// holder of role, the older gateway's groups header included.
+func forgedIdentity(role string) map[string]string {
+	return map[string]string{
+		"Remote-Email": "boss@admins.example", "Remote-User": "boss@admins.example",
+		"Remote-Roles": role + ",user,admin", "Remote-Groups": "admin," + role,
 	}
 }
 
@@ -817,31 +857,19 @@ func variants(p string) []variant {
 
 func (t *tester) testPerson(p *person) {
 	p.b = newBrowser()
-	// Start the sign-in at a route this person may reach, so a domain gate
-	// does not decline them before they sign in.
+	// Start the sign-in at a route this person may reach. A person with no
+	// role starts at any role route and is refused there once signed in.
 	start := ""
 	for _, rt := range t.routes {
 		l := parseLevel(rt.level)
-		if rt.method == "GET" && l.kind != "public" && l.kind != "webhook" && p.admitted(l) {
-			if p.role == "guest" && l.kind != "open" {
-				continue
-			}
+		if rt.method == "GET" && l.kind == "role" && (p.role == "" || p.admitted(l)) {
 			start = concrete(rt.path)
 			break
 		}
 	}
 	if start == "" {
-		fmt.Printf("kitgate: no route admits %s; checking that sign-in alone admits them nowhere\n", p.name)
-		for _, rt := range t.routes {
-			l := parseLevel(rt.level)
-			if rt.method == "GET" && l.kind == "group" {
-				start = concrete(rt.path)
-				break
-			}
-		}
-		if start == "" {
-			return
-		}
+		fmt.Printf("kitgate: no GET route needs a role %s holds, so they are not signed in\n", p.name)
+		return
 	}
 	fmt.Printf("kitgate: signing in as %s (%s)\n", p.name, p.email)
 	if err := t.signIn(p, start); err != nil {
@@ -869,13 +897,23 @@ func (t *tester) testPerson(p *person) {
 				t.check(x.status == http.StatusForbidden, "%s %s from another site as %s: got %s, want 403", rt.method, path, p.name, describe(x))
 			}
 		}
-		if rt.method == "GET" && !p.admitted(l) && len(l.groups) > 0 {
-			// A signed-in person who claims the group in a header is still refused.
-			x, err := p.b.do("GET", "https://"+t.appHost+path, "", nil,
-				map[string]string{"Remote-Groups": p.role + "," + strings.Join(l.groups, ",")})
+		if rt.method == "GET" && l.kind == "role" && !p.admitted(l) {
+			// A signed-in person who claims the role in a header is still
+			// refused by the gateway.
+			x, err := p.b.do("GET", "https://"+t.appHost+path, "", nil, forgedIdentity(l.role))
 			if err == nil {
-				t.check(gatewayRefused(x), "GET %s as %s claiming its group in a header: got %s, want the gateway to refuse", path, p.name, describe(x))
+				t.check(gatewayRefused(x), "GET %s as %s claiming role %s in a header: got %s, want the gateway to refuse", path, p.name, l.role, describe(x))
 			}
+		}
+	}
+	// An unregistered path: any role holder reaches Caddy's 404, and nothing
+	// reaches the app; a person with no role is refused by the gateway.
+	r, err := p.b.do("GET", "https://"+t.appHost+"/kitgate-unregistered-"+randHex(4), "", nil, nil)
+	if err == nil {
+		if p.role != "" {
+			t.check(r.status == http.StatusNotFound, "an unregistered path answered %s to %s, want 404", describe(r), p.name)
+		} else {
+			t.check(gatewayRefused(r), "an unregistered path answered %s to %s, want the gateway to refuse", describe(r), p.name)
 		}
 	}
 }

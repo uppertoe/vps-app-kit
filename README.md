@@ -14,8 +14,8 @@ at its next update.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Groups` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
-| `access` | The seven access levels a route can have, each matching one Caddy guard. |
+| `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `access` | The three access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. |
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
@@ -34,15 +34,23 @@ at its next update.
 |---|---|---|
 | `access.Public(reason)` | `strip_public` | Anyone; the app receives no identity |
 | `access.Webhook(reason)` | `strip_public` | A delivery with a valid signature; no identity |
-| `access.SignedIn()` | `protected` | Any signed-in user except a guest |
-| `access.SignedInOrGuest()` | `protected_open` | Any signed-in user and guests from open registration |
-| `access.Domain(d...)` | `protected_domains` | Users with an address at one of the domains |
-| `access.Group(g...)` | `protected_groups` | Members of one of the groups, including a guest placed in the group and a break-glass card for it |
-| `access.DomainOrGroup(d, g)` | `protected_access` | Either of the two above |
+| `access.Role(name)` | `import role "<app>" "<name>"` | A signed-in person who holds the role in the app; any of the app's roles satisfies `user` |
+
+Every app has the `user` role and needs it on at least one route. Any other
+role is declared under `roles` in `app.yaml`, with the label the gateway's
+admin pages show. Those pages decide who holds each role: a domain group such
+as everyone at one hospital, a list, named people, a break-glass card or
+guests. A handler asks about the person with `id.HasRole("admin")`.
+
+A role given to a network admits a request with nobody signed in. Caddy
+passes such a request, but the app's own check refuses it, because a handler
+that keys data by the person's address would otherwise act for nobody.
 
 A path has one level whatever the method, because Caddy matches on the path
 alone. The router panics at start-up on a route with no level, two levels on
-one path, or two routes that Caddy could not tell apart.
+one path, or two routes that Caddy could not tell apart. The generated
+snippet answers any path the app did not register with 404, to holders of the
+user role only, so nothing undeclared reaches the app.
 
 ## Using it
 
@@ -50,13 +58,33 @@ one path, or two routes that Caddy could not tell apart.
 rt := router.New(router.Options{PublicOrigin: cfg.PublicURL, Deny: pages.Deny})
 rt.Handle("GET /static/", access.Public("stylesheets, scripts and images"), static.Handler())
 rt.HandleFunc("GET /{$}", access.Public("landing page"), h.home)
-rt.HandleFunc("GET /records/", access.SignedIn(), h.records)
-rt.HandleFunc("POST /admin/settings", access.Group("app_admin"), h.saveSettings)
+rt.HandleFunc("GET /records/", access.Role("user"), h.records)
+rt.HandleFunc("POST /admin/settings", access.Role("admin"), h.saveSettings)
 
-snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost()})
+snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost(), Label: m.Title,
+	Roles: []router.RoleDecl{{Name: "admin", Label: "Administrator"}}})
 ```
 
 The template wires all of this up already. Start there rather than here.
+
+## Upgrading from v0.7
+
+v0.8 follows the gateway's move from groups to app roles. The gateway no
+longer sends `Remote-Groups`, and the server's route renderer refuses the
+older guards (`protected`, `protected_domains`, `protected_groups` and the
+rest), so an app on v0.7 cannot be deployed.
+
+- Replace `access.SignedIn()`, `access.Domain(...)` and
+  `access.SignedInOrGuest()` with `access.Role("user")`, and give the user
+  role to the right people on the gateway's admin pages (a domain group, for
+  everyone at one organisation).
+- Replace `access.Group("x")` with `access.Role("x")`, declare the role under
+  `roles` in `app.yaml`, and give it to the right people on the admin pages.
+- Replace `id.InGroup(...)` and `id.IsAdmin()` with `id.HasRole(...)`, and
+  `id.Role` and `id.Groups` with `id.Roles`. `id.Email` is empty only for a
+  request admitted by a network, which `access.Role` refuses.
+- Pass `Label: m.Title` and the declared roles in `router.Site`, then run
+  `make generate`.
 
 ## CI for apps
 
@@ -80,10 +108,10 @@ on every run, never a failure.
 
 The workflow, not the app, decides which checker runs. Its `env` block names
 two versions: `KIT_TOOLS` is the release of `kitlint` and `kitgate` that every
-step runs (`go run github.com/uppertoe/vps-app-kit/cmd/kitlint@v0.7.0`), and
+step runs (`go run github.com/uppertoe/vps-app-kit/cmd/kitlint@v0.8.0`), and
 `MIN_KIT` is the oldest kit an app's `go.mod` may require. An app that pins an
 older kit fails the `checks` job with
-`go.mod:8: error: gomod: vps-app-kit v0.6.0 is older than v0.7.0, the oldest
+`go.mod:8: error: gomod: vps-app-kit v0.7.0 is older than v0.8.0, the oldest
 this CI accepts; update it`, so the app is linted by the current rules and
 built with a kit that satisfies them. `KIT_TOOLS` is raised with each release,
 and `MIN_KIT` whenever a release is one every app must have. The kit's own
