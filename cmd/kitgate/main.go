@@ -48,11 +48,11 @@ import (
 // The versions under test. Renovate keeps the image digests current; the
 // guard snippets come from the gateway's repository at the commit named here.
 const (
-	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:1d892d3fd81e580d0ab5a468db4ea0559472f60fc23542187056b998ec10b532"
-	defaultGatewayRef   = "4a7862e5ef19581ae972b3492e0b31b2fbc1ff58"
+	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:36539a686dd4f2a27d01aa314d617fe09aa52c0d32a88bd73bafe68271d20b8d"
+	defaultGatewayRef   = "13305f307010e7f8c821eff5855d85567a8738d5"
 	// The scaffold commit whose route renderer must accept the app's snippet,
 	// as the server repo's render will. Keep it at vps-base-template's main.
-	defaultScaffoldRef = "e96d3178a27225752b7499d664d08cae4aa9b50c"
+	defaultScaffoldRef = "85c548dff82c68d3b7846afb316c017c63f72ec4"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 	// A TCP forwarder that stands for a hospital network: requests through
 	// it reach Caddy from insideAddr, which the gateway is told is a network.

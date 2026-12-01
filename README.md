@@ -193,7 +193,7 @@ on every run, never a failure.
 
 The workflow, not the app, decides which checker runs. Its `env` block names
 two versions: `KIT_TOOLS` is the release of `kitlint` and `kitgate` that every
-step runs (`go run github.com/uppertoe/vps-app-kit/cmd/kitlint@v0.8.0`), and
+step runs (`go run github.com/uppertoe/vps-app-kit/cmd/kitlint@v0.9.0`), and
 `MIN_KIT` is the oldest kit an app's `go.mod` may require. An app that pins an
 older kit fails the `checks` job with
 `go.mod:8: error: gomod: vps-app-kit v0.7.0 is older than v0.8.0, the oldest
