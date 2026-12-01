@@ -55,6 +55,10 @@ type Manifest struct {
 	// gateway's admin pages show each role by its label and decide who
 	// holds it. A route needs a role with access.Role(name).
 	Roles []RoleDecl `yaml:"roles"`
+	// CardPages are the pages a break-glass card may land on, each chosen
+	// when a card is made on the gateway's admin pages. Each must be a GET
+	// route registered with access.UserOrNetwork or access.CardRole.
+	CardPages []CardPage `yaml:"card_pages"`
 	// Members lists the gateway groups whose members the app reads when
 	// nobody is signed in, such as for a weekly email to a group. The
 	// server's route renderer gives the app a private network to the
@@ -70,6 +74,15 @@ type Manifest struct {
 // RoleDecl is one role the app declares.
 type RoleDecl struct {
 	Name  string `yaml:"name"`
+	Label string `yaml:"label"`
+	// Card marks a card role, which the gateway gives only to break-glass
+	// cards; routes need it with access.CardRole.
+	Card bool `yaml:"card"`
+}
+
+// CardPage is one page a break-glass card may land on.
+type CardPage struct {
+	Path  string `yaml:"path"`
 	Label string `yaml:"label"`
 }
 
@@ -163,6 +176,19 @@ func (m *Manifest) validate() error {
 		seenRole[r.Name] = true
 		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "\"{}\r\n") {
 			bad("roles[%d]: label %q must be one line without quotes or braces", i, r.Label)
+		}
+	}
+	seenPage := map[string]bool{}
+	for i, p := range m.CardPages {
+		switch {
+		case !strings.HasPrefix(p.Path, "/") || strings.ContainsAny(p.Path, " \t\r\n\"{}*?#"):
+			bad("card_pages[%d]: path %q must start with / and hold no spaces, quotes, braces, wildcards or query", i, p.Path)
+		case seenPage[p.Path]:
+			bad("card_pages[%d]: %q is listed twice", i, p.Path)
+		}
+		seenPage[p.Path] = true
+		if strings.TrimSpace(p.Label) == "" || strings.ContainsAny(p.Label, "\"{}\t\r\n") {
+			bad("card_pages[%d]: label %q must be one line without quotes, braces or tabs", i, p.Label)
 		}
 	}
 	switch m.DataClass {

@@ -66,6 +66,8 @@ func newTestRouter() *Router {
 	rt.Handle("POST /hooks/github", access.Webhook("repository pushes"),
 		webhook.Handler(webhook.NewGitHub(hookKey), &memReplay{}, webhook.Options{}, func(w http.ResponseWriter, r *http.Request, _ []byte) { echo(w, r) }))
 	rt.HandleFunc("GET /home", access.Role("user"), echo)
+	rt.HandleFunc("GET /orders/", access.UserOrNetwork(), echo)
+	rt.HandleFunc("POST /orders/{id}", access.UserOrNetwork(), echo)
 	rt.HandleFunc("GET /reviews/", access.Role("reviewer"), echo)
 	rt.HandleFunc("GET /admin/", access.Role("admin"), echo)
 	rt.HandleFunc("POST /admin/{id}/note", access.Role("admin"), echo)
@@ -80,11 +82,12 @@ var (
 	reviewer = ident{"r@rch.org.au", "reviewer"}
 	admin    = ident{"a@elsewhere.org", "admin"}
 	network  = ident{"", "user"}
+	card     = ident{"breakglass:Theatre 3", "user"}
 )
 
 // Site is the test router's site, with the roles its routes name.
 var testSite = Site{Name: "fellows", Host: "enquiries.{$DOMAIN}", Label: "Fellowship enquiries",
-	Roles: []RoleDecl{{"admin", "Administrator"}, {"reviewer", "Reviewer"}}}
+	Roles: []RoleDecl{{Name: "admin", Label: "Administrator"}, {Name: "reviewer", Label: "Reviewer"}}}
 
 func do(rt http.Handler, method, path string, id ident, extra map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
@@ -119,6 +122,14 @@ func TestAccessMatrix(t *testing.T) {
 		{"GET", "/home", admin, 200},
 		{"GET", "/home", reviewer, 200},
 		{"GET", "/home", network, 403},
+		{"GET", "/orders/", anon, 401},
+		{"GET", "/orders/", network, 200},
+		{"GET", "/orders/", user, 200},
+		{"GET", "/orders/", reviewer, 200},
+		{"POST", "/orders/4", network, 200},
+		{"GET", "/orders/", card, 200},
+		{"GET", "/home", card, 403},
+		{"GET", "/admin/", card, 403},
 		{"GET", "/reviews/3", reviewer, 200},
 		{"GET", "/reviews/3", admin, 403},
 		{"GET", "/reviews/3", user, 403},
@@ -135,6 +146,28 @@ func TestAccessMatrix(t *testing.T) {
 		if w.Code != c.want {
 			t.Errorf("%s %s as %q: status %d, want %d", c.method, c.path, c.who.email, w.Code, c.want)
 		}
+	}
+}
+
+func TestUserOrNetworkCarriesUnnamedIdentity(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	var got gateway.Identity
+	var ok bool
+	rt.HandleFunc("GET /orders/", access.UserOrNetwork(), func(w http.ResponseWriter, r *http.Request) {
+		got, ok = gateway.From(r.Context())
+	})
+	if w := do(rt, "GET", "/orders/", network, nil); w.Code != 200 {
+		t.Fatalf("network request: status %d", w.Code)
+	}
+	if !ok || got.Named() || !got.HasRole("user") {
+		t.Fatalf("handler saw %+v (ok %v), want an unnamed identity holding the user role", got, ok)
+	}
+	if w := do(rt, "GET", "/orders/", network, nil); w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control %q: a gated response must not be cached", w.Header().Get("Cache-Control"))
+	}
+	// A cross-site write is refused on this level as on any gated level.
+	if w := do(newTestRouter(), "POST", "/orders/4", network, map[string]string{"Origin": "https://evil.example.org"}); w.Code != 403 {
+		t.Errorf("cross-site write as network: status %d, want 403", w.Code)
 	}
 }
 
@@ -371,18 +404,117 @@ func TestAllPublicSiteCarriesPublicMarker(t *testing.T) {
 	}
 }
 
+func TestCaddyCardRoles(t *testing.T) {
+	site := Site{Name: "neverdrugs", Host: "neverdrugs.{$DOMAIN}", Label: "NeverDrugs",
+		Roles: []RoleDecl{{Name: "curator", Label: "Curator"}, {Name: "emergency", Label: "Emergency card", Card: true}}}
+	rt := New(Options{PublicOrigin: origin})
+	h := func(http.ResponseWriter, *http.Request) {}
+	rt.HandleFunc("GET /c/", access.CardRole("emergency"), h)
+	rt.HandleFunc("GET /votes", access.Role("user"), h)
+	rt.HandleFunc("GET /curate/", access.Role("curator"), h)
+	out, err := rt.Caddy(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`# scaffold-roles: curator "Curator" emergency "Emergency card"`,
+		"# scaffold-card-roles: emergency",
+		`import role "neverdrugs" "emergency" neverdrugs:8080`,
+		"# GET /c/: card role emergency",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("snippet lacks %q:\n%s", want, out)
+		}
+	}
+
+	ordinary := New(Options{PublicOrigin: origin})
+	ordinary.HandleFunc("GET /x", access.Role("user"), h)
+	ordinary.HandleFunc("GET /c/", access.Role("emergency"), h)
+	if _, err := ordinary.Caddy(site); err == nil || !strings.Contains(err.Error(), "use access.CardRole") {
+		t.Errorf("access.Role on a card role must be refused, got %v", err)
+	}
+	undeclared := New(Options{PublicOrigin: origin})
+	undeclared.HandleFunc("GET /x", access.Role("user"), h)
+	undeclared.HandleFunc("GET /c/", access.CardRole("curator"), h)
+	if _, err := undeclared.Caddy(site); err == nil || !strings.Contains(err.Error(), "card: true") {
+		t.Errorf("access.CardRole on an ordinary role must be refused, got %v", err)
+	}
+}
+
+func TestCaddyCardPages(t *testing.T) {
+	site := Site{Name: "neverdrugs", Host: "neverdrugs.{$DOMAIN}", Label: "NeverDrugs",
+		Roles: []RoleDecl{{Name: "emergency", Label: "Emergency card", Card: true}}}
+	h := func(http.ResponseWriter, *http.Request) {}
+	build := func() *Router {
+		rt := New(Options{PublicOrigin: origin})
+		rt.HandleFunc("GET /{$}", access.UserOrNetwork(), h)
+		rt.HandleFunc("GET /c/{slug}", access.CardRole("emergency"), h)
+		rt.HandleFunc("POST /votes", access.Role("user"), h)
+		rt.HandleFunc("GET /about", access.Public("about the database"), h)
+		return rt
+	}
+	site.CardPages = []CardPage{{"/", "NeverDrugs home page"}, {"/c/malignant-hyperthermia", "Malignant hyperthermia"}}
+	out, err := build().Caddy(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `# scaffold-card-pages: / "NeverDrugs home page" /c/malignant-hyperthermia "Malignant hyperthermia"`; !strings.Contains(out, want) {
+		t.Errorf("snippet lacks %q:\n%s", want, out)
+	}
+	for page, want := range map[string]string{
+		"/votes":   "cannot open",
+		"/about":   "cannot open",
+		"/nowhere": "not a registered path",
+		"/c/*":     "wildcards",
+	} {
+		site.CardPages = []CardPage{{page, "A page"}}
+		if _, err := build().Caddy(site); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("card page %s: got %v, want an error containing %q", page, err, want)
+		}
+	}
+	site.CardPages = []CardPage{{"/", "Home"}, {"/", "Home again"}}
+	if _, err := build().Caddy(site); err == nil {
+		t.Error("a card page listed twice was accepted")
+	}
+}
+
+func TestCardRoleAccess(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	rt.HandleFunc("GET /c/", access.CardRole("emergency"), func(http.ResponseWriter, *http.Request) {})
+	rt.HandleFunc("GET /votes", access.Role("user"), func(http.ResponseWriter, *http.Request) {})
+	emergency := ident{"breakglass:ED trolley", "emergency"}
+	for _, c := range []struct {
+		path string
+		who  ident
+		want int
+	}{
+		{"/c/x", emergency, 200},
+		{"/c/x", user, 200},
+		{"/c/x", reviewer, 200},
+		{"/c/x", network, 200},
+		{"/c/x", card, 200},
+		{"/c/x", anon, 401},
+		{"/votes", emergency, 403},
+		{"/votes", card, 403},
+	} {
+		if w := do(rt, "GET", c.path, c.who, nil); w.Code != c.want {
+			t.Errorf("GET %s as %q %q: status %d, want %d", c.path, c.who.email, c.who.roles, w.Code, c.want)
+		}
+	}
+}
+
 func TestCaddyRoleDeclarations(t *testing.T) {
 	undeclared := testSite
-	undeclared.Roles = []RoleDecl{{"admin", "Administrator"}}
+	undeclared.Roles = []RoleDecl{{Name: "admin", Label: "Administrator"}}
 	if _, err := newTestRouter().Caddy(undeclared); err == nil || !strings.Contains(err.Error(), "reviewer") {
 		t.Fatalf("a route needing an undeclared role: %v", err)
 	}
 	rt := New(Options{PublicOrigin: origin})
 	rt.HandleFunc("GET /admin", access.Role("admin"), func(http.ResponseWriter, *http.Request) {})
-	if _, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{"admin", "Administrator"}}}); err == nil {
+	if _, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}", Roles: []RoleDecl{{Name: "admin", Label: "Administrator"}}}); err == nil {
 		t.Fatal("a site with role routes but none for user must be refused, as the renderer refuses it")
 	}
-	for _, bad := range []RoleDecl{{"user", "User"}, {"Admin", "A"}, {"admin", ""}, {"admin", `say "hi"`}} {
+	for _, bad := range []RoleDecl{{Name: "user", Label: "User"}, {Name: "Admin", Label: "A"}, {Name: "admin", Label: ""}, {Name: "admin", Label: `say "hi"`}} {
 		s := testSite
 		s.Roles = append([]RoleDecl{bad}, testSite.Roles...)
 		if _, err := newTestRouter().Caddy(s); err == nil {

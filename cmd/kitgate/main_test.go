@@ -21,13 +21,21 @@ func TestLevelsAndAdmission(t *testing.T) {
 		{"role admin", admin, true},
 		{"role admin", user, false},
 		{"role admin", outsider, false},
+		{"role user or network", anon, false},
+		{"role user or network", outsider, false},
+		{"role user or network", user, true},
+		{"role user or network", admin, true},
+		{"card role emergency", anon, false},
+		{"card role emergency", outsider, false},
+		{"card role emergency", user, true},
+		{"card role emergency", admin, true},
 	}
 	for _, c := range cases {
 		if got := c.p.admitted(parseLevel(c.level)); got != c.want {
 			t.Errorf("%q admits %s (%q): %v, want %v", c.level, c.p.email, c.p.role, got, c.want)
 		}
 	}
-	for _, s := range []string{"something new", "group fellows", "domain rch.org.au", "signed in", "role a b"} {
+	for _, s := range []string{"something new", "group fellows", "domain rch.org.au", "signed in", "role a b", "role admin or network", "card role user", "card role a b"} {
 		if parseLevel(s).kind != "unknown" {
 			t.Errorf("%q must not be guessed", s)
 		}

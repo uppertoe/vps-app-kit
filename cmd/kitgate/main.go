@@ -48,8 +48,14 @@ const (
 	// as the server repo's render will. Keep it at vps-base-template's main.
 	defaultScaffoldRef = "e96d3178a27225752b7499d664d08cae4aa9b50c"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
-	domain             = "e2e.test"
-	project            = "kitgate"
+	// A TCP forwarder that stands for a hospital network: requests through
+	// it reach Caddy from insideAddr, which the gateway is told is a network.
+	defaultSocatImage = "alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e"
+	insideSubnet      = "10.231.0.0/24"
+	insideAddr        = "10.231.0.10"
+	insideNetwork     = "kitgate"
+	domain            = "e2e.test"
+	project           = "kitgate"
 )
 
 var (
@@ -59,6 +65,8 @@ var (
 	caddyImage   = flag.String("caddy-image", defaultCaddyImage, "the Caddy image")
 	scaffoldRef  = flag.String("scaffold-ref", defaultScaffoldRef, "the vps-base-template commit whose route renderer is used")
 	port         = flag.Int("port", 18443, "local port for Caddy")
+	socatImage   = flag.String("socat-image", defaultSocatImage, "the TCP forwarder that stands for a network")
+	insidePort   = flag.Int("inside-port", 18444, "local port for requests from inside the test network")
 	keep         = flag.Bool("keep", false, "leave the stack running")
 )
 
@@ -100,6 +108,12 @@ type route struct {
 type level struct {
 	kind string // public, webhook, role or unknown
 	role string // for a role level, the role it needs
+	// network is true for UserOrNetwork, which Caddy guards as the user
+	// role and the app also opens to a request with nobody signed in.
+	network bool
+	// card is true for CardRole: the gateway's lowest tier, which also
+	// admits every holder of an ordinary role and a network.
+	card bool
 }
 
 func parseLevel(s string) level {
@@ -108,6 +122,14 @@ func parseLevel(s string) level {
 		return level{kind: "public"}
 	case strings.HasPrefix(s, "webhook"):
 		return level{kind: "webhook"}
+	case s == "role user or network":
+		// Caddy guards it as the user role, so the people kitgate signs in
+		// as see the user role's answers; testNetwork tries the rest.
+		return level{kind: "role", role: "user", network: true}
+	case strings.HasPrefix(s, "card role "):
+		if f := strings.Fields(strings.TrimPrefix(s, "card role ")); len(f) == 1 && f[0] != "user" {
+			return level{kind: "role", role: f[0], card: true}
+		}
 	case strings.HasPrefix(s, "role "):
 		if f := strings.Fields(strings.TrimPrefix(s, "role ")); len(f) == 1 {
 			return level{kind: "role", role: f[0]}
@@ -152,6 +174,11 @@ func (p *person) admitted(l level) bool {
 	case "public", "webhook":
 		return true
 	case "role":
+		if l.card {
+			// A card role is never given to a person; any ordinary role
+			// passes its path.
+			return p.role != ""
+		}
 		return p.role != "" && (p.role == l.role || l.role == "user")
 	}
 	return false
@@ -166,6 +193,7 @@ type tester struct {
 	appRoles     string // the rendered app-roles manifest
 	authCaddy    string
 	memberGroups []string
+	network      bool // a route is UserOrNetwork, so the stack has a network
 	dir          string
 	appHost      string
 	routes       []route
@@ -264,8 +292,17 @@ func (t *tester) run() error {
 		if l.kind == "unknown" {
 			return fmt.Errorf("the route table has a level kitgate does not know: %q", r.level)
 		}
-		if l.kind == "role" {
+		switch {
+		case l.card:
+			// Only a card holds a card role; the people tested hold the
+			// user role, which passes a card role's path.
+			used["user"] = true
+			t.network = true
+		case l.kind == "role":
 			used[l.role] = true
+		}
+		if l.network {
+			t.network = true
 		}
 	}
 	t.roles = sorted(used)
@@ -313,6 +350,7 @@ func (t *tester) run() error {
 	for _, p := range t.people[1:] {
 		t.testPerson(p)
 	}
+	t.testNetwork()
 	t.testMembers()
 	return nil
 }
@@ -363,6 +401,9 @@ func (t *tester) administer() error {
 		return nil
 	}
 	form := url.Values{}
+	if t.network {
+		form.Add("c", "give|user|network|"+insideNetwork+"|0")
+	}
 	for _, p := range t.people {
 		if p.role != "" {
 			form.Add("c", "give|"+p.role+"|person|"+p.email+"|0")
@@ -376,6 +417,52 @@ func (t *tester) administer() error {
 		return fmt.Errorf("saving the roles of %s answered %s: %.300s", t.app, describe(r), r.body)
 	}
 	return nil
+}
+
+// testNetwork comes through the forwarder, from inside the network the
+// gateway gives the user role to, with nobody signed in. Such a request
+// reaches a UserOrNetwork route; Caddy passes it on a Role("user") route but
+// the app itself refuses it, because nobody is named; and the gateway
+// refuses it on any other role, which a network never holds.
+func (t *tester) testNetwork() {
+	if !t.network {
+		return
+	}
+	fmt.Println("kitgate: testing from inside the network, with nobody signed in")
+	in := &person{name: "inside the network", b: newBrowserAt(*insidePort)}
+	for _, rt := range t.routes {
+		l := parseLevel(rt.level)
+		if l.kind == "webhook" {
+			continue
+		}
+		path := concrete(rt.path)
+		r, err := t.request(in, rt, path, nil)
+		if err != nil {
+			t.failf("%s %s from inside the network: %v", rt.method, path, err)
+			continue
+		}
+		switch {
+		case l.kind == "public" || l.network || l.card:
+			t.check(admittedBy(r), "%s %s (%s) from inside the network: got %s, want the app to answer", rt.method, path, rt.level, describe(r))
+		case l.role == "user":
+			t.check(r.status == http.StatusForbidden && !gatewayRefused(r),
+				"%s %s (%s) from inside the network: got %s, want the gateway to pass it and the app to refuse it with 403", rt.method, path, rt.level, describe(r))
+		default:
+			t.check(gatewayRefused(r), "%s %s (%s) from inside the network: got %s, want the gateway to refuse", rt.method, path, rt.level, describe(r))
+		}
+	}
+	// A visitor outside the network is still sent to sign in.
+	for _, rt := range t.routes {
+		if l := parseLevel(rt.level); (l.network || l.card) && rt.method == "GET" {
+			out := &person{name: "outside the network", b: newBrowser()}
+			path := concrete(rt.path)
+			r, err := t.request(out, rt, path, nil)
+			if err == nil {
+				t.check(gatewayRefused(r), "GET %s (%s) from outside the network: got %s, want the gateway to send them to sign in", path, rt.level, describe(r))
+			}
+			break
+		}
+	}
 }
 
 // testMembers reads each group the app declares through the app's own
@@ -477,7 +564,7 @@ func (t *tester) writeStack(snippet, service string) error {
 	// As on a server, the app and the gateway share an internal network on
 	// which the gateway is known as auth-members, and the members endpoint
 	// answers only there.
-	var readers, appMembers, authNets, appNets, nets string
+	var readers, appMembers, authNets, appNets, nets, caddyNets, door, ranges string
 	if len(t.memberGroups) > 0 {
 		readerToken := randHex(32)
 		envName := strings.ToUpper(strings.NewReplacer("-", "_").Replace(service))
@@ -487,6 +574,30 @@ func (t *tester) writeStack(snippet, service string) error {
 		authNets = "    networks:\n      default:\n      members:\n        aliases: [auth-members]\n"
 		appNets = "    networks: [default, members]\n"
 		nets = "networks:\n  default:\n  members:\n    internal: true\n"
+	}
+	if t.network {
+		// The forwarder alone has insideAddr, on a network of its own that
+		// Caddy also joins, so only requests through it come from inside.
+		caddyNets = "    networks: [default, inside]\n"
+		ranges = "      - NETWORK_RANGES=" + insideNetwork + "=" + insideAddr + "/32\n"
+		door = fmt.Sprintf(`  inside-door:
+    image: %s
+    command: ["TCP-LISTEN:8443,fork,reuseaddr", "TCP:caddy:443"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      - "127.0.0.1:%d:8443"
+    networks:
+      inside:
+        ipv4_address: %s
+    depends_on: [caddy]
+`, *socatImage, *insidePort, insideAddr)
+		if nets == "" {
+			nets = "networks:\n  default:\n"
+		}
+		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
 	}
 	appRoles := t.appRoles
 	if appRoles == "" {
@@ -509,7 +620,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./auth.caddy:/etc/caddy/auth.caddy:ro
       - ./app.caddy:/etc/caddy/app.caddy:ro
-    depends_on:
+%[15]s    depends_on:
       auth:
         condition: service_healthy
       %[4]s:
@@ -538,7 +649,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - OTP_LENGTH=8
       - RATELIMIT_PER_IP=200/15m
       - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
-%[8]s%[11]s    healthcheck:
+%[16]s%[8]s%[11]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
@@ -559,11 +670,11 @@ func (t *tester) writeStack(snippet, service string) error {
       interval: 2s
       timeout: 2s
       retries: 30
-volumes:
+%[17]svolumes:
   auth_data:
   app_data:
 %[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), randHex(32),
-			readers, *image, t.appHost, authNets, appMembers, appNets, nets),
+			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door),
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -600,10 +711,14 @@ type reply struct {
 	body     string
 }
 
-func newBrowser() *browser {
+func newBrowser() *browser { return newBrowserAt(*port) }
+
+// newBrowserAt reaches Caddy through the given local port: *port directly,
+// or *insidePort through the forwarder inside the test network.
+func newBrowserAt(localPort int) *browser {
 	jar, _ := cookiejar.New(nil)
 	d := &net.Dialer{Timeout: 5 * time.Second}
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	addr := fmt.Sprintf("127.0.0.1:%d", localPort)
 	return &browser{jar: jar, c: &http.Client{
 		Jar:     jar,
 		Timeout: 20 * time.Second,

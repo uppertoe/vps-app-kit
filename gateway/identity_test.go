@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,23 @@ func TestFromRequest(t *testing.T) {
 		{"not a role name", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user,a b"}}, Identity{}, ErrBadRole},
 		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@rch.org.au"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"break-glass card", map[string][]string{HeaderEmail: {"breakglass:Theatre 3 trolley"}, HeaderUser: {"breakglass:Theatre 3 trolley"}, HeaderRoles: {"user"}},
+			Identity{Card: "Theatre 3 trolley", Roles: []string{"user"}}, nil},
+		{"card prefix in capitals", map[string][]string{HeaderEmail: {"BreakGlass:ED"}, HeaderRoles: {"user"}},
+			Identity{Card: "ED", Roles: []string{"user"}}, nil},
+		{"card with a card role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"emergency"}},
+			Identity{Card: "ED", Roles: []string{"emergency"}}, nil},
+		{"card with an extra role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
+		{"card without a label", map[string][]string{HeaderEmail: {"breakglass:"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a control character", map[string][]string{HeaderEmail: {"breakglass:a\x01b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a zero-width joiner", map[string][]string{HeaderEmail: {"breakglass:Ward 4\u200dB"}, HeaderRoles: {"user"}},
+			Identity{Card: "Ward 4\u200dB", Roles: []string{"user"}}, nil},
+		{"card label of 200 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 200)}, HeaderRoles: {"user"}},
+			Identity{Card: strings.Repeat("é", 200), Roles: []string{"user"}}, nil},
+		{"card label of 201 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 201)}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with @", map[string][]string{HeaderEmail: {"breakglass:a@b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card label with a comma", map[string][]string{HeaderEmail: {"breakglass:a,b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"card without roles", map[string][]string{HeaderEmail: {"breakglass:ED"}}, Identity{}, ErrNoIdentity},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -47,7 +65,7 @@ func TestFromRequest(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if got.Email != c.want.Email || got.Name != c.want.Name || !slices.Equal(got.Roles, c.want.Roles) {
+			if got.Email != c.want.Email || got.Name != c.want.Name || got.Card != c.want.Card || !slices.Equal(got.Roles, c.want.Roles) {
 				t.Fatalf("got %+v, want %+v", got, c.want)
 			}
 		})

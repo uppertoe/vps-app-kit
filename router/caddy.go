@@ -29,12 +29,26 @@ type Site struct {
 	// Roles are the app's roles beyond user (app.yaml's roles). Every role
 	// a route needs, other than user, must be declared here.
 	Roles []RoleDecl
+	// CardPages are the pages a break-glass card may land on. Each must be
+	// a GET route whose level admits a card (access.UserOrNetwork or
+	// access.CardRole).
+	CardPages []CardPage
+}
+
+// CardPage is one page a break-glass card may land on, with the label the
+// gateway's admin pages show when a card is made.
+type CardPage struct {
+	Path  string
+	Label string
 }
 
 // RoleDecl is one declared role.
 type RoleDecl struct {
 	Name  string
 	Label string
+	// Card marks a card role: one the gateway gives only to break-glass
+	// cards, which routes need with access.CardRole.
+	Card bool
 }
 
 var (
@@ -126,6 +140,8 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	// marker; a site with no gate at all carries one public marker.
 	gated, hasUser := false, false
 	declared := map[string]bool{}
+	cardRole := map[string]bool{}
+	var cardRoles []string
 	for _, r := range site.Roles {
 		if !roleNameRe.MatchString(r.Name) || r.Name == "user" {
 			return "", fmt.Errorf("router: declared role %q must be a role name other than user", r.Name)
@@ -134,6 +150,10 @@ func (rt *Router) Caddy(site Site) (string, error) {
 			return "", fmt.Errorf("router: role %q needs a one-line label without quotes or braces", r.Name)
 		}
 		declared[r.Name] = true
+		if r.Card {
+			cardRole[r.Name] = true
+			cardRoles = append(cardRoles, r.Name)
+		}
 	}
 	var reasons []string
 	for _, m := range matches {
@@ -148,10 +168,19 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		} else if !declared[role] {
 			return "", fmt.Errorf("router: %s needs the role %q, which app.yaml does not declare under roles", m.from[0], role)
 		}
+		switch {
+		case m.level.IsCardRole() && !cardRole[role]:
+			return "", fmt.Errorf("router: %s needs the card role %q, which app.yaml declares as an ordinary role; add card: true to it", m.from[0], role)
+		case !m.level.IsCardRole() && cardRole[role]:
+			return "", fmt.Errorf("router: %s needs %q with access.Role, but app.yaml declares it as a card role, which only cards hold; use access.CardRole", m.from[0], role)
+		}
 	}
 	if gated && !hasUser {
 		// The gateway's manifest needs the user role on every app.
 		return "", fmt.Errorf("router: the app has role routes but none needs the user role; give at least one route access.Role(\"user\")")
+	}
+	if err := rt.checkCardPages(site.CardPages, matches); err != nil {
+		return "", err
 	}
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
@@ -168,6 +197,16 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				decl = append(decl, fmt.Sprintf("%s %q", r.Name, r.Label))
 			}
 			w(0, "# scaffold-roles: "+strings.Join(decl, " "))
+		}
+		if len(cardRoles) > 0 {
+			w(0, "# scaffold-card-roles: "+strings.Join(cardRoles, " "))
+		}
+		if len(site.CardPages) > 0 {
+			var decl []string
+			for _, cp := range site.CardPages {
+				decl = append(decl, fmt.Sprintf("%s %q", cp.Path, cp.Label))
+			}
+			w(0, "# scaffold-card-pages: "+strings.Join(decl, " "))
 		}
 	}
 	w(0, site.Host+" {")
@@ -203,6 +242,64 @@ func (rt *Router) Caddy(site Site) (string, error) {
 		return "", err
 	}
 	return out, nil
+}
+
+// checkCardPages refuses a card page that a card could not open: one that
+// is not a GET route, or whose block's level the app's own check does not
+// open to a card. matches are in Caddy's order, most specific first.
+func (rt *Router) checkCardPages(pages []CardPage, matches []*caddyMatch) error {
+	seen := map[string]bool{}
+	for _, cp := range pages {
+		if !strings.HasPrefix(cp.Path, "/") || strings.ContainsAny(cp.Path, " \t\r\n\"{}*?#") {
+			return fmt.Errorf("router: card page %q must be a path starting with / with no spaces, quotes, braces, wildcards or query", cp.Path)
+		}
+		if strings.TrimSpace(cp.Label) == "" || strings.ContainsAny(cp.Label, "\"{}\t\r\n") {
+			return fmt.Errorf("router: card page %s needs a one-line label without quotes, braces or tabs", cp.Path)
+		}
+		if seen[cp.Path] {
+			return fmt.Errorf("router: card page %s is listed twice", cp.Path)
+		}
+		seen[cp.Path] = true
+		var m *caddyMatch
+		for _, c := range matches {
+			if caddyCovers(c.paths, cp.Path) {
+				m = c
+				break
+			}
+		}
+		if m == nil {
+			return fmt.Errorf("router: card page %s is not a registered path", cp.Path)
+		}
+		if !m.level.AdmitsCards() {
+			return fmt.Errorf("router: card page %s is %s (%s), which a break-glass card cannot open; register it with access.UserOrNetwork or access.CardRole", cp.Path, m.from[0], m.level)
+		}
+		get := false
+		for _, r := range rt.routes {
+			if (r.Method == "GET" || r.Method == "") && caddyCovers(func() []string { p, _, _ := caddyPaths(r.Path); return p }(), cp.Path) {
+				get = true
+				break
+			}
+		}
+		if !get {
+			return fmt.Errorf("router: card page %s has no GET route, so a card would land on nothing", cp.Path)
+		}
+	}
+	return nil
+}
+
+// caddyCovers reports whether a Caddy path matcher with these values
+// matches path.
+func caddyCovers(paths []string, path string) bool {
+	for _, p := range paths {
+		if strings.HasSuffix(p, "*") {
+			if strings.HasPrefix(path, strings.TrimSuffix(p, "*")) {
+				return true
+			}
+		} else if p == path {
+			return true
+		}
+	}
+	return false
 }
 
 // caddyPaths turns a ServeMux path into Caddy path matcher values. A literal

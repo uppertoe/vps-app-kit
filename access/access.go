@@ -7,6 +7,10 @@
 //	Public(reason)    strip_public                 anyone; the app receives no identity
 //	Webhook(reason)   strip_public                 a signed delivery; no identity
 //	Role(name)        import role "<app>" "<name>" a person who holds the role in the app
+//	UserOrNetwork()   import role "<app>" "user"   as Role("user"), and also a request
+//	                                               the gateway admitted by network
+//	CardRole(name)    import role "<app>" "<name>" a break-glass card holding the card
+//	                                               role, and anyone holding an ordinary role
 //
 // The gateway's admin pages decide who holds each role: a domain group such
 // as everyone at rch.org.au, a list, named people, a break-glass card or
@@ -31,6 +35,8 @@ const (
 	kindPublic kind = iota + 1
 	kindWebhook
 	kindRole
+	kindUserOrNetwork
+	kindCardRole
 )
 
 // Level is a route's access level. The zero Level is invalid and the router
@@ -65,6 +71,43 @@ func Role(name string) Level {
 	return Level{k: kindRole, role: n}
 }
 
+// UserOrNetwork admits whoever Role("user") admits, and also a request that
+// carries no address: one the gateway admitted because a network holds the
+// app's user role, with nobody signed in, or a break-glass card's session. Caddy's guard is the same as Role("user")'s; only the
+// app's own check is wider.
+//
+// Use it only on routes whose handlers work without an address. On such a
+// request gateway.From returns an Identity whose Named is false, so the
+// handler must not key data by the address: it identifies the device with a
+// cookie from package device instead, or shows only what everyone with the
+// user role may see. A network holds only the user role, so there is no
+// network variant of any other role, and a request with nobody signed in is
+// admitted only when its roles are exactly the user role.
+//
+// The same browser can arrive unnamed and then named, before and after
+// someone signs in on it, so key what belongs to the device on the device
+// cookie, never on whether an address is present.
+func UserOrNetwork() Level { return Level{k: kindUserOrNetwork, role: gateway.RoleUser} }
+
+// CardRole admits a break-glass card whose role is name, a card role the app
+// declares under roles in app.yaml with card: true. A card role is the
+// gateway's lowest tier: the path also admits anyone the gateway admits with
+// any ordinary role in the app, a request admitted by a network included.
+// So CardRole("emergency") admits the emergency card, a card holding the
+// user role, every signed-in holder of any of the app's ordinary roles, and
+// the hospital network.
+//
+// A card names nobody, so handlers on these routes must work without an
+// address, as on UserOrNetwork routes. A card role is never held by a
+// person, and a card with a card role passes no other level.
+func CardRole(name string) Level {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if !gateway.RoleNameRe.MatchString(n) || n == gateway.RoleUser {
+		panic(fmt.Sprintf("access: %q is not a card role name: lower-case letters, digits, - and _, and not user", name))
+	}
+	return Level{k: kindCardRole, role: n}
+}
+
 func mustReason(r string) string {
 	r = strings.TrimSpace(r)
 	if r == "" || strings.ContainsAny(r, "{}\"\r\n") {
@@ -85,12 +128,51 @@ func (l Level) IsWebhook() bool { return l.k == kindWebhook }
 // Reason is the public or webhook route's stated reason.
 func (l Level) Reason() string { return l.reason }
 
-// RoleName is the role a Role level needs, or "" for any other level.
+// AdmitsCards reports whether the app's own check can admit a break-glass
+// card on this level (UserOrNetwork and CardRole), so that a card's landing
+// page may be one of its paths.
+func (l Level) AdmitsCards() bool { return l.k == kindUserOrNetwork || l.k == kindCardRole }
+
+// IsCardRole reports whether the level is a CardRole.
+func (l Level) IsCardRole() bool { return l.k == kindCardRole }
+
+// RoleName is the role a Role, UserOrNetwork or CardRole level names in its
+// Caddy guard (the user role for UserOrNetwork), or "" for any other level.
 func (l Level) RoleName() string { return l.role }
 
 // Allows is the app's own check, made on every request to a gated route.
 func (l Level) Allows(id gateway.Identity) bool {
-	return l.k == kindRole && id.Named() && id.HasRole(l.role)
+	switch l.k {
+	case kindRole:
+		return id.Named() && id.HasRole(l.role)
+	case kindCardRole:
+		switch {
+		case id.IsCard():
+			// As at the gateway: the card that holds this role, and a card
+			// that holds the user role, which is an ordinary role.
+			return len(id.Roles) == 1 && (id.Roles[0] == l.role || id.Roles[0] == gateway.RoleUser)
+		case id.Named():
+			// The gateway never gives a card role to a person, so a person
+			// passes on any ordinary role. Holding only this card role
+			// would mean the headers did not come from the gateway.
+			for _, r := range id.Roles {
+				if r != l.role {
+					return true
+				}
+			}
+			return false
+		default:
+			return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser
+		}
+	case kindUserOrNetwork:
+		if id.Named() {
+			return id.HasRole(gateway.RoleUser)
+		}
+		// A network holds the user role and nothing else, so a request with
+		// nobody signed in and any other role did not come from the gateway.
+		return len(id.Roles) == 1 && id.Roles[0] == gateway.RoleUser
+	}
+	return false
 }
 
 // Equal reports whether two levels admit the same people.
@@ -105,6 +187,10 @@ func (l Level) String() string {
 		return "webhook (" + l.reason + ")"
 	case kindRole:
 		return "role " + l.role
+	case kindUserOrNetwork:
+		return "role user or network"
+	case kindCardRole:
+		return "card role " + l.role
 	}
 	return "invalid"
 }
@@ -129,7 +215,7 @@ func (l Level) CaddyLines(app, upstream string, maxWebhookBytes int64) []string 
 			"\timport strip_public",
 			"}",
 		}
-	case kindRole:
+	case kindRole, kindUserOrNetwork, kindCardRole:
 		return []string{fmt.Sprintf("import role %q %q %s", app, l.role, upstream)}
 	}
 	panic("access: invalid level")

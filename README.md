@@ -15,17 +15,18 @@ at its next update.
 | Package | What it does |
 |---|---|
 | `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
-| `access` | The three access levels a route can have, each matching one Caddy guard. |
+| `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, and generates the app's `.caddy` snippet from the route list. |
-| `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. |
+| `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, for keying a rate limit where nobody is signed in. |
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
 | `serve` | JSON logs to stdout, a request log with no personal data, graceful shutdown and the `-healthcheck` probe. |
 | `sqlitex` | Opens SQLite with WAL and foreign keys, runs numbered migrations and refuses an edited one, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
+| `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
-| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
+| `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person. |
 
 ## Access levels
@@ -35,6 +36,8 @@ at its next update.
 | `access.Public(reason)` | `strip_public` | Anyone; the app receives no identity |
 | `access.Webhook(reason)` | `strip_public` | A delivery with a valid signature; no identity |
 | `access.Role(name)` | `import role "<app>" "<name>"` | A signed-in person who holds the role in the app; any of the app's roles satisfies `user` |
+| `access.UserOrNetwork()` | `import role "<app>" "user"` | Whoever `Role("user")` admits, and also a request with no address: one admitted by a network that holds the app's user role, or a break-glass card holding the user role |
+| `access.CardRole(name)` | `import role "<app>" "<name>"` | A break-glass card holding the card role or the user role, anyone holding any of the app's ordinary roles, and a network that holds the user role |
 
 Every app has the `user` role and needs it on at least one route. Any other
 role is declared under `roles` in `app.yaml`, with the label the gateway's
@@ -43,8 +46,49 @@ as everyone at one hospital, a list, named people, a break-glass card or
 guests. A handler asks about the person with `id.HasRole("admin")`.
 
 A role given to a network admits a request with nobody signed in. Caddy
-passes such a request, but the app's own check refuses it, because a handler
-that keys data by the person's address would otherwise act for nobody.
+passes such a request, but `access.Role` refuses it in the app, because a
+handler that keys data by the person's address would otherwise act for nobody.
+`access.UserOrNetwork()` admits it. Use that level only on routes whose
+handlers work without an address: there `id.Named()` may be false, and a
+handler that needs to tell one device from another keeps a `device` cookie.
+A network holds only the user role, so no other role has a network variant.
+
+A break-glass card's session reaches the app as a card, not a person:
+`id.IsCard()` is true, `id.Card` is the card's label, there is no address,
+and the card holds exactly one role. Never store the label as though it were
+an address. `access.Role` refuses every card, because its handlers may key
+data by the address.
+
+A card holds either the user role, which opens the pages registered with
+`access.UserOrNetwork()`, or a card role. A card role is declared under
+`roles` in `app.yaml` with `card: true`, and the pages it opens are
+registered with `access.CardRole("emergency")`. The gateway gives a card role
+only to cards, and the generated snippet marks it with
+`# scaffold-card-roles:`. A card role is the lowest tier: its pages also
+admit everyone holding an ordinary role in the app and the hospital network,
+so a card with a card role reaches exactly those pages and nothing else.
+
+```yaml
+roles:
+  - name: emergency
+    label: Emergency card
+    card: true
+```
+
+Each card lands on one page, chosen when the card is made on the gateway's
+admin pages from the pages the app lists under `card_pages`. Each must be a
+GET route whose level opens it to a card, `access.UserOrNetwork()` or
+`access.CardRole(...)`; the generator refuses any other, and writes the list
+as `# scaffold-card-pages:`.
+
+```yaml
+card_pages:
+  - path: /
+    label: NeverDrugs home page
+```
+
+An app's `cmd/server` passes `Card: r.Card` with each role it gives
+`router.Site`, and the card pages as `router.Site.CardPages`.
 
 A path has one level whatever the method, because Caddy matches on the path
 alone. The router panics at start-up on a route with no level, two levels on
@@ -66,6 +110,47 @@ snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost(), Label: m
 ```
 
 The template wires all of this up already. Start there rather than here.
+
+## Device cookies
+
+```go
+jar, err := device.NewJar(cfg.DeviceKey, cfg.PublicURL) // DEVICE_KEY in .env
+who := device.New[string](jar, "who", 365*24*time.Hour)
+
+id, ok := who.Read(w, r) // false when absent, altered, expired or another secret's
+_ = who.Write(w, userID)
+```
+
+The value is the app's own and is signed, so a visitor cannot change it or
+make one up, but anyone holding the device holds the cookie. A device cookie
+remembers which person in the app's own records uses a shared computer; it
+never admits anyone to a page a role guards. On HTTPS each cookie is
+`Secure`, `HttpOnly`, `SameSite=Lax` and named with the `__Host-` prefix.
+`Read` writes the cookie again once half its life has passed, so a device in
+regular use keeps it.
+
+An app moving from Python passes `device.AcceptItsDangerous(oldName,
+oldSecret, salt)` to `New`. `Read` then accepts the older cookie once, writes
+the value in the kit's format and expires the older cookie. Remove the option
+and the old secret once the older cookie's lifetime has passed.
+
+## Upgrading from v0.8
+
+v0.9 adds `access.UserOrNetwork()`, the `device` package and
+`secure.ClientAddr`, `access.CardRole` and `card: true` on a role. It also
+reads a break-glass card's session, which v0.8 refused on every route with
+401: a card now reaches the pages registered with `access.UserOrNetwork()`
+or with its card role, and `access.Role` still refuses it. An app that opens
+pages to a card registers them with one of those two levels, lists its
+landing pages under `card_pages` in `app.yaml`, and passes `Card: r.Card`
+and the card pages to `router.Site` in `cmd/server`. An app whose snippet a
+person wrote by hand carried `# scaffold-card-pages:` itself; the generated
+snippet carries it only from `card_pages`, so an existing card keeps its
+landing page only once the app lists it there. A `router.RoleDecl`
+written without field names no longer compiles. `kitlint` now
+refuses net/http's cookie calls (`r.Cookie`, `r.Cookies`, `http.SetCookie`,
+`http.Cookie` and the `Cookie` and `Set-Cookie` headers) outside the kit. No
+app built from the template used them, so an app needs no change.
 
 ## Upgrading from v0.7
 
