@@ -256,6 +256,13 @@ func (rt *Router) checkCardPages(pages []CardPage, matches []*caddyMatch) error 
 		if strings.TrimSpace(cp.Label) == "" || strings.ContainsAny(cp.Label, "\"{}\t\r\n") {
 			return fmt.Errorf("router: card page %s needs a one-line label without quotes, braces or tabs", cp.Path)
 		}
+		// Only a trailing slash may leave a segment empty.
+		segs := strings.Split(cp.Path[1:], "/")
+		for i, seg := range segs {
+			if seg == "." || seg == ".." || (seg == "" && i < len(segs)-1) {
+				return fmt.Errorf("router: card page %q has an empty, . or .. segment, which the server's renderer refuses", cp.Path)
+			}
+		}
 		if seen[cp.Path] {
 			return fmt.Errorf("router: card page %s is listed twice", cp.Path)
 		}

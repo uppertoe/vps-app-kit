@@ -466,6 +466,9 @@ func TestCaddyCardPages(t *testing.T) {
 		"/about":   "cannot open",
 		"/nowhere": "not a registered path",
 		"/c/*":     "wildcards",
+		"//c":      "segment",
+		"/c/../x":  "segment",
+		"/c/.":     "segment",
 	} {
 		site.CardPages = []CardPage{{page, "A page"}}
 		if _, err := build().Caddy(site); err == nil || !strings.Contains(err.Error(), want) {
