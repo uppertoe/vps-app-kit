@@ -9,14 +9,12 @@
 #         packages: write
 #         id-token: write
 #         attestations: write
-#       with:
-#         servers: anaes-data-lab/rch-server-image
 #       secrets:
 #         RENOVATE_DISPATCH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
 #
-# `servers` and the token are optional. With both set, each published image
-# asks Renovate to update the named server repos straight away, instead of
-# waiting for the daily run.
+# The token is optional. With it, each published image asks the fleet's
+# Renovate runner for a servers pass, so the servers that run the app pick
+# the image up in minutes instead of at the daily run.
 #
 # The caller grants the most any job needs; each job below narrows it. Only
 # the publish job, on a push to the default branch, can write packages.
@@ -26,7 +24,10 @@ on:
   workflow_call:
     inputs:
       servers:
-        description: "Server repos (owner/name, space-separated) that run this app"
+        # No longer used: the runner finds the servers itself (repositories
+        # with the topic vps-server). Kept so that callers which still pass
+        # it keep working; drop it from your ci.yml at your next bump.
+        description: "No longer used"
         type: string
         default: ""
     secrets:
@@ -185,38 +186,26 @@ jobs:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
-      # Ask Renovate to update the digest in each server repo that runs this
-      # app now, so the new image deploys in minutes instead of after the
-      # daily run. A failed request is a warning, not a failed build: the
-      # image is published, and the daily run still picks it up.
-      - name: Ask Renovate to update the server repos
+      # Ask the fleet's Renovate runner for a servers pass, so the servers
+      # that run this app pick up the new image in minutes instead of at
+      # the daily run. The REST call with an explicit ref needs only the
+      # token's Actions write; `gh workflow run` would also read the runner's
+      # default branch, which the token cannot. A failed request is a
+      # warning, not a failed build: the image is published, and the daily
+      # run still picks it up.
+      - name: Ask Renovate for a servers pass
         env:
           GH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
-          SERVERS: ${{ inputs.servers }}
         shell: bash
         run: |
-          if [ -z "$SERVERS" ]; then
-            echo "No server repos named; the daily Renovate run picks up this image."
-            exit 0
-          fi
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning title=Renovate::RENOVATE_DISPATCH_TOKEN is not set, so the server repos wait for the daily Renovate run."
+            echo "::warning title=Renovate::RENOVATE_DISPATCH_TOKEN is not set, so the servers pick up this image at Renovate's daily run."
             exit 0
           fi
-          pattern='^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$'
-          for server in $SERVERS; do
-            if [[ ! "$server" =~ $pattern ]]; then
-              echo "::warning title=Renovate::A name in servers is not an owner/name repository; it was skipped."
-              continue
-            fi
-            # The REST call with an explicit ref needs only Actions write;
-            # `gh workflow run` also reads the default branch, which the
-            # token is not allowed to.
-            if gh api --method POST \
-                repos/uppertoe/renovate-runner/actions/workflows/renovate.yml/dispatches \
-                -f ref=main -f "inputs[owner]=${server%%/*}" -f "inputs[repository]=$server"; then
-              echo "Asked Renovate to update $server."
-            else
-              echo "::warning title=Renovate::Renovate could not be started for $server; the daily run picks up this image."
-            fi
-          done
+          if gh api --method POST \
+              repos/uppertoe/renovate-runner/actions/workflows/renovate.yml/dispatches \
+              -f ref=main -f "inputs[servers]=true" >/dev/null; then
+            echo "Asked Renovate for a servers pass."
+          else
+            echo "::warning title=Renovate::Renovate could not be started; the servers pick up this image at the daily run."
+          fi
