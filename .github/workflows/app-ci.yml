@@ -9,6 +9,14 @@
 #         packages: write
 #         id-token: write
 #         attestations: write
+#       with:
+#         servers: anaes-data-lab/rch-server-image
+#       secrets:
+#         RENOVATE_DISPATCH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+#
+# `servers` and the token are optional. With both set, each published image
+# asks Renovate to update the named server repos straight away, instead of
+# waiting for the daily run.
 #
 # The caller grants the most any job needs; each job below narrows it. Only
 # the publish job, on a push to the default branch, can write packages.
@@ -16,6 +24,17 @@ name: App CI
 
 on:
   workflow_call:
+    inputs:
+      servers:
+        description: "Server repos (owner/name, space-separated) that run this app"
+        type: string
+        default: ""
+    secrets:
+      # Fine-grained token with Actions read/write on uppertoe/renovate-runner
+      # only. It can start a Renovate run but cannot change the runner or read
+      # its secrets. See the runner's README.
+      RENOVATE_DISPATCH_TOKEN:
+        required: false
 
 permissions: {}
 
@@ -166,3 +185,34 @@ jobs:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Ask Renovate to update the digest in each server repo that runs this
+      # app now, so the new image deploys in minutes instead of after the
+      # daily run. A failed request is a warning, not a failed build: the
+      # image is published, and the daily run still picks it up.
+      - name: Ask Renovate to update the server repos
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+          SERVERS: ${{ inputs.servers }}
+        shell: bash
+        run: |
+          if [ -z "$SERVERS" ]; then
+            echo "No server repos named; the daily Renovate run picks up this image."
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning title=Renovate::RENOVATE_DISPATCH_TOKEN is not set, so the server repos wait for the daily Renovate run."
+            exit 0
+          fi
+          pattern='^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$'
+          for server in $SERVERS; do
+            if [[ ! "$server" =~ $pattern ]]; then
+              echo "::warning title=Renovate::A name in servers is not an owner/name repository; it was skipped."
+              continue
+            fi
+            if gh workflow run renovate.yml -R uppertoe/renovate-runner \
+                -f owner="${server%%/*}" -f repository="$server"; then
+              echo "Asked Renovate to update $server."
+            else
+              echo "::warning title=Renovate::Renovate could not be started for $server; the daily run picks up this image."
+            fi
+          done
