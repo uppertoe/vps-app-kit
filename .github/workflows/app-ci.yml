@@ -209,8 +209,12 @@ jobs:
               echo "::warning title=Renovate::A name in servers is not an owner/name repository; it was skipped."
               continue
             fi
-            if gh workflow run renovate.yml -R uppertoe/renovate-runner \
-                -f owner="${server%%/*}" -f repository="$server"; then
+            # The REST call with an explicit ref needs only Actions write;
+            # `gh workflow run` also reads the default branch, which the
+            # token is not allowed to.
+            if gh api --method POST \
+                repos/uppertoe/renovate-runner/actions/workflows/renovate.yml/dispatches \
+                -f ref=main -f "inputs[owner]=${server%%/*}" -f "inputs[repository]=$server"; then
               echo "Asked Renovate to update $server."
             else
               echo "::warning title=Renovate::Renovate could not be started for $server; the daily run picks up this image."
