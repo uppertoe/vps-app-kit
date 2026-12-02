@@ -8,6 +8,9 @@
 // os/exec. Outside services are reached through egress.New, so app.yaml
 // stays the complete list.
 //
+// Nor may it read or write a cookie with net/http's own calls: a cookie is
+// kept through package device, which signs it and sets its attributes.
+//
 // Templates must work under the kit's CSP and htmx settings: no inline event
 // handlers, no style attributes, no <style> blocks, no hx-on or x-html, and
 // no <script> without the nonce.
@@ -134,6 +137,14 @@ func lint(root string) ([]finding, error) {
 
 var bannedHTTPFuncs = map[string]bool{"Get": true, "Post": true, "Head": true, "PostForm": true}
 
+// cookieHTTPNames are net/http's cookie functions and type, and
+// cookieMethods the request's cookie methods. kitlint has no type
+// information, so a method of these names on any value is flagged.
+var (
+	cookieHTTPNames = map[string]bool{"SetCookie": true, "Cookie": true, "ParseCookie": true, "ParseSetCookie": true}
+	cookieMethods   = map[string]bool{"Cookie": true, "Cookies": true, "CookiesNamed": true}
+)
+
 // escapeBypass are the html/template types that tell the template a value is
 // already safe, so it is inserted without escaping.
 var escapeBypass = map[string]bool{"HTML": true, "HTMLAttr": true, "JS": true, "JSStr": true, "CSS": true, "URL": true, "Srcset": true}
@@ -213,6 +224,8 @@ func lintGo(path, rel string) ([]finding, error) {
 				add(x, "egress", "an http.Transport makes connections outside the egress client; use egress.New")
 			case p == "net/http/httputil" && (name == "ReverseProxy" || name == "NewSingleHostReverseProxy"):
 				add(x, "egress", "httputil."+name+" forwards requests outside the egress client")
+			case p == "net/http" && cookieHTTPNames[name]:
+				add(x, "cookie", "http."+name+" handles a cookie outside the kit; keep device state with package device")
 			case p == "os" && name == "StartProcess":
 				add(x, "exec", "an app must not run other programs")
 			case p == "syscall" && (name == "Exec" || name == "ForkExec" || name == "StartProcess"):
@@ -222,7 +235,18 @@ func lintGo(path, rel string) ([]finding, error) {
 			if isHTTP(x.Type, "Client") {
 				add(x, "egress", "an http.Client literal bypasses the egress allowlist; use egress.New")
 			}
+		case *ast.BasicLit:
+			if x.Kind == token.STRING {
+				if v, err := strconv.Unquote(x.Value); err == nil && (strings.EqualFold(v, "Set-Cookie") || strings.EqualFold(v, "Cookie")) {
+					add(x, "cookie", "the "+v+" header is read or written outside the kit; keep device state with package device")
+				}
+			}
 		case *ast.CallExpr:
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && cookieMethods[sel.Sel.Name] {
+				if _, _, isPkg := pkgOf(sel); !isPkg {
+					add(x, "cookie", "r."+sel.Sel.Name+" reads a cookie outside the kit; keep device state with package device")
+				}
+			}
 			// new(http.Client) makes a client as surely as a literal does.
 			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "new" && len(x.Args) == 1 && isHTTP(x.Args[0], "Client") {
 				add(x, "egress", "new(http.Client) bypasses the egress allowlist; use egress.New")

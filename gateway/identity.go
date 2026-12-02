@@ -15,7 +15,10 @@
 // The gateway's admin pages decide who holds each role: a domain group, a
 // list, named people, a break-glass card, a network or guests. A role given
 // to a network admits a request with no signed-in person, so Remote-Email is
-// then empty and only Remote-Roles is set.
+// then empty and only Remote-Roles is set. A break-glass card's session sends
+// "breakglass:<the card's label>" in Remote-Email and Remote-User, which is
+// not an address: the kit reads it as a card, with no address, holding one
+// role, user or one of the app's card roles.
 //
 // The headers are trustworthy only because Caddy is the sole way into the
 // container and Caddy replaces them. An app therefore reads them only on
@@ -30,6 +33,8 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // RoleUser is the role every app has. The gateway admits a person who holds
@@ -54,9 +59,14 @@ var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 type Identity struct {
 	// Email is the signed-in address, lower-cased. It is empty when the
 	// request was admitted by a role given to a network, with nobody signed
-	// in; see Named.
+	// in, and for a break-glass card; see Named.
 	Email string
 	Name  string
+	// Card is the label of the break-glass card whose session made the
+	// request, or "". A card names no person: it holds exactly one role, the
+	// user role or a card role, Named is false, and the label must never be
+	// stored as an address.
+	Card string
 	// Roles are the roles the person holds in this app, lower-cased, in the
 	// order sent. A request admitted by the gateway always holds at least
 	// one.
@@ -74,6 +84,9 @@ var (
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
 )
 
+// cardPrefix marks a break-glass card's session in Remote-Email.
+const cardPrefix = "breakglass:"
+
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
@@ -83,15 +96,46 @@ func FromRequest(r *http.Request) (Identity, error) {
 			return Identity{}, ErrRepeatedHeader
 		}
 	}
-	email := strings.ToLower(strings.TrimSpace(r.Header.Get(HeaderEmail)))
+	raw := strings.TrimSpace(r.Header.Get(HeaderEmail))
 	roles := strings.TrimSpace(r.Header.Get(HeaderRoles))
-	if email == "" && roles == "" {
+	if raw == "" && roles == "" {
 		if id, ok := devIdentity(r); ok {
 			return id, nil
 		}
 		return Identity{}, ErrNoIdentity
 	}
-	return parse(email, strings.TrimSpace(r.Header.Get(HeaderUser)), roles)
+	if len(raw) >= len(cardPrefix) && strings.EqualFold(raw[:len(cardPrefix)], cardPrefix) {
+		return parseCard(strings.TrimSpace(raw[len(cardPrefix):]), roles)
+	}
+	return parse(strings.ToLower(raw), strings.TrimSpace(r.Header.Get(HeaderUser)), roles)
+}
+
+// parseCard reads a break-glass card's session. The gateway gives a card
+// exactly one role in the one app it opens: the user role, or one of the
+// app's card roles. More or fewer means the headers did not come from the
+// gateway.
+//
+// The label is accepted on the gateway's own rule for a card's label (no @,
+// comma or control character), so every card the gateway issues is read;
+// the gateway caps labels at 200 characters.
+func parseCard(label, roles string) (Identity, error) {
+	if label == "" || utf8.RuneCountInString(label) > 200 || !utf8.ValidString(label) {
+		return Identity{}, ErrBadEmail
+	}
+	for _, c := range label {
+		if c == '@' || c == ',' || unicode.IsControl(c) {
+			return Identity{}, ErrBadEmail
+		}
+	}
+	id, err := parse("", "", roles)
+	if err != nil {
+		return Identity{}, err
+	}
+	if len(id.Roles) != 1 {
+		return Identity{}, ErrBadRole
+	}
+	id.Card = label
+	return id, nil
 }
 
 func parse(email, name, roles string) (Identity, error) {
@@ -125,8 +169,8 @@ func parse(email, name, roles string) (Identity, error) {
 	return id, nil
 }
 
-// Named reports whether a person is signed in. It is false only when a role
-// given to a network admitted the request.
+// Named reports whether a person is signed in. It is false when a role given
+// to a network admitted the request, and for a break-glass card.
 func (id Identity) Named() bool { return id.Email != "" }
 
 // HasRole reports whether the identity holds the role in this app. Any role
@@ -166,8 +210,15 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
-// Display is the name to show, falling back to the address.
+// IsCard reports whether a break-glass card's session made the request.
+func (id Identity) IsCard() bool { return id.Card != "" }
+
+// Display is the name to show, falling back to the address, or the card's
+// label for a break-glass card.
 func (id Identity) Display() string {
+	if id.Card != "" {
+		return id.Card
+	}
 	if id.Name != "" && !strings.Contains(id.Name, "@") {
 		return id.Name
 	}

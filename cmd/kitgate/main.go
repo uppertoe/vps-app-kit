@@ -18,8 +18,12 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/tls"
+	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -37,19 +41,27 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 // The versions under test. Renovate keeps the image digests current; the
 // guard snippets come from the gateway's repository at the commit named here.
 const (
-	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:1d892d3fd81e580d0ab5a468db4ea0559472f60fc23542187056b998ec10b532"
-	defaultGatewayRef   = "4a7862e5ef19581ae972b3492e0b31b2fbc1ff58"
+	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:36539a686dd4f2a27d01aa314d617fe09aa52c0d32a88bd73bafe68271d20b8d"
+	defaultGatewayRef   = "13305f307010e7f8c821eff5855d85567a8738d5"
 	// The scaffold commit whose route renderer must accept the app's snippet,
 	// as the server repo's render will. Keep it at vps-base-template's main.
-	defaultScaffoldRef = "e96d3178a27225752b7499d664d08cae4aa9b50c"
+	defaultScaffoldRef = "85c548dff82c68d3b7846afb316c017c63f72ec4"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
-	domain             = "e2e.test"
-	project            = "kitgate"
+	// A TCP forwarder that stands for a hospital network: requests through
+	// it reach Caddy from insideAddr, which the gateway is told is a network.
+	defaultSocatImage = "alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e"
+	insideSubnet      = "10.231.0.0/24"
+	insideAddr        = "10.231.0.10"
+	insideNetwork     = "kitgate"
+	domain            = "e2e.test"
+	project           = "kitgate"
 )
 
 var (
@@ -59,6 +71,8 @@ var (
 	caddyImage   = flag.String("caddy-image", defaultCaddyImage, "the Caddy image")
 	scaffoldRef  = flag.String("scaffold-ref", defaultScaffoldRef, "the vps-base-template commit whose route renderer is used")
 	port         = flag.Int("port", 18443, "local port for Caddy")
+	socatImage   = flag.String("socat-image", defaultSocatImage, "the TCP forwarder that stands for a network")
+	insidePort   = flag.Int("inside-port", 18444, "local port for requests from inside the test network")
 	keep         = flag.Bool("keep", false, "leave the stack running")
 )
 
@@ -100,6 +114,12 @@ type route struct {
 type level struct {
 	kind string // public, webhook, role or unknown
 	role string // for a role level, the role it needs
+	// network is true for UserOrNetwork, which Caddy guards as the user
+	// role and the app also opens to a request with nobody signed in.
+	network bool
+	// card is true for CardRole: the gateway's lowest tier, which also
+	// admits every holder of an ordinary role and a network.
+	card bool
 }
 
 func parseLevel(s string) level {
@@ -108,6 +128,14 @@ func parseLevel(s string) level {
 		return level{kind: "public"}
 	case strings.HasPrefix(s, "webhook"):
 		return level{kind: "webhook"}
+	case s == "role user or network":
+		// Caddy guards it as the user role, so the people kitgate signs in
+		// as see the user role's answers; testNetwork tries the rest.
+		return level{kind: "role", role: "user", network: true}
+	case strings.HasPrefix(s, "card role "):
+		if f := strings.Fields(strings.TrimPrefix(s, "card role ")); len(f) == 1 && f[0] != "user" {
+			return level{kind: "role", role: f[0], card: true}
+		}
 	case strings.HasPrefix(s, "role "):
 		if f := strings.Fields(strings.TrimPrefix(s, "role ")); len(f) == 1 {
 			return level{kind: "role", role: f[0]}
@@ -152,6 +180,11 @@ func (p *person) admitted(l level) bool {
 	case "public", "webhook":
 		return true
 	case "role":
+		if l.card {
+			// A card role is never given to a person; any ordinary role
+			// passes its path.
+			return p.role != ""
+		}
 		return p.role != "" && (p.role == l.role || l.role == "user")
 	}
 	return false
@@ -166,6 +199,10 @@ type tester struct {
 	appRoles     string // the rendered app-roles manifest
 	authCaddy    string
 	memberGroups []string
+	network      bool       // a route is UserOrNetwork, so the stack has a network
+	dataKey      string     // the gateway's DATA_ENCRYPTION_KEY, hex
+	cardPages    []string   // from the snippet's scaffold-card-pages marker
+	cards        []cardSpec // the cards administer made
 	dir          string
 	appHost      string
 	routes       []route
@@ -174,6 +211,10 @@ type tester struct {
 	checks       int
 	failures     []string
 }
+
+// cardSpec is one break-glass card kitgate makes: the role it holds and the
+// page it lands on.
+type cardSpec struct{ label, role, page string }
 
 func (t *tester) failf(format string, a ...any) {
 	t.failures = append(t.failures, fmt.Sprintf(format, a...))
@@ -228,6 +269,8 @@ var (
 	siteRe     = regexp.MustCompile(`(?m)^([a-z0-9-]+)\.\{\$DOMAIN\} \{$`)
 	upstreamRe = regexp.MustCompile(`(?m)(?:reverse_proxy|import role)(?: "[^"]*")* ([a-z0-9-]+):(\d+)\b`)
 	appRe      = regexp.MustCompile(`(?m)^\s*import role "([a-z0-9_-]+)"`)
+	cardPageRe = regexp.MustCompile(`(?m)^# scaffold-card-pages: (.+)$`)
+	pairRe     = regexp.MustCompile(`(\S+) "[^"]*"`)
 )
 
 func (t *tester) run() error {
@@ -255,6 +298,12 @@ func (t *tester) run() error {
 	if m := appRe.FindStringSubmatch(snippet); m != nil {
 		t.app = m[1]
 	}
+	if m := cardPageRe.FindStringSubmatch(snippet); m != nil {
+		for _, p := range pairRe.FindAllStringSubmatch(m[1], -1) {
+			t.cardPages = append(t.cardPages, p[1])
+		}
+	}
+	t.dataKey = randHex(32)
 
 	// Who to test as: one holder for each role the routes use, a signed-in
 	// person with no role in the app, and nobody at all.
@@ -264,8 +313,17 @@ func (t *tester) run() error {
 		if l.kind == "unknown" {
 			return fmt.Errorf("the route table has a level kitgate does not know: %q", r.level)
 		}
-		if l.kind == "role" {
+		switch {
+		case l.card:
+			// Only a card holds a card role; the people tested hold the
+			// user role, which passes a card role's path.
+			used["user"] = true
+			t.network = true
+		case l.kind == "role":
 			used[l.role] = true
+		}
+		if l.network {
+			t.network = true
 		}
 	}
 	t.roles = sorted(used)
@@ -313,6 +371,8 @@ func (t *tester) run() error {
 	for _, p := range t.people[1:] {
 		t.testPerson(p)
 	}
+	t.testNetwork()
+	t.testCards()
 	t.testMembers()
 	return nil
 }
@@ -363,6 +423,9 @@ func (t *tester) administer() error {
 		return nil
 	}
 	form := url.Values{}
+	if t.network {
+		form.Add("c", "give|user|network|"+insideNetwork+"|0")
+	}
 	for _, p := range t.people {
 		if p.role != "" {
 			form.Add("c", "give|"+p.role+"|person|"+p.email+"|0")
@@ -375,7 +438,242 @@ func (t *tester) administer() error {
 	if r.status != http.StatusFound {
 		return fmt.Errorf("saving the roles of %s answered %s: %.300s", t.app, describe(r), r.body)
 	}
+	return t.makeCards(boss, post)
+}
+
+// makeCards makes one break-glass card for each card role the routes use,
+// and one holding the user role when a card page is open to it, each landing
+// on a card page its role reaches.
+func (t *tester) makeCards(boss *person, post func(string, url.Values) (reply, error)) error {
+	if len(t.cardPages) == 0 {
+		return nil
+	}
+	want := map[string]string{} // role -> a card page it reaches
+	for _, page := range t.cardPages {
+		l, ok := t.levelOf(page)
+		switch {
+		case !ok:
+		case l.card:
+			if want[l.role] == "" {
+				want[l.role] = page
+			}
+		case l.network:
+			if want["user"] == "" {
+				want["user"] = page
+			}
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	authHost := "https://auth." + domain
+	page, err := boss.b.do("GET", authHost+"/admin/break/new?app="+t.app, "", nil, nil)
+	if err != nil {
+		return err
+	}
+	form := hidden(page.body)
+	design := regexp.MustCompile(`name="design" value="(\d+)"`).FindStringSubmatch(page.body)
+	if form.Get("csrf") == "" || design == nil {
+		return fmt.Errorf("the gateway's new-card page has no form token or design (%d)", page.status)
+	}
+	roles := map[string]bool{}
+	for r := range want {
+		roles[r] = true
+	}
+	for _, role := range sorted(roles) {
+		c := cardSpec{label: "Kitgate " + role + " card", role: role, page: want[role]}
+		r, err := post("/admin/break", url.Values{"label": {c.label}, "app": {t.app}, "role." + t.app: {c.role},
+			"page." + t.app: {c.page}, "design": {design[1]}})
+		if err != nil || r.status != http.StatusFound {
+			return fmt.Errorf("making the card %q: %v %s: %.300s", c.label, err, describe(r), r.body)
+		}
+		t.cards = append(t.cards, c)
+	}
 	return nil
+}
+
+// levelOf finds the level of the route that serves a GET of path, as the
+// app's ServeMux would choose it.
+func (t *tester) levelOf(path string) (level, bool) {
+	mux := http.NewServeMux()
+	levels := map[string]string{}
+	for _, rt := range t.routes {
+		pattern := rt.path
+		if rt.method != "*" {
+			pattern = rt.method + " " + rt.path
+		}
+		if _, dup := levels[pattern]; dup {
+			continue
+		}
+		levels[pattern] = rt.level
+		mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
+	}
+	req, err := http.NewRequest("GET", "https://"+t.appHost+path, nil)
+	if err != nil {
+		return level{}, false
+	}
+	_, pattern := mux.Handler(req)
+	lv, ok := levels[pattern]
+	if !ok {
+		return level{}, false
+	}
+	return parseLevel(lv), true
+}
+
+// testNetwork comes through the forwarder, from inside the network the
+// gateway gives the user role to, with nobody signed in. Such a request
+// reaches a UserOrNetwork route; Caddy passes it on a Role("user") route but
+// the app itself refuses it, because nobody is named; and the gateway
+// refuses it on any other role, which a network never holds.
+func (t *tester) testNetwork() {
+	if !t.network {
+		return
+	}
+	fmt.Println("kitgate: testing from inside the network, with nobody signed in")
+	in := &person{name: "inside the network", b: newBrowserAt(*insidePort)}
+	for _, rt := range t.routes {
+		l := parseLevel(rt.level)
+		if l.kind == "webhook" {
+			continue
+		}
+		path := concrete(rt.path)
+		r, err := t.request(in, rt, path, nil)
+		if err != nil {
+			t.failf("%s %s from inside the network: %v", rt.method, path, err)
+			continue
+		}
+		switch {
+		case l.kind == "public" || l.network || l.card:
+			t.check(admittedBy(r), "%s %s (%s) from inside the network: got %s, want the app to answer", rt.method, path, rt.level, describe(r))
+		case l.role == "user":
+			t.check(r.status == http.StatusForbidden && !gatewayRefused(r),
+				"%s %s (%s) from inside the network: got %s, want the gateway to pass it and the app to refuse it with 403", rt.method, path, rt.level, describe(r))
+		default:
+			t.check(gatewayRefused(r), "%s %s (%s) from inside the network: got %s, want the gateway to refuse", rt.method, path, rt.level, describe(r))
+		}
+	}
+	// A visitor outside the network is still sent to sign in.
+	for _, rt := range t.routes {
+		if l := parseLevel(rt.level); (l.network || l.card) && rt.method == "GET" {
+			out := &person{name: "outside the network", b: newBrowser()}
+			path := concrete(rt.path)
+			r, err := t.request(out, rt, path, nil)
+			if err == nil {
+				t.check(gatewayRefused(r), "GET %s (%s) from outside the network: got %s, want the gateway to send them to sign in", path, rt.level, describe(r))
+			}
+			break
+		}
+	}
+}
+
+// testCards scans each card administer made, as a person does, and tries
+// every route with it. A card follows the gateway's ladder: a card role
+// reaches its own paths only; a card holding the user role reaches the user
+// role's paths at Caddy, where the app refuses it on Role("user") routes
+// because it names nobody, and card-role and UserOrNetwork paths; neither
+// reaches any other role's path.
+func (t *tester) testCards() {
+	if len(t.cards) == 0 {
+		return
+	}
+	labels := make([]string, 0, len(t.cards))
+	for _, c := range t.cards {
+		labels = append(labels, c.label)
+	}
+	tokens, err := t.cardTokens(labels)
+	if err != nil {
+		t.failf("reading the cards' codes: %v", err)
+		return
+	}
+	authHost := "https://auth." + domain
+	for _, c := range t.cards {
+		fmt.Printf("kitgate: scanning a card holding the %s role\n", c.role)
+		p := &person{name: "a card holding " + c.role, b: newBrowser()}
+		page, err := p.b.do("GET", authHost+"/break/"+tokens[c.label], "", nil, nil)
+		if err != nil || page.status != http.StatusOK {
+			t.failf("opening the card %q: %v %s", c.label, err, describe(page))
+			continue
+		}
+		r, err := p.b.do("POST", authHost+"/break", "", hidden(page.body), map[string]string{"Origin": authHost, "Sec-Fetch-Site": "same-origin"})
+		if err != nil || r.status != http.StatusFound {
+			t.failf("pressing the card %q's button: %v %s", c.label, err, describe(r))
+			continue
+		}
+		for _, rt := range t.routes {
+			l := parseLevel(rt.level)
+			if l.kind == "webhook" {
+				continue
+			}
+			path := concrete(rt.path)
+			r, err := t.request(p, rt, path, nil)
+			if err != nil {
+				t.failf("%s %s as %s: %v", rt.method, path, p.name, err)
+				continue
+			}
+			admitted := l.kind == "public" ||
+				(l.card && (l.role == c.role || c.role == "user")) ||
+				(l.network && c.role == "user")
+			switch {
+			case admitted:
+				t.check(admittedBy(r), "%s %s (%s) as %s: got %s, want the app to answer", rt.method, path, rt.level, p.name, describe(r))
+			case l.kind == "role" && !l.card && !l.network && l.role == "user" && c.role == "user":
+				t.check(r.status == http.StatusForbidden && !gatewayRefused(r),
+					"%s %s (%s) as %s: got %s, want the gateway to pass it and the app to refuse it with 403", rt.method, path, rt.level, p.name, describe(r))
+			default:
+				t.check(gatewayRefused(r), "%s %s (%s) as %s: got %s, want the gateway to refuse", rt.method, path, rt.level, p.name, describe(r))
+			}
+		}
+	}
+}
+
+// cardTokens reads each card's code from a copy of the gateway's database,
+// opened with the data key this run made, as the gateway's own end-to-end
+// test does: nothing the gateway serves shows a card's code except its
+// printed drawing.
+func (t *tester) cardTokens(labels []string) (map[string]string, error) {
+	dir, err := os.MkdirTemp("", "kitgate-auth-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := t.compose("cp", "auth:/data/.", dir); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "auth.db"))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	key, err := hex.DecodeString(t.dataKey)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, l := range labels {
+		var enc string
+		if err := db.QueryRow(`SELECT token_enc FROM break_glass_codes WHERE label = ?`, l).Scan(&enc); err != nil {
+			return nil, fmt.Errorf("the card %s: %w", l, err)
+		}
+		// The gateway's secretbox: "v1:" then base64url(nonce || AES-GCM).
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(enc, "v1:"))
+		if err != nil || !strings.HasPrefix(enc, "v1:") || len(raw) < gcm.NonceSize() {
+			return nil, fmt.Errorf("the card %s: its code is not sealed as the gateway seals it", l)
+		}
+		plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+		if err != nil {
+			return nil, fmt.Errorf("the card %s: %w", l, err)
+		}
+		out[l] = string(plain)
+	}
+	return out, nil
 }
 
 // testMembers reads each group the app declares through the app's own
@@ -477,7 +775,7 @@ func (t *tester) writeStack(snippet, service string) error {
 	// As on a server, the app and the gateway share an internal network on
 	// which the gateway is known as auth-members, and the members endpoint
 	// answers only there.
-	var readers, appMembers, authNets, appNets, nets string
+	var readers, appMembers, authNets, appNets, nets, caddyNets, door, ranges string
 	if len(t.memberGroups) > 0 {
 		readerToken := randHex(32)
 		envName := strings.ToUpper(strings.NewReplacer("-", "_").Replace(service))
@@ -488,13 +786,37 @@ func (t *tester) writeStack(snippet, service string) error {
 		appNets = "    networks: [default, members]\n"
 		nets = "networks:\n  default:\n  members:\n    internal: true\n"
 	}
+	if t.network {
+		// The forwarder alone has insideAddr, on a network of its own that
+		// Caddy also joins, so only requests through it come from inside.
+		caddyNets = "    networks: [default, inside]\n"
+		ranges = "      - NETWORK_RANGES=" + insideNetwork + "=" + insideAddr + "/32\n"
+		door = fmt.Sprintf(`  inside-door:
+    image: %s
+    command: ["TCP-LISTEN:8443,fork,reuseaddr", "TCP:caddy:443"]
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      - "127.0.0.1:%d:8443"
+    networks:
+      inside:
+        ipv4_address: %s
+    depends_on: [caddy]
+`, *socatImage, *insidePort, insideAddr)
+		if nets == "" {
+			nets = "networks:\n  default:\n"
+		}
+		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
+	}
 	appRoles := t.appRoles
 	if appRoles == "" {
 		appRoles = "# The app declares no roles.\n"
 	}
 	files := map[string]string{
 		"auth.caddy":    t.authCaddy,
-		"app.caddy":     snippet,
+		"app.caddy":     withGateway(snippet),
 		"app-roles.tsv": appRoles,
 		"Caddyfile": "{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\tauto_https disable_redirects\n}\n\n" +
 			"import /etc/caddy/auth.caddy\nimport /etc/caddy/app.caddy\n",
@@ -509,7 +831,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./auth.caddy:/etc/caddy/auth.caddy:ro
       - ./app.caddy:/etc/caddy/app.caddy:ro
-    depends_on:
+%[15]s    depends_on:
       auth:
         condition: service_healthy
       %[4]s:
@@ -538,7 +860,7 @@ func (t *tester) writeStack(snippet, service string) error {
       - OTP_LENGTH=8
       - RATELIMIT_PER_IP=200/15m
       - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
-%[8]s%[11]s    healthcheck:
+%[16]s%[8]s%[11]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
@@ -559,11 +881,11 @@ func (t *tester) writeStack(snippet, service string) error {
       interval: 2s
       timeout: 2s
       retries: 30
-volumes:
+%[17]svolumes:
   auth_data:
   app_data:
-%[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), randHex(32),
-			readers, *image, t.appHost, authNets, appMembers, appNets, nets),
+%[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), t.dataKey,
+			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door),
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -571,6 +893,13 @@ volumes:
 		}
 	}
 	return nil
+}
+
+// withGateway names the gateway each site's guards ask, as the server's
+// route renderer does when it writes "vars scaffold_gateway <service>:8080"
+// into every site block. Guard snippets from before the variable ignore it.
+func withGateway(snippet string) string {
+	return siteRe.ReplaceAllString(snippet, "$0\n\tvars scaffold_gateway auth:8080")
 }
 
 func fetch(u string) (string, error) {
@@ -600,10 +929,14 @@ type reply struct {
 	body     string
 }
 
-func newBrowser() *browser {
+func newBrowser() *browser { return newBrowserAt(*port) }
+
+// newBrowserAt reaches Caddy through the given local port: *port directly,
+// or *insidePort through the forwarder inside the test network.
+func newBrowserAt(localPort int) *browser {
 	jar, _ := cookiejar.New(nil)
 	d := &net.Dialer{Timeout: 5 * time.Second}
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	addr := fmt.Sprintf("127.0.0.1:%d", localPort)
 	return &browser{jar: jar, c: &http.Client{
 		Jar:     jar,
 		Timeout: 20 * time.Second,
@@ -666,8 +999,11 @@ func (t *tester) codeFor(email string, after int) (string, error) {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return "", fmt.Errorf("no sign-in code was mailed to %s", email)
+	return "", fmt.Errorf("%w to %s", errNoCode, email)
 }
+
+// errNoCode is codeFor's answer when the gateway mailed no code.
+var errNoCode = errors.New("no sign-in code was mailed")
 
 func (t *tester) signIn(p *person, start string) error {
 	auth := "https://auth." + domain
@@ -873,6 +1209,14 @@ func (t *tester) testPerson(p *person) {
 	}
 	fmt.Printf("kitgate: signing in as %s (%s)\n", p.name, p.email)
 	if err := t.signIn(p, start); err != nil {
+		if p.role == "" && errors.Is(err, errNoCode) {
+			// A gateway that knows app roles mails no code to an address
+			// that holds none, so this person never gets a session and
+			// reaches nothing a role guards. Older gateways mail one.
+			t.check(true, "")
+			fmt.Printf("kitgate: the gateway mails no code to %s, who holds no role, so they cannot sign in\n", p.name)
+			return
+		}
 		t.failf("signing in as %s: %v", p.name, err)
 		return
 	}

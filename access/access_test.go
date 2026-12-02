@@ -12,6 +12,12 @@ func TestAllowsMatrix(t *testing.T) {
 	both := gateway.Identity{Email: "cat@rch.org.au", Roles: []string{"user", "admin"}}
 	editor := gateway.Identity{Email: "dan@monash.edu", Roles: []string{"editor"}}
 	network := gateway.Identity{Roles: []string{"user"}}
+	networkAdmin := gateway.Identity{Roles: []string{"admin"}}
+	networkBoth := gateway.Identity{Roles: []string{"user", "admin"}}
+	card := gateway.Identity{Card: "Theatre 3", Roles: []string{"user"}}
+	emergency := gateway.Identity{Card: "ED trolley", Roles: []string{"emergency"}}
+	otherCard := gateway.Identity{Card: "Ward 4", Roles: []string{"visitor"}}
+	personWithCardRole := gateway.Identity{Email: "x@rch.org.au", Roles: []string{"emergency"}}
 	none := gateway.Identity{Email: "eve@rch.org.au"}
 
 	type row struct {
@@ -22,9 +28,12 @@ func TestAllowsMatrix(t *testing.T) {
 		level Level
 		rows  []row
 	}{
-		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {none, false}}},
+		{Role("user"), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, false}, {card, false}, {emergency, false}, {none, false}}},
+		{Role("emergency"), []row{{emergency, false}, {user, false}}},
+		{CardRole("emergency"), []row{{emergency, true}, {otherCard, false}, {card, true}, {user, true}, {admin, true}, {editor, true}, {network, true}, {networkAdmin, false}, {personWithCardRole, false}, {none, false}}},
 		{Role("admin"), []row{{admin, true}, {both, true}, {user, false}, {editor, false}, {network, false}}},
 		{Role("Editor"), []row{{editor, true}, {admin, false}}},
+		{UserOrNetwork(), []row{{user, true}, {admin, true}, {both, true}, {editor, true}, {network, true}, {card, true}, {emergency, false}, {networkAdmin, false}, {networkBoth, false}, {none, false}}},
 		{Public("landing page"), []row{{user, false}}},
 		{Webhook("github pushes"), []row{{user, false}}},
 	}
@@ -44,6 +53,20 @@ func TestCaddyLines(t *testing.T) {
 	}
 }
 
+func TestUserOrNetworkGuardsAsUser(t *testing.T) {
+	want := Role("user").CaddyLines("caffeine", "caffeine:8080", 0)
+	got := UserOrNetwork().CaddyLines("caffeine", "caffeine:8080", 0)
+	if len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("Caddy must guard UserOrNetwork exactly as Role(\"user\"): got %q, want %q", got, want)
+	}
+	if UserOrNetwork().Equal(Role("user")) {
+		t.Fatal("UserOrNetwork admits more than Role(\"user\"), so the two must not be equal")
+	}
+	if UserOrNetwork().RoleName() != "user" || UserOrNetwork().Anonymous() {
+		t.Fatal("UserOrNetwork is a gated level that needs the user role")
+	}
+}
+
 func TestZeroLevelIsInvalid(t *testing.T) {
 	var l Level
 	if l.Valid() || l.Allows(gateway.Identity{Email: "a@x.org", Roles: []string{"admin"}}) {
@@ -60,6 +83,8 @@ func TestConstructorsRefuseBadInput(t *testing.T) {
 		"space in role":   func() { Role("a b") },
 		"quote in role":   func() { Role(`a"`) },
 		"leading hyphen":  func() { Role("-admin") },
+		"card role user":  func() { CardRole("user") },
+		"bad card role":   func() { CardRole("Emergency room") },
 	}
 	for name, f := range bad {
 		t.Run(name, func(t *testing.T) {
