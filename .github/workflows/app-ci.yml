@@ -22,14 +22,6 @@ name: App CI
 
 on:
   workflow_call:
-    inputs:
-      servers:
-        # No longer used: the runner finds the servers itself (repositories
-        # with the topic vps-server). Kept so that callers which still pass
-        # it keep working; drop it from your ci.yml at your next bump.
-        description: "No longer used"
-        type: string
-        default: ""
     secrets:
       # Fine-grained token with Actions read/write on uppertoe/renovate-runner
       # only. It can start a Renovate run but cannot change the runner or read
@@ -133,9 +125,14 @@ jobs:
         run: |
           go run "github.com/uppertoe/vps-app-kit/cmd/kitgate@${KIT_TOOLS}" -image app:ci
 
+  # The template repository itself is checked like any app but publishes no
+  # image: no server runs it, and an app made from it is not a template.
   publish:
     needs: [checks, container]
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: >-
+      github.event_name == 'push'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && !github.event.repository.is_template
     runs-on: ubuntu-latest
     permissions:
       contents: read
