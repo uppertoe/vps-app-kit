@@ -30,10 +30,10 @@ func TestMembers(t *testing.T) {
 			http.Error(w, `{"error":"x"}`, http.StatusUnauthorized)
 			return
 		}
-		w.Write([]byte(`{"group":"coordinators","members":["A@rch.org.au","b@rch.org.au"],"as_of":"2026-11-03T10:00:00Z"}`))
+		w.Write([]byte(`{"group":"coordinators","members":["A@example.org","b@example.org"],"as_of":"2026-11-03T10:00:00Z"}`))
 	})
 	got, err := c.Members(context.Background(), "Coordinators")
-	if err != nil || strings.Join(got, ",") != "a@rch.org.au,b@rch.org.au" {
+	if err != nil || strings.Join(got, ",") != "a@example.org,b@example.org" {
 		t.Fatalf("%v %v", got, err)
 	}
 }

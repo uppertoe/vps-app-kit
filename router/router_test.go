@@ -78,11 +78,11 @@ type ident struct{ email, roles string }
 
 var (
 	anon     = ident{}
-	user     = ident{"u@monash.edu", "user"}
-	reviewer = ident{"r@rch.org.au", "reviewer"}
+	user     = ident{"u@example.net", "user"}
+	reviewer = ident{"r@example.org", "reviewer"}
 	admin    = ident{"a@elsewhere.org", "admin"}
 	network  = ident{"", "user"}
-	card     = ident{"breakglass:Theatre 3", "user"}
+	card     = ident{"breakglass:Front desk", "user"}
 )
 
 // Site is the test router's site, with the roles its routes name.
@@ -184,7 +184,7 @@ func TestAnonymousRoutesNeverSeeIdentity(t *testing.T) {
 func TestRepeatedHeaderRefused(t *testing.T) {
 	rt := newTestRouter()
 	r := httptest.NewRequest("GET", "/home", nil)
-	r.Header.Add(gateway.HeaderEmail, "u@monash.edu")
+	r.Header.Add(gateway.HeaderEmail, "u@example.net")
 	r.Header.Add(gateway.HeaderRoles, "user")
 	r.Header.Add(gateway.HeaderRoles, "admin")
 	w := httptest.NewRecorder()
@@ -453,12 +453,12 @@ func TestCaddyCardPages(t *testing.T) {
 		rt.HandleFunc("GET /about", access.Public("about the database"), h)
 		return rt
 	}
-	site.CardPages = []CardPage{{"/", "NeverDrugs home page"}, {"/c/malignant-hyperthermia", "Malignant hyperthermia"}}
+	site.CardPages = []CardPage{{"/", "NeverDrugs home page"}, {"/c/fire-evacuation", "Fire evacuation"}}
 	out, err := build().Caddy(site)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `# scaffold-card-pages: / "NeverDrugs home page" /c/malignant-hyperthermia "Malignant hyperthermia"`; !strings.Contains(out, want) {
+	if want := `# scaffold-card-pages: / "NeverDrugs home page" /c/fire-evacuation "Fire evacuation"`; !strings.Contains(out, want) {
 		t.Errorf("snippet lacks %q:\n%s", want, out)
 	}
 	for page, want := range map[string]string{

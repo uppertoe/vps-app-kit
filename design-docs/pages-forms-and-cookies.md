@@ -38,7 +38,7 @@ refused as well.
 
 ## The device cookie
 
-Some requests name nobody: a request admitted by the hospital network, a
+Some requests name nobody: a request admitted by the organisation's network, a
 break-glass card's session, and every request to a public page. An app that
 must still tell one device from another, for example to remember which
 colleague uses a shared computer, keeps that in a device cookie.
@@ -72,7 +72,7 @@ A public form, such as one that takes a code, needs a limit on how often it
 can be tried. The kit gives the app the visitor's address as Caddy saw it, so
 the app can key a limit on it. The kit's guidance is that the address is
 never treated as an identity and never logged with what the visitor sent.
-Everyone inside a hospital reaches the
+Everyone inside an organisation reaches the
 server through one shared address, so the guidance is also to key the limit
 on the device cookie, or on what is being guessed, as well, and to keep the
 limit per address generous enough for a whole site.

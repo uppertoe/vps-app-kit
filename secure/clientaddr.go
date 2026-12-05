@@ -18,8 +18,8 @@ import (
 // header (a local run, or a test) it is the connection's own address. It
 // returns the zero Addr when neither parses.
 //
-// Everyone inside a hospital network reaches the server through the
-// hospital's NAT, so they share one address. Key a limit on the device
+// Everyone inside an organisation's network reaches the server through the
+// organisation's NAT, so they share one address. Key a limit on the device
 // cookie, or on what is being guessed, as well, and keep the limit per
 // address generous enough for a whole site.
 func ClientAddr(r *http.Request) netip.Addr {

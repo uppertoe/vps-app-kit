@@ -22,7 +22,7 @@ shape, and a request with no role at all, since the gateway admits nobody
 without one. Each refusal answers 401, and the page's handler never runs.
 
 Some admitted requests name nobody. A request admitted because it came from
-the hospital network carries roles but no address. A break-glass card's
+the organisation's network carries roles but no address. A break-glass card's
 session carries the card's label in place of an address and exactly one role.
 The kit reads such a card as a card, never as a person, and an app must never
 store the label as though it were an address. [Break-glass
@@ -72,7 +72,7 @@ flowchart LR
 ```
 
 The second check matters in a few specific places. Caddy passes a request from
-the hospital network on any page guarded by the user role, but the Role level
+the organisation's network on any page guarded by the user role, but the Role level
 refuses it in the app, because a handler that keeps records by the person's
 address would otherwise act for nobody. Only pages registered as User or
 network admit such a request, and their handlers must work without an

@@ -13,7 +13,7 @@
 //	                                               role, and anyone holding an ordinary role
 //
 // The gateway's admin pages decide who holds each role: a domain group such
-// as everyone at rch.org.au, a list, named people, a break-glass card or
+// as everyone at example.org, a list, named people, a break-glass card or
 // guests. Every app has the user role; any other role is declared under
 // roles in app.yaml. A person who holds any of the app's roles also passes
 // Role("user").
@@ -95,7 +95,7 @@ func UserOrNetwork() Level { return Level{k: kindUserOrNetwork, role: gateway.Ro
 // any ordinary role in the app, a request admitted by a network included.
 // So CardRole("emergency") admits the emergency card, a card holding the
 // user role, every signed-in holder of any of the app's ordinary roles, and
-// the hospital network.
+// the organisation's network.
 //
 // A card names nobody, so handlers on these routes must work without an
 // address, as on UserOrNetwork routes. A card role is never held by a
