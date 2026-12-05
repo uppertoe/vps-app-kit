@@ -16,8 +16,8 @@ func TestFromRequest(t *testing.T) {
 		err     error
 	}{
 		{"user", map[string][]string{
-			HeaderEmail: {"Ann@RCH.org.au"}, HeaderUser: {"ann@rch.org.au"}, HeaderRoles: {"user"},
-		}, Identity{Email: "ann@rch.org.au", Name: "ann@rch.org.au", Roles: []string{"user"}}, nil},
+			HeaderEmail: {"Ann@EXAMPLE.org"}, HeaderUser: {"ann@example.org"}, HeaderRoles: {"user"},
+		}, Identity{Email: "ann@example.org", Name: "ann@example.org", Roles: []string{"user"}}, nil},
 		{"several roles, tidied", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {" Admin ,user,admin,"}},
 			Identity{Email: "a@x.org", Roles: []string{"admin", "user"}}, nil},
 		{"network, nobody signed in", map[string][]string{HeaderEmail: {""}, HeaderUser: {""}, HeaderRoles: {"user"}},
@@ -30,10 +30,10 @@ func TestFromRequest(t *testing.T) {
 		{"repeated email", map[string][]string{HeaderEmail: {"a@x.org", "b@x.org"}, HeaderRoles: {"user"}}, Identity{}, ErrRepeatedHeader},
 		{"repeated roles", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user", "admin"}}, Identity{}, ErrRepeatedHeader},
 		{"not a role name", map[string][]string{HeaderEmail: {"a@x.org"}, HeaderRoles: {"user,a b"}}, Identity{}, ErrBadRole},
-		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@rch.org.au"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
+		{"two @", map[string][]string{HeaderEmail: {"a@gmail.com@example.org"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"display name", map[string][]string{HeaderEmail: {"Ann <a@x.org>"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"break-glass card", map[string][]string{HeaderEmail: {"breakglass:Theatre 3 trolley"}, HeaderUser: {"breakglass:Theatre 3 trolley"}, HeaderRoles: {"user"}},
-			Identity{Card: "Theatre 3 trolley", Roles: []string{"user"}}, nil},
+		{"break-glass card", map[string][]string{HeaderEmail: {"breakglass:Front desk cabinet"}, HeaderUser: {"breakglass:Front desk cabinet"}, HeaderRoles: {"user"}},
+			Identity{Card: "Front desk cabinet", Roles: []string{"user"}}, nil},
 		{"card prefix in capitals", map[string][]string{HeaderEmail: {"BreakGlass:ED"}, HeaderRoles: {"user"}},
 			Identity{Card: "ED", Roles: []string{"user"}}, nil},
 		{"card with a card role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"emergency"}},
@@ -41,8 +41,8 @@ func TestFromRequest(t *testing.T) {
 		{"card with an extra role", map[string][]string{HeaderEmail: {"breakglass:ED"}, HeaderRoles: {"user,admin"}}, Identity{}, ErrBadRole},
 		{"card without a label", map[string][]string{HeaderEmail: {"breakglass:"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
 		{"card label with a control character", map[string][]string{HeaderEmail: {"breakglass:a\x01b"}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
-		{"card label with a zero-width joiner", map[string][]string{HeaderEmail: {"breakglass:Ward 4\u200dB"}, HeaderRoles: {"user"}},
-			Identity{Card: "Ward 4\u200dB", Roles: []string{"user"}}, nil},
+		{"card label with a zero-width joiner", map[string][]string{HeaderEmail: {"breakglass:Room 4\u200dB"}, HeaderRoles: {"user"}},
+			Identity{Card: "Room 4\u200dB", Roles: []string{"user"}}, nil},
 		{"card label of 200 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 200)}, HeaderRoles: {"user"}},
 			Identity{Card: strings.Repeat("é", 200), Roles: []string{"user"}}, nil},
 		{"card label of 201 characters", map[string][]string{HeaderEmail: {"breakglass:" + strings.Repeat("é", 201)}, HeaderRoles: {"user"}}, Identity{}, ErrBadEmail},
@@ -73,7 +73,7 @@ func TestFromRequest(t *testing.T) {
 }
 
 func TestHasRole(t *testing.T) {
-	admin := Identity{Email: "a@rch.org.au", Roles: []string{"admin"}}
+	admin := Identity{Email: "a@example.org", Roles: []string{"admin"}}
 	if !admin.HasRole("admin") || !admin.HasRole("ADMIN") || !admin.HasRole("user") {
 		t.Fatal("an admin holds admin, and any role satisfies user")
 	}
@@ -87,8 +87,8 @@ func TestHasRole(t *testing.T) {
 	if net.Named() || net.Domain() != "" || net.AtDomain("") {
 		t.Fatal("a network request names nobody")
 	}
-	u := Identity{Email: "u@sub.rch.org.au", Roles: []string{"user"}}
-	if u.AtDomain("rch.org.au") || !u.AtDomain("sub.rch.org.au") {
+	u := Identity{Email: "u@sub.example.org", Roles: []string{"user"}}
+	if u.AtDomain("example.org") || !u.AtDomain("sub.example.org") {
 		t.Fatal("a domain must match exactly")
 	}
 }
@@ -119,7 +119,7 @@ func TestDevBuildAbsent(t *testing.T) {
 
 func FuzzFromRequest(f *testing.F) {
 	f.Add("a@x.org", "user,admin")
-	f.Add("a@gmail.com@rch.org.au", "admin")
+	f.Add("a@gmail.com@example.org", "admin")
 	f.Add("", "user")
 	f.Fuzz(func(t *testing.T, email, roles string) {
 		r := httptest.NewRequest("GET", "/", nil)

@@ -7,18 +7,18 @@ import (
 )
 
 func TestAllowsMatrix(t *testing.T) {
-	user := gateway.Identity{Email: "ann@rch.org.au", Roles: []string{"user"}}
-	admin := gateway.Identity{Email: "boss@rch.org.au", Roles: []string{"admin"}}
-	both := gateway.Identity{Email: "cat@rch.org.au", Roles: []string{"user", "admin"}}
-	editor := gateway.Identity{Email: "dan@monash.edu", Roles: []string{"editor"}}
+	user := gateway.Identity{Email: "ann@example.org", Roles: []string{"user"}}
+	admin := gateway.Identity{Email: "boss@example.org", Roles: []string{"admin"}}
+	both := gateway.Identity{Email: "cat@example.org", Roles: []string{"user", "admin"}}
+	editor := gateway.Identity{Email: "dan@example.net", Roles: []string{"editor"}}
 	network := gateway.Identity{Roles: []string{"user"}}
 	networkAdmin := gateway.Identity{Roles: []string{"admin"}}
 	networkBoth := gateway.Identity{Roles: []string{"user", "admin"}}
-	card := gateway.Identity{Card: "Theatre 3", Roles: []string{"user"}}
+	card := gateway.Identity{Card: "Front desk", Roles: []string{"user"}}
 	emergency := gateway.Identity{Card: "ED trolley", Roles: []string{"emergency"}}
-	otherCard := gateway.Identity{Card: "Ward 4", Roles: []string{"visitor"}}
-	personWithCardRole := gateway.Identity{Email: "x@rch.org.au", Roles: []string{"emergency"}}
-	none := gateway.Identity{Email: "eve@rch.org.au"}
+	otherCard := gateway.Identity{Card: "Room 4", Roles: []string{"visitor"}}
+	personWithCardRole := gateway.Identity{Email: "x@example.org", Roles: []string{"emergency"}}
+	none := gateway.Identity{Email: "eve@example.org"}
 
 	type row struct {
 		id   gateway.Identity

@@ -69,7 +69,8 @@ test person, as the gateway's admin pages do on a server. kitgate signs in as
 the holder of each role, as a signed-in person with no role in the app, and
 as nobody, each time reading the one-time code from the gateway's log. Where
 the app has pages open to a network or a card, kitgate also sends requests
-through a stand-in hospital network and signs in with a break-glass card.
+through a stand-in for the organisation's network and signs in with a
+break-glass card.
 
 Each person requests every page, and each page must admit exactly the people
 its level names. kitgate also confirms that the refusals come from the gateway

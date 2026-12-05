@@ -15,12 +15,12 @@ func TestRequestLogRecordsNoPersonalData(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /people/{id}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	h := RequestLog(log, mux)
-	r := httptest.NewRequest("GET", "/people/ann-smith?email=ann@rch.org.au", nil)
-	r.Header.Set("Remote-Email", "ann@rch.org.au")
+	r := httptest.NewRequest("GET", "/people/ann-smith?email=ann@example.org", nil)
+	r.Header.Set("Remote-Email", "ann@example.org")
 	r.Header.Set("Cookie", "vps_auth_session=secret")
 	h.ServeHTTP(httptest.NewRecorder(), r)
 	out := buf.String()
-	for _, leaked := range []string{"ann", "rch.org.au", "secret", "email="} {
+	for _, leaked := range []string{"ann", "example.org", "secret", "email="} {
 		if strings.Contains(out, leaked) {
 			t.Errorf("log contains %q: %s", leaked, out)
 		}

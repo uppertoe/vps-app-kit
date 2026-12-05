@@ -42,7 +42,7 @@ at its next update.
 Every app has the `user` role and needs it on at least one route. Any other
 role is declared under `roles` in `app.yaml`, with the label the gateway's
 admin pages show. Those pages decide who holds each role: a domain group such
-as everyone at one hospital, a list, named people, a break-glass card or
+as everyone at one organisation, a list, named people, a break-glass card or
 guests. A handler asks about the person with `id.HasRole("admin")`.
 
 A role given to a network admits a request with nobody signed in. Caddy
@@ -65,7 +65,7 @@ A card holds either the user role, which opens the pages registered with
 registered with `access.CardRole("emergency")`. The gateway gives a card role
 only to cards, and the generated snippet marks it with
 `# scaffold-card-roles:`. A card role is the lowest tier: its pages also
-admit everyone holding an ordinary role in the app and the hospital network,
+admit everyone holding an ordinary role in the app and the organisation's network,
 so a card with a card role reaches exactly those pages and nothing else.
 
 ```yaml

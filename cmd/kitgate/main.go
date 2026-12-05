@@ -54,7 +54,7 @@ const (
 	// as the server repo's render will. Keep it at vps-base-template's main.
 	defaultScaffoldRef = "85c548dff82c68d3b7846afb316c017c63f72ec4"
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
-	// A TCP forwarder that stands for a hospital network: requests through
+	// A TCP forwarder that stands for the organisation's network: requests through
 	// it reach Caddy from insideAddr, which the gateway is told is a network.
 	defaultSocatImage = "alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e"
 	insideSubnet      = "10.231.0.0/24"

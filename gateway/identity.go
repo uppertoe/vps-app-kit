@@ -226,7 +226,7 @@ func (id Identity) Display() string {
 }
 
 // domainOf accepts exactly one bare address with exactly one "@", so that
-// "a@gmail.com@rch.org.au" or a display-name form is not read as a domain.
+// "a@gmail.com@example.org" or a display-name form is not read as a domain.
 func domainOf(email string) (string, bool) {
 	if email == "" {
 		return "", false
