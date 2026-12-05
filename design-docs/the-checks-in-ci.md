@@ -16,7 +16,7 @@ published only when the first two pass.
 |---|---|---|
 | Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
 | Container | Builds the image, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, and then runs kitgate | Every push and pull request |
-| Publish | Pushes the image with a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
+| Publish | Pushes the image with a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only, and never from a template repository |
 
 ## kitlint
 
