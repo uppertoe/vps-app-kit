@@ -1,0 +1,97 @@
+---
+title: The checks in CI
+summary: What kitlint and kitgate check before an app's image is published, the rest of the shared workflow, and how a kit release keeps every app on the current rules.
+weight: 4
+lastmod: 2026-12-05
+---
+
+## The shared workflow
+
+Every app made from the template runs one shared CI workflow, which lives in
+the kit's repository. An app calls it from its own workflow, pinned to an
+exact commit of the kit. The workflow has three jobs, and an image is
+published only when the first two pass.
+
+| Job | What it checks | When it runs |
+|---|---|---|
+| Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
+| Container | Builds the image, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, and then runs kitgate | Every push and pull request |
+| Publish | Pushes the image with a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
+
+## kitlint
+
+kitlint checks an app for the mistakes that the kit cannot prevent by
+construction. Each finding fails the run.
+
+| Rule | What kitlint refuses |
+|---|---|
+| Network clients | Any way of making a connection outside the kit's outbound client, such as Go's default client, a new client or transport, a raw network or TLS connection, a reverse proxy, or remote procedure calls |
+| Cookies | Reading or writing a cookie with Go's own calls, or touching the cookie headers directly, anywhere outside the kit |
+| Programs | Running another program, or loading code while the app runs |
+| Escaping | Marking text as safe so that the page template skips escaping it |
+| Markup | Inline event handlers, style attributes, style blocks, script without the response's random value, scripts or styles loaded from another site, and the htmx and Alpine features that run or insert unescaped content |
+
+The cookie rule exists so that every cookie an app keeps goes through the
+device package, which signs it and sets its protections, as [Pages, forms and
+cookies](pages-forms-and-cookies.md) describes. kitlint ignores test files,
+which run only in CI and need their own clients to drive the app from outside.
+
+Run across the whole repository, kitlint adds the checks below.
+
+| Area | What kitlint requires |
+|---|---|
+| Manifest | A valid `app.yaml`, and a declaration there for every third-party library the app requires directly |
+| Kit version | The kit itself, unreplaced, at a version no older than the workflow's minimum |
+| Container | The server's container rules on every service: a non-root user, every capability dropped and none added back, no privilege escalation, a read-only file system, memory and process limits and a health check. No service may publish a port, join the host's network or turn off a protection, and the app's networks come from the server repository. |
+| Settings | An example settings file in which every secret is left blank or as a placeholder, and no development sign-in setting anywhere in the deployment |
+| Design docs | The docs site's contract: a front page with its required fields, a title on every page, links only to pages that exist, and nothing shaped like a secret setting's name or an internal identifier |
+| Vendored scripts | Each vendored script listed with its exact version and fingerprint, downloaded again and compared with the published copy |
+| Schema history | No edit to, or deletion of, a schema change that has already been merged |
+| Generated files | The Caddy snippet and connections page identical to a fresh generation |
+| Dockerfile | Base images pinned by digest, and no build with the development flag |
+| Workflows | Every action pinned to an exact commit, a declared permissions block, and none of the triggers that run untrusted code with secrets |
+| Privacy | For an app holding personal or health information, a privacy page in its design docs and a public privacy page in the app |
+
+An app that holds health information, and has not recorded that the
+health-information safeguards are in place on its server, receives a warning
+on every run and shows a banner. The warning never fails the run.
+
+## kitgate
+
+kitgate tests an app's access rules through the real sign-in chain rather
+than by reading the code. It starts the production Caddy with the gateway's
+guard snippets, the published gateway image and the app's own image. It
+renders the app's generated snippet with the scaffold's route renderer, as a
+server would, so a snippet the server would refuse fails here first.
+
+An administrator then signs in and gives each role the app uses to its own
+test person, as the gateway's admin pages do on a server. kitgate signs in as
+the holder of each role, as a signed-in person with no role in the app, and
+as nobody, each time reading the one-time code from the gateway's log. Where
+the app has pages open to a network or a card, kitgate also sends requests
+through a stand-in hospital network and signs in with a break-glass card.
+
+Each person requests every page, and each page must admit exactly the people
+its level names. kitgate also confirms that the refusals come from the gateway
+itself, and that every guarded page refuses forged identity headers, altered
+spellings of its path, and that every page which accepts writes refuses one
+sent from another site. The altered
+spellings include a change of case, a doubled slash, dot segments, a trailing
+slash and percent-encoded characters, which are the usual ways to slip past a
+guard that matches paths too literally.
+
+## Which version of the checks runs
+
+The workflow, not the app, decides which kitlint and kitgate run. The
+workflow names one release of the tools, which every step runs, and the
+oldest kit an app may build with. An app therefore cannot choose a weaker or
+forked checker, and an app that pins an older kit than the minimum fails until
+it updates.
+
+The kit follows semantic versioning. Apps take patch releases automatically,
+and a person merges each minor or major release. Each release raises the
+tools' version in the workflow, and raises the minimum only when every app
+must move. The kit's release guard checks each release tag against the tools'
+version that the workflow names, and a mismatch turns the tag's run red, so
+the next patch release corrects it. Every change to the kit is
+reviewed by its maintainer.
