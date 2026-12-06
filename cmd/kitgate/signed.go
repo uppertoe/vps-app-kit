@@ -51,7 +51,7 @@ func (t *tester) checkSigning() {
 	}
 	auth := t.logs("auth")
 	t.check(strings.Contains(auth, "signs Remote-Assertion with key "+t.key.KID),
-		"the gateway does not say it signs Remote-Assertion with kitgate's key %s; is the gateway image older than signed identity?", t.key.KID)
+		"the gateway did not report signing Remote-Assertion with kitgate's key %s, so the gateway image may predate signed identity", t.key.KID)
 	app := t.logs(t.service)
 	t.appChecks = strings.Contains(app, "signed identity: "+t.assertion.String())
 	if t.appChecks {
