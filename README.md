@@ -398,7 +398,10 @@ deleted record's key to the next record and its children would follow:
 ```
 
 A child record may be read by whoever may read its parent, and added,
-changed or deleted by whoever may change its parent. A child table needs no
+changed or deleted by whoever may change its parent. The generated records page
+says so in the parent's singular label, such as "Everyone who can read its
+request". The kit derives it from `label`; give `label_singular` when the
+derived word is wrong, such as `label_singular: person` for "People". A child table needs no
 rules of its own. When it gives them, they narrow the parent's rules and
 never widen them, so the notes above are read only by administrators who may
 also read the request. A child of a child follows every parent up the chain.

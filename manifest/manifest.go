@@ -104,6 +104,10 @@ type Record struct {
 	// Label names the records in plain words, such as "Saved drinks", for
 	// the generated records page.
 	Label string `yaml:"label"`
+	// LabelSingular names one record in plain words, such as "saved drink",
+	// for the records page of a child table ("Everyone who can read its
+	// saved drink"). Optional: Singular derives it from Label.
+	LabelSingular string `yaml:"label_singular"`
 	// ID is the primary key column. Default "id".
 	ID string `yaml:"id"`
 	// Owner is the column holding the owner's address, as gateway.From
@@ -131,6 +135,35 @@ type Record struct {
 	// Parent is the column holding the key of the parent record, required
 	// with ChildOf.
 	Parent string `yaml:"parent"`
+}
+
+// Singular names one record in plain words: LabelSingular, or Label with its
+// first letter in lower case and a plural ending taken off ("Requests" gives
+// "request", "Diary entries" gives "diary entry", "Classes" gives "class"). Set label_singular when
+// the derived word is wrong.
+func (r Record) Singular() string {
+	if v := strings.TrimSpace(r.LabelSingular); v != "" {
+		return v
+	}
+	v := strings.TrimSpace(r.Label)
+	if v == "" {
+		return r.Table
+	}
+	lower := strings.ToLower(v)
+	switch {
+	case strings.HasSuffix(lower, "ies") && len(v) > 4:
+		v = v[:len(v)-3] + "y"
+	case strings.HasSuffix(lower, "sses") || strings.HasSuffix(lower, "xes") || strings.HasSuffix(lower, "ches") || strings.HasSuffix(lower, "shes"):
+		v = v[:len(v)-2]
+	case strings.HasSuffix(lower, "s") && !strings.HasSuffix(lower, "ss") && len(v) > 1:
+		v = v[:len(v)-1]
+	}
+	// Lower-case the first letter only when the second is not a capital,
+	// so that an abbreviation such as "CPD records" keeps its capitals.
+	if len(v) > 1 && v[0] >= 'A' && v[0] <= 'Z' && !(v[1] >= 'A' && v[1] <= 'Z') {
+		v = strings.ToLower(v[:1]) + v[1:]
+	}
+	return v
 }
 
 // IsChild reports whether the table's records belong to records of another
@@ -406,6 +439,9 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 		seen[r.Table] = true
 		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "|\r\n") {
 			bad("%s: label must say in plain words what the records are, on one line", where)
+		}
+		if strings.ContainsAny(r.LabelSingular, "|\r\n") {
+			bad("%s: label_singular must name one record in plain words, on one line", where)
 		}
 		if r.ID != "" && !SQLiteName.MatchString(r.ID) {
 			bad("%s: id %q must be a lower-case SQLite name", where, r.ID)
