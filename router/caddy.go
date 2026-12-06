@@ -309,6 +309,14 @@ func caddyCovers(paths []string, path string) bool {
 	return false
 }
 
+// MatcherPaths returns the Caddy path matcher values the generated snippet
+// uses for a route's path (Route.Path), such as "/x" and "/x/*" for the
+// subtree "/x/".
+func MatcherPaths(path string) []string {
+	paths, _, _ := caddyPaths(path)
+	return paths
+}
+
 // caddyPaths turns a ServeMux path into Caddy path matcher values. A literal
 // path stays exact; "/x/" (a subtree) becomes "/x" and "/x/*"; a path with a
 // wildcard segment is cut at the first wildcard and becomes a prefix. key is

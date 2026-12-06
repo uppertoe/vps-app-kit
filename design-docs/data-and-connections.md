@@ -2,7 +2,7 @@
 title: Data and connections
 summary: How an app keeps its database, which outside services it may call, how it accepts webhooks and sends email, and how it reads a group's members from the gateway.
 weight: 4
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## The manifest
@@ -17,6 +17,26 @@ misspelt entry is never silently ignored. CI generates the app's connections
 page for its design docs from the manifest, and a change to the manifest shows
 in a pull request like any other change, so the manifest is the reviewed
 record of whom the app talks to.
+
+## The declaration
+
+Whenever `make generate` runs, the kit writes a summary of the manifest and
+the route list to `deploy/declaration.json`. The summary, called the
+declaration, records the app's data class, the outside services and mail
+server it sends information to, its roles, card roles and card pages, the
+groups whose members it reads, and the paths it opens to everyone, to
+webhooks, or to a network or a break-glass card. kitlint fails a pull request
+in which the file differs from a fresh generation, and CI adds the file to
+the published image as the label `org.vps-app-kit.declaration`. The same
+commit always gives the same label.
+
+Each server reads the label before it deploys a new image, without running
+the image. The server refuses an image that declares a higher data class than
+the server allows, or that does not declare the card roles and card pages the
+server's snippet grants, and the app keeps running its previous version. A
+new outside service is reported as a warning until the server enforces its
+outbound allow-list. An image without a declaration deploys with a warning
+until the server enforces image signing.
 
 ## The database
 

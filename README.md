@@ -32,6 +32,7 @@ app should be built some other way.
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
+| `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths. `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn. |
@@ -114,6 +115,11 @@ rt.HandleFunc("POST /admin/settings", access.Role("admin"), h.saveSettings)
 
 snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost(), Label: m.Title,
 	Roles: []router.RoleDecl{{Name: "admin", Label: "Administrator"}}})
+
+// Or build the Site from app.yaml, and the declaration beside the snippet:
+snippet, err = rt.Caddy(declaration.Site(m))
+d, err := declaration.Build(m, rt)
+b, err := d.JSON() // deploy/declaration.json, one line
 ```
 
 The template wires all of this up already. Start there rather than here.
@@ -311,13 +317,13 @@ repository. It runs the checks below.
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, govulncheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks | Every push and pull request |
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself | Every push and pull request |
-| `publish` | Pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
+| `publish` | Pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix | Weekly and on each release, from the app's own `mutation.yml` |
 
 `kitlint all` covers the code and templates, the app's direct dependencies (each declared in `app.yaml`, the kit neither replaced nor older than the workflow's minimum), the compose file's §5 block,
 `.env.example`, the design-docs contract, the vendored files (downloaded again
 and compared with the registry), migrations already on the base branch, the
-generated Caddy snippet and connections page, the Dockerfile, the
+generated Caddy snippet, connections page and declaration, the Dockerfile, the
 workflows, and, for an app holding personal or health information, a privacy
 page in the design docs and a public `/privacy` route. A health app that has not recorded its safeguards gets a warning
 on every run, never a failure. The checks on records within a page are warnings too: SQL that
