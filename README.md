@@ -30,6 +30,7 @@ app should be built some other way.
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
+| `jobs` | A small job queue in the app's SQLite database, and the default way to do work outside a request: a fixed number of workers, retries with a growing delay, recovery of jobs a crash left running, and idempotency keys. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
@@ -227,6 +228,34 @@ holder's work resumes elsewhere once the lease has expired. A job that writes
 calls `l.Check(ctx, tx)` inside the same transaction as its write, so a
 holder that stalled past expiry fails to write rather than writing alongside
 the new holder.
+
+## Background work
+
+Work that need not finish inside the request, such as sending an email or
+calling a slow outside service, goes on the job queue. Enqueue the job in
+the same transaction as the write that calls for it, so the job exists
+exactly when the write does:
+
+```go
+q, err := jobs.New(ctx, db, jobs.Options{Log: log})
+q.Handle("welcome-email", h.sendWelcome)
+// in a handler, inside the transaction that saves the record:
+q.EnqueueTx(ctx, tx, "welcome-email", []byte(strconv.FormatInt(id, 10)), jobs.Key("welcome:"+strconv.FormatInt(id, 10)))
+// at start-up: the workers run once the app is active, and stop when it drains
+lc.OnActive("jobs", q.Run)
+```
+
+One worker runs by default. A handler that returns an error runs again
+after 10 seconds, then 20, doubling to at most an hour, until five attempts
+are used; the job is then marked failed and kept for seven days. If the
+process dies mid-job, the job runs again once its one-minute lock lapses,
+so every handler must be safe to run twice. A job interrupted by a shutdown
+goes back to the queue without using an attempt. A worker claims only the
+kinds it has a handler for, so the old and new containers of a deploy can
+both run workers against one database.
+
+The payload and any error text are stored in the database. Keep the payload
+to identifiers, never a person's details or a secret.
 
 ## Records within a page
 
