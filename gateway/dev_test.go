@@ -25,6 +25,17 @@ func devSignIn(t *testing.T, v url.Values) *http.Request {
 	return next
 }
 
+// The page carries the wording the owner approved.
+func TestDevPageWording(t *testing.T) {
+	w := httptest.NewRecorder()
+	DevHandler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/dev/identity", nil))
+	for _, want := range []string{"Display name <input name=\"name\"", "If this is left empty, the app shows the email address."} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+}
+
 func TestDevDisplayName(t *testing.T) {
 	for _, c := range []struct{ email, name, want string }{
 		{"silver.heron@example.org", "Silver Heron", "Silver Heron"},

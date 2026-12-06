@@ -79,7 +79,7 @@ var devPage = template.Must(template.New("dev").Parse(`<!doctype html>
 <input type="hidden" name="next" value="{{.Next}}">
 <p><label>Email <input name="email" value="staff@example.org"></label></p>
 <p><label>Display name <input name="name" value=""></label></p>
-<p>The name the app shows for this person, as the gateway sends it. Leave it empty to show the email.</p>
+<p>If this is left empty, the app shows the email address.</p>
 <p><label>Remote-Roles <input name="roles" value="user"></label></p>
 <p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a request admitted by a network, with nobody signed in.</p>
 <p><button>Continue</button></p>
