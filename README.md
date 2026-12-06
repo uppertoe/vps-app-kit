@@ -20,7 +20,7 @@ app should be built some other way.
 |---|---|
 | `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
-| `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, and generates the app's `.caddy` snippet from the route list. |
+| `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
 | `serve` | JSON logs to stdout, a request log with no personal data, graceful shutdown and the `-healthcheck` probe. |
@@ -123,6 +123,32 @@ b, err := d.JSON() // deploy/declaration.json, one line
 ```
 
 The template wires all of this up already. Start there rather than here.
+
+### When the app is busy
+
+The router answers at most 32 requests at once. A request beyond that waits
+in a queue of 64 for up to half a second, and if no slot comes free it is
+answered 503 at once, with `Retry-After: 2` and no caching. A burst therefore
+slows nobody already being served, and the app never takes on more work than
+its memory allows. `GET /healthz` is never held back, so the container's
+health check stays green under load. Webhook deliveries are held back like
+any other request, because the sender retries a delivery answered 503.
+
+Set `MaxInFlight`, `MaxQueue`, `QueueWait` and `RetryAfter` in
+`router.Options` to change the limits; 0 keeps each default, and a negative
+`MaxInFlight` switches the limit off. `rt.Load()` returns the counts in
+flight, waiting and turned away, and nothing about any request.
+
+The busy answer names the app, so set `AppName` to the title in `app.yaml`:
+"Recipe box has more requests than it can answer at the moment. Please try
+again in a few seconds." Without a name it reads "This app". The router
+writes the sentence as plain text unless `Busy` is set, in which case the
+app's own page shows it, as `Deny` shows a refusal. The answer stays a 503
+with `Retry-After` and `no-store` whatever the page writes. The page is drawn
+for every request turned away, so it must not touch the database.
+
+The defaults are a judgement for an app with one CPU and 256 MiB. The
+platform's 512 MB benchmark will set the final figures.
 
 ## Records within a page
 
