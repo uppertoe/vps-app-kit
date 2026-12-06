@@ -907,6 +907,73 @@ testkit adds these cases to every row without the author writing them:
 - Every allowed GET is sent again with `HX-Request: true`, and that answer is
   searched for markers in the same way.
 
+#### Tables with no owner column
+
+A table whose rules are only `role:<role>` and `public`, such as the rooms
+a booking names or the suggestions in a suggestion box, may leave out
+`owner`. testkit treats such a table as follows.
+
+- No record is anyone's own, so each cell is `yes` or `no`. testkit refuses
+  an `own` or `own or flagged` cell on such a table before it runs. A child
+  table with no owner column of its own takes its parent's, and there `own`
+  speaks of the parent.
+- testkit seeds the same records as on any table, one for each named
+  reader, and `Seed` receives each reader's identity as usual. The seed
+  ignores the address, because no column holds it. The identity holds every
+  role the table's rules name, so a seed made through the app's store with
+  `owner.Context` passes the same `Create` check as the page, with no
+  administrator of its own.
+- On an action on one record, `yes` passes when the reader may act on both
+  seeded records, and `no` when both are refused.
+- On a list, `yes` passes when the page is allowed, and every record of the
+  table may appear in it. `no` passes only when the page is refused with
+  401, 403 or 404. A page that answers 200 with none of the records counts
+  as allowed, so a list kept for one role needs a route of its own under
+  that role, such as `/admin/suggestions`.
+- On a create, `ownership.Create` gives a grant to whoever the `create`
+  rule, or else the `change` rule, admits: a holder of the role for
+  `role:<role>`, and everyone who may open the page for `public`. testkit
+  checks that an allowed create stores its marker and that a refused one
+  stores nothing. It checks no owner, because there is none; a
+  `recorded_by` column, if the table has one, must still name the reader.
+
+The suggestion box in `testkit/publicexample` is such a table: anyone may
+send a suggestion, and only administrators may list or open one.
+
+```yaml
+  - table: suggestions
+    label: Suggestions
+    read: role:admin
+    change: role:admin
+    create: public
+    reason: Anyone who opens the page may send a suggestion, signed in or not
+```
+
+```markdown
+| Action | Owner | Another person | Administrator | Not signed in | Network | Break-glass card |
+|---|---|---|---|---|---|---|
+| Send a suggestion `suggestion.add` | yes | yes | yes | yes | yes | yes |
+| See the suggestions `suggestion.list` | no | no | yes | no | no | no |
+| Open a suggestion `suggestion.read` | no | no | yes | no | no | no |
+```
+
+Its seed adds the suggestion and leaves the identity unused:
+
+```go
+Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
+	res, err := db.Exec(`INSERT INTO suggestions(body) VALUES (?)`, "Suggestion "+marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return fmt.Sprint(id)
+},
+```
+
+An app seeds through its own store instead, as the template's recipe for a
+list that administrators keep shows, so that the seed passes the same check
+as the page.
+
 #### Counting queries
 
 Run can also count the app's queries. Open the database the handler uses
