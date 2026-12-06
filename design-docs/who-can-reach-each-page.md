@@ -2,7 +2,7 @@
 title: Who can reach each page
 summary: The identity an app receives from the gateway, the five access levels a page can have, and the Caddy routes generated from the same list.
 weight: 1
-lastmod: 2026-12-06
+lastmod: 2026-12-07
 ---
 
 ## The identity an app receives
@@ -34,7 +34,9 @@ The gateway also signs what it sends. Beside the three headers, Caddy passes
 the app a token that lasts a minute, signed with the gateway's key, whose
 claims repeat the headers and name the one app they are for. The server
 publishes the gateway's public keys in a file that both the gateway and each
-app read.
+app read. The app's generated snippet says that it checks the token, and the
+server's route renderer then mounts the right gateway's key file into it, so
+no app mounts the file itself.
 
 An app that checks the token no longer relies on Caddy alone. A request that
 reaches the container without passing the gateway cannot carry a valid token,

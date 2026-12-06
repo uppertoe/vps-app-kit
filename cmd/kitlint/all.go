@@ -52,6 +52,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	warnings = append(warnings, checkOwnership(root, m)...)
 	warnings = append(warnings, checkOwnerFromRequest(root, m)...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
+	warnings = append(warnings, checkOwnKeyMount(root, m)...)
 	warnings = append(warnings, checkProvisional(root, m)...)
 	warnings = append(warnings, checkPrivacyPlaceholders(root, m)...)
 	warnings = append(warnings, checkPolls(root)...)
@@ -425,6 +426,45 @@ var declarationRel = filepath.Join("deploy", "declaration.json")
 // checkDeclarationPresent warns when the app has no declaration. It never
 // fails the run: an image without one still deploys, with a warning on the
 // server, until the server enforces image signing.
+// checkOwnKeyMount warns when the app's compose file mounts the gateway's
+// signing-keys.pub itself. The server's route renderer mounts the right
+// gateway's key set into every app whose snippet carries the
+// scaffold-signed-identity marker, which the kit writes once the app passes
+// router.Options.App; a mount of the app's own could name the wrong gateway
+// or a stale copy.
+func checkOwnKeyMount(root string, m *manifest.Manifest) []finding {
+	rel := filepath.Join("deploy", "apps", m.Name, "docker-compose.yml")
+	b, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		return nil // checkCompose reports a missing file
+	}
+	var doc struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	if yaml.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	var out []finding
+	for name, s := range doc.Services {
+		vs, _ := s["volumes"].([]any)
+		for _, v := range vs {
+			text := ""
+			switch v := v.(type) {
+			case string:
+				text = v
+			case map[string]any:
+				text = fmt.Sprint(v["source"], " ", v["target"])
+			}
+			if strings.Contains(text, "signing-keys.pub") {
+				out = append(out, finding{rel, "signed-identity",
+					"service " + name + " mounts signing-keys.pub itself; the server's route renderer mounts the gateway's key set into an app that passes router.Options.App, so remove this mount"})
+				break
+			}
+		}
+	}
+	return out
+}
+
 func checkDeclarationPresent(root string) []finding {
 	if _, err := os.Stat(filepath.Join(root, declarationRel)); err == nil {
 		return nil
