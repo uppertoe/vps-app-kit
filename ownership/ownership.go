@@ -1,0 +1,464 @@
+// Package ownership decides which records a person may read or change
+// within a page.
+//
+// The router decides who may open a page. Within the page, a person who may
+// open it must still reach only the records the app means them to: their
+// own drafts, not another trainee's. Each table that holds people's records
+// is declared once in app.yaml under records, with a read mode and a change
+// mode (see manifest.Record), and the app reaches those records only through
+// three calls:
+//
+//	p.Check(ctx, "drafts", id, ownership.Edit)  one record, before showing or changing it
+//	p.Visible(ctx, "drafts")                    the WHERE clause for a list or an export
+//	ownership.Unrestricted("drafts", reason)    everyone's records, with the reason published
+//
+// Check returns a Grant and Visible a Scope. The store's functions that
+// read or change an owned table take one of them as a parameter, so a
+// handler cannot call them without having checked first: the missing check
+// is a compile error, not a lint finding.
+//
+// The person always comes from gateway.From, never from the request. A
+// break-glass card and a request admitted by a network name nobody, so they
+// can never satisfy private or managed, and reach owned records only where a
+// mode is public or names a card role.
+//
+// A record that is absent and a record that belongs to someone else give
+// the same answer, ErrNotFound, from the same single query, so a handler
+// that answers ErrNotFound with 404 cannot tell anyone whether the record
+// exists.
+package ownership
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/manifest"
+)
+
+// Action is what a Grant allows.
+type Action int
+
+const (
+	// Read allows showing one record, under the table's read mode.
+	Read Action = iota + 1
+	// Edit allows changing or deleting one record, under the table's change
+	// mode.
+	Edit
+	// create is the action of a Grant from Create, which allows adding a
+	// record owned by the person.
+	create
+)
+
+func (a Action) String() string {
+	switch a {
+	case Read:
+		return "read"
+	case Edit:
+		return "edit"
+	case create:
+		return "create"
+	}
+	return "invalid"
+}
+
+var (
+	// ErrNotFound means the record is absent or the person may not reach
+	// it. Answer it with 404, the same page whichever it was.
+	ErrNotFound = errors.New("ownership: no such record")
+	// ErrNoGrant means a store function was given a Grant or Scope for
+	// another table or action, or the zero value. It is a programming
+	// error: answer it as any other failure.
+	ErrNoGrant = errors.New("ownership: the grant or scope is not for this table and action")
+	// ErrUndeclared means the table is not listed under records in
+	// app.yaml.
+	ErrUndeclared = errors.New("ownership: the table is not declared under records in app.yaml")
+)
+
+type rule struct{ kind, role string }
+
+type table struct {
+	name, id, owner string
+	read, change    rule
+}
+
+// Policy holds the app's records declarations and its database.
+type Policy struct {
+	db        *sql.DB
+	tables    map[string]table
+	cardRoles map[string]bool
+}
+
+// New builds the policy from app.yaml's records and checks it against the
+// database: every declared table and column must exist, and every table an
+// Unrestricted value names must be declared. Call it after the migrations
+// have run, so that a misspelt name stops the app at start-up.
+func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error) {
+	guardMutation()
+	if db == nil || m == nil {
+		return nil, errors.New("ownership: New needs the database and the manifest")
+	}
+	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
+	for _, r := range m.Roles {
+		if r.Card {
+			p.cardRoles[r.Name] = true
+		}
+	}
+	var errs []error
+	for _, r := range m.Records {
+		rk, rr, ok1 := manifest.ParseMode(r.Read)
+		ck, cr, ok2 := manifest.ParseMode(r.Change)
+		if !ok1 || !ok2 {
+			errs = append(errs, fmt.Errorf("ownership: %s has an invalid mode; load app.yaml with manifest.Parse", r.Table))
+			continue
+		}
+		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}}
+		// The names are quoted into SQL. manifest.Parse has checked them;
+		// a manifest built in code has not, so check them again here.
+		if !manifest.SQLiteName.MatchString(t.name) || !manifest.SQLiteName.MatchString(t.id) ||
+			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) {
+			errs = append(errs, fmt.Errorf("ownership: records names %q with a table or column that is not a plain lower-case SQLite name", r.Table))
+			continue
+		}
+		cols := []string{t.id}
+		if r.HasOwner() {
+			cols = append(cols, t.owner)
+		}
+		if err := columnsExist(ctx, db, t.name, cols); err != nil {
+			errs = append(errs, err)
+		}
+		p.tables[t.name] = t
+	}
+	for _, u := range unrestricted() {
+		if _, ok := p.tables[u.Table]; !ok {
+			errs = append(errs, fmt.Errorf("ownership: Unrestricted names %s, which records in app.yaml does not declare", u.Table))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func columnsExist(ctx context.Context, db *sql.DB, tbl string, cols []string) error {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, tbl)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		have[n] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(have) == 0 {
+		return fmt.Errorf("ownership: records declares %s, but the database has no such table", tbl)
+	}
+	for _, c := range cols {
+		if !have[c] {
+			return fmt.Errorf("ownership: records declares %s.%s, but the table has no such column", tbl, c)
+		}
+	}
+	return nil
+}
+
+func q(name string) string { return `"` + name + `"` }
+
+func (p *Policy) table(name string) (table, error) {
+	if p == nil {
+		return table{}, errors.New("ownership: the policy is nil; build it with ownership.New")
+	}
+	t, ok := p.tables[name]
+	if !ok {
+		return table{}, fmt.Errorf("%w: %s", ErrUndeclared, name)
+	}
+	return t, nil
+}
+
+// reach is how far a person reaches into a table under one rule.
+type reach int
+
+const (
+	none reach = iota
+	own
+	all
+)
+
+// holds reports whether the identity holds role for the purposes of a
+// record mode. A person must be signed in. A break-glass card holds a role
+// only when the role is one of the app's card roles and is the card's one
+// role, so a card never passes on the user role or a person's role.
+func (p *Policy) holds(id gateway.Identity, role string) bool {
+	if id.IsCard() {
+		return p.cardRoles[role] && len(id.Roles) == 1 && id.Roles[0] == role
+	}
+	return id.Named() && id.HasRole(role)
+}
+
+func (p *Policy) reach(r rule, id gateway.Identity) reach {
+	switch r.kind {
+	case manifest.ModePublic:
+		return all
+	case manifest.ModeRole:
+		if p.holds(id, r.role) {
+			return all
+		}
+	case manifest.ModeManaged:
+		if p.holds(id, r.role) {
+			return all
+		}
+		if id.Named() {
+			return own
+		}
+	case manifest.ModePrivate:
+		if id.Named() {
+			return own
+		}
+	}
+	return none
+}
+
+// identity is the gateway's identity, or the zero Identity on a public or
+// webhook route, which names nobody and holds no role.
+func identity(ctx context.Context) gateway.Identity {
+	id, _ := gateway.From(ctx)
+	return id
+}
+
+// condition is the SQL condition for a reach, with its arguments. Column
+// names are validated by the manifest and quoted.
+func condition(t table, r reach, email string) (string, []any) {
+	switch r {
+	case all:
+		return "1", nil
+	case own:
+		return q(t.name) + "." + q(t.owner) + " = ?", []any{email}
+	}
+	return "0", nil
+}
+
+func (t table) rule(a Action) rule {
+	if a == Read {
+		return t.read
+	}
+	return t.change
+}
+
+// Check decides whether the signed-in person may take action on the record
+// whose primary key is id, and returns a Grant for it. It answers
+// ErrNotFound when the record is absent and when the person may not reach
+// it, from the same single query, so the two cannot be told apart.
+//
+// The Grant carries the record's key as the database holds it; the store
+// uses that, never the value from the request.
+func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) (Grant, error) {
+	if a != Read && a != Edit {
+		return Grant{}, fmt.Errorf("ownership: Check takes ownership.Read or ownership.Edit, not %v", a)
+	}
+	t, err := p.table(tableName)
+	if err != nil {
+		return Grant{}, err
+	}
+	who := identity(ctx)
+	cond, args := condition(t, p.reach(t.rule(a), who), who.Email)
+	if disabled(t.name) {
+		cond, args = "1", nil
+	}
+	query := "SELECT " + q(t.name) + "." + q(t.id) + " FROM " + q(t.name) +
+		" WHERE " + q(t.name) + "." + q(t.id) + " = ? AND (" + cond + ") LIMIT 1"
+	var key any
+	err = p.db.QueryRowContext(ctx, query, append([]any{id}, args...)...).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Grant{}, ErrNotFound
+	}
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{table: t.name, id: key, action: a}, nil
+}
+
+// Create decides whether the signed-in person may add a record to the
+// table, under its change mode, and returns a Grant whose Owner is the
+// person's address. The store stores that address as the owner, never one
+// from the request. It answers ErrNotFound when the person may not add one:
+// a private or managed table needs a signed-in person.
+func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
+	t, err := p.table(tableName)
+	if err != nil {
+		return Grant{}, err
+	}
+	who := identity(ctx)
+	ok := false
+	switch t.change.kind {
+	case manifest.ModePublic:
+		ok = true
+	case manifest.ModeRole:
+		ok = p.holds(who, t.change.role)
+	case manifest.ModePrivate, manifest.ModeManaged:
+		ok = who.Named()
+	}
+	if !ok {
+		return Grant{}, ErrNotFound
+	}
+	return Grant{table: t.name, action: create, owner: who.Email}, nil
+}
+
+// Visible returns the Scope of the table's records the signed-in person may
+// read, for a list, a count or an export. Pass it to the store, which adds
+// its condition to the query's WHERE clause.
+func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
+	t, err := p.table(tableName)
+	if err != nil {
+		return Scope{}, err
+	}
+	who := identity(ctx)
+	cond, args := condition(t, p.reach(t.read, who), who.Email)
+	if disabled(t.name) {
+		cond, args = "1", nil
+	}
+	return Scope{table: t.name, cond: cond, args: args}, nil
+}
+
+// Grant is the proof that a person may take one action on one record, or
+// add one record. Only Check, Create and an Unrestricted value make a valid
+// Grant; the zero Grant allows nothing.
+type Grant struct {
+	table  string
+	id     any
+	action Action
+	owner  string
+}
+
+// Record returns the key of the record the Grant allows, provided the Grant
+// is for this table and action. A store function calls it first and uses
+// the key it returns in its SQL.
+func (g Grant) Record(tableName string, need Action) (any, error) {
+	if g.table == "" || g.table != tableName || g.action != need || need == create {
+		return nil, ErrNoGrant
+	}
+	return g.id, nil
+}
+
+// Owner returns the address to store as a new record's owner, provided the
+// Grant came from Create (or Unrestricted's CreateFor) for this table. It
+// is "" when the table's change mode is public or names a role and nobody
+// is named, such as for a break-glass card.
+func (g Grant) Owner(tableName string) (string, error) {
+	if g.table == "" || g.table != tableName || g.action != create {
+		return "", ErrNoGrant
+	}
+	return g.owner, nil
+}
+
+// Scope is the part of a table a person may read. The zero Scope allows
+// nothing.
+type Scope struct {
+	table string
+	cond  string
+	args  []any
+}
+
+// Where returns the condition to add to a query's WHERE clause, with its
+// arguments, provided the Scope is for this table. The condition names the
+// table's columns as "table"."column", so the query must not give the table
+// another name.
+//
+//	cond, args, err := scope.Where("drafts")
+//	rows, err := db.QueryContext(ctx, `SELECT id, body FROM drafts WHERE `+cond+` ORDER BY id DESC`, args...)
+func (s Scope) Where(tableName string) (string, []any, error) {
+	if s.table == "" || s.table != tableName || s.cond == "" {
+		return "", nil, ErrNoGrant
+	}
+	return s.cond, append([]any(nil), s.args...), nil
+}
+
+// Everyone is the right to reach every record in one table, for a stated
+// reason. Unrestricted makes one.
+type Everyone struct {
+	table string
+}
+
+// Reason is one use of Unrestricted, for the generated records page.
+type Reason struct {
+	Table  string
+	Reason string
+}
+
+var (
+	regMu    sync.Mutex
+	registry []Reason
+)
+
+// Unrestricted returns the right to reach every record in the table, for
+// work that genuinely reads across everyone, such as statistics or a
+// scheduled email. The reason is printed on the app's generated records
+// page, so declare each one as a package-level variable, where it is
+// registered when the program starts:
+//
+//	var allDrinks = ownership.Unrestricted("saveddrink", "The statistics page counts every saved drink, without names")
+//
+// kitlint warns about a call inside a function, whose reason the page
+// would miss.
+func Unrestricted(tableName, reason string) Everyone {
+	reason = strings.TrimSpace(reason)
+	if !manifest.SQLiteName.MatchString(tableName) {
+		panic(fmt.Sprintf("ownership: Unrestricted: %q is not a table name", tableName))
+	}
+	if reason == "" || strings.ContainsAny(reason, "|\r\n") {
+		panic("ownership: Unrestricted needs a one-line reason, which the records page publishes")
+	}
+	regMu.Lock()
+	registry = append(registry, Reason{Table: tableName, Reason: reason})
+	regMu.Unlock()
+	return Everyone{table: tableName}
+}
+
+func unrestricted() []Reason {
+	regMu.Lock()
+	defer regMu.Unlock()
+	out := append([]Reason(nil), registry...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Table < out[j].Table })
+	return out
+}
+
+// Reasons returns every Unrestricted reason registered so far, sorted by
+// table, for the records page.
+func Reasons() []Reason { return unrestricted() }
+
+// Scope returns a Scope covering every record in the table.
+func (e Everyone) Scope() Scope {
+	if e.table == "" {
+		return Scope{}
+	}
+	return Scope{table: e.table, cond: "1"}
+}
+
+// Grant returns a Grant for one record, whoever owns it.
+func (e Everyone) Grant(id any, a Action) Grant {
+	if e.table == "" || (a != Read && a != Edit) {
+		return Grant{}
+	}
+	return Grant{table: e.table, id: id, action: a}
+}
+
+// CreateFor returns a Grant to add a record owned by owner, such as one a
+// webhook or a scheduled job adds for a named person. owner must be an
+// address the gateway gave, never one from a form.
+func (e Everyone) CreateFor(owner string) Grant {
+	if e.table == "" {
+		return Grant{}
+	}
+	return Grant{table: e.table, action: create, owner: strings.ToLower(strings.TrimSpace(owner))}
+}

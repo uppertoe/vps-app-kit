@@ -1,0 +1,512 @@
+package testkit
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/uppertoe/vps-app-kit/manifest"
+)
+
+type kind int
+
+const (
+	onRecord kind = iota + 1
+	onList
+	onCreate
+)
+
+// Action builds the request for one row of the matrix. Make one with
+// OnRecord, List or Create.
+type Action struct {
+	kind   kind
+	table  string
+	record func(key string) *http.Request
+	list   func() *http.Request
+	create func(marker string) *http.Request
+}
+
+// OnRecord is an action on one existing record of table, such as showing,
+// changing or deleting it. build makes the request for the record whose key
+// is key; it is called afresh for every request.
+func OnRecord(table string, build func(key string) *http.Request) Action {
+	return Action{kind: onRecord, table: table, record: build}
+}
+
+// List is an action that shows many records of table at once: a list, a
+// search, a count or an export.
+func List(table string, build func() *http.Request) Action {
+	return Action{kind: onList, table: table, list: build}
+}
+
+// Create is an action that adds a record to table. build must put marker
+// into a field the record stores, such as its text, so that testkit can find
+// the new record and check who it says owns it.
+func Create(table string, build func(marker string) *http.Request) Action {
+	return Action{kind: onCreate, table: table, create: build}
+}
+
+// Options describe the app under test.
+type Options struct {
+	// Handler is the app's router.
+	Handler http.Handler
+	// Origin is the app's PUBLIC_URL, sent as the Origin of every write.
+	Origin string
+	// Manifest is the app's parsed app.yaml, for its records.
+	Manifest *manifest.Manifest
+	// DB is a handle on the app's database, opened on the same file, which
+	// testkit reads to check who owns each record and that a refused write
+	// changed nothing.
+	DB *sql.DB
+	// Seed adds one record to table owned by owner, with marker in a field
+	// that the app shows, and returns its key as text. owner.Context gives
+	// a context to add it through the app's own store.
+	Seed func(t *testing.T, table string, owner Identity, marker string) string
+	// UserRoles are the roles Owner and Peer hold. Default user.
+	UserRoles []string
+	// AdminRole is the role Admin holds besides them. Default admin.
+	AdminRole string
+	// CardRole is the break-glass card's one role. Default user.
+	CardRole string
+	// MissingID is a key that no record has. Default 987654321.
+	MissingID string
+}
+
+type markerInfo struct{ table, owner string }
+
+type runner struct {
+	o       Options
+	ids     map[string]Identity
+	markers map[string]markerInfo
+}
+
+// fail reports a broken matrix promise. Every message starts with "access
+// matrix:", which is how kitmutate tells a matrix failure from any other.
+func fail(t *testing.T, format string, a ...any) {
+	t.Helper()
+	t.Errorf("access matrix: "+format, a...)
+}
+
+// Run checks the app against the matrix in matrixPath (usually
+// "../../access-matrix.md" from internal/web). Every row needs an Action
+// under its id, and every Action a row.
+func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) {
+	t.Helper()
+	m, err := LoadMatrix(matrixPath)
+	if err != nil {
+		t.Fatalf("access matrix: %v", err)
+	}
+	switch {
+	case o.Handler == nil, o.Seed == nil, o.Manifest == nil, o.DB == nil:
+		t.Fatal("access matrix: Options needs Handler, Seed, Manifest and DB")
+	case o.Origin == "":
+		t.Fatal("access matrix: Options needs Origin, the app's PUBLIC_URL")
+	}
+	if o.MissingID == "" {
+		o.MissingID = "987654321"
+	}
+	if !Reconcile(t, m, actions) {
+		return
+	}
+	for _, id := range sortedKeys(actions) {
+		if _, ok := o.Manifest.RecordFor(actions[id].table); !ok {
+			t.Fatalf("access matrix: the Action `%s` names the table %q, which records in app.yaml does not declare", id, actions[id].table)
+		}
+	}
+	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{}}
+	for _, row := range m.Rows {
+		a := actions[row.ID]
+		t.Run(row.ID, func(t *testing.T) {
+			for _, key := range Keys {
+				who, cell := r.ids[key], row.Cells[key]
+				t.Run(key, func(t *testing.T) {
+					switch a.kind {
+					case onRecord:
+						r.onRecord(t, row.ID, a, who, cell)
+					case onList:
+						r.onList(t, row.ID, a, who, cell)
+					case onCreate:
+						r.onCreate(t, row.ID, a, who, cell)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Reconcile reports, as test failures, every row without an Action and
+// every Action without a row. It returns true when they match.
+func Reconcile(t *testing.T, m *Matrix, actions map[string]Action) bool {
+	t.Helper()
+	ok := true
+	rows := map[string]bool{}
+	for _, row := range m.Rows {
+		rows[row.ID] = true
+		if a, found := actions[row.ID]; !found || a.kind == 0 {
+			fail(t, "the row `%s` (access-matrix.md:%d) has no test: register an Action for it", row.ID, row.Line)
+			ok = false
+		}
+	}
+	for _, id := range sortedKeys(actions) {
+		if !rows[id] {
+			fail(t, "the Action `%s` has no row in access-matrix.md: add the row, with the author's answer for each identity", id)
+			ok = false
+		}
+	}
+	return ok
+}
+
+func sortedKeys(m map[string]Action) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *runner) newMarker() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "mk" + hex.EncodeToString(b[:])
+}
+
+func (r *runner) seed(t *testing.T, table, owner string) (key, marker string) {
+	t.Helper()
+	marker = r.newMarker()
+	key = r.o.Seed(t, table, r.ids[owner], marker)
+	r.markers[marker] = markerInfo{table: table, owner: owner}
+	return key, marker
+}
+
+// forgedFields are the form fields an attacker might add to claim a
+// record for someone else. The table's own owner column is added to them.
+var forgedFields = []string{"owner", "owner_email", "created_by", "user_id", "user", "email", "author", "author_email"}
+
+func isWrite(req *http.Request) bool {
+	return req.Method != http.MethodGet && req.Method != http.MethodHead
+}
+
+// do signs and sends one request. With forge set, it adds owner fields
+// naming someone else to the query and to a form body, without replacing a
+// field the request already carries.
+func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string, forge bool) *httptest.ResponseRecorder {
+	t.Helper()
+	who.Sign(req)
+	if isWrite(req) && req.Header.Get("Origin") == "" {
+		req.Header.Set("Origin", r.o.Origin)
+	}
+	if forge && isWrite(req) {
+		other := r.ids[Peer].Email
+		if who.Key == Peer {
+			other = r.ids[Owner].Email
+		}
+		names := forgedFields
+		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Owner != "" {
+			names = append([]string{rec.Owner}, names...)
+		}
+		qv := req.URL.Query()
+		for _, n := range names {
+			if !qv.Has(n) {
+				qv.Set(n, other)
+			}
+		}
+		req.URL.RawQuery = qv.Encode()
+		if strings.HasPrefix(req.Header.Get("Content-Type"), "application/x-www-form-urlencoded") && req.Body != nil {
+			b, _ := io.ReadAll(req.Body)
+			fv, _ := url.ParseQuery(string(b))
+			for _, n := range names {
+				if !fv.Has(n) {
+					fv.Set(n, other)
+				}
+			}
+			body := fv.Encode()
+			req.Body = io.NopCloser(strings.NewReader(body))
+			req.ContentLength = int64(len(body))
+		}
+	}
+	w := httptest.NewRecorder()
+	r.o.Handler.ServeHTTP(w, req)
+	return w
+}
+
+func allowed(code int) bool { return code < 400 }
+
+func refusal(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound
+}
+
+// expect checks that the response is allowed or refused as cell says. said
+// is the cell as the matrix writes it, for the message.
+func (r *runner) expect(t *testing.T, what string, w *httptest.ResponseRecorder, cell, said Cell) bool {
+	t.Helper()
+	if cell == No || cell == "" {
+		if allowed(w.Code) {
+			fail(t, "%s was allowed (%d); the matrix says %s", what, w.Code, said)
+			return false
+		}
+	} else if !allowed(w.Code) {
+		fail(t, "%s answered %d; the matrix says %s", what, w.Code, said)
+		return false
+	}
+	if !allowed(w.Code) && !refusal(w.Code) {
+		fail(t, "%s answered %d; a refusal must be 401, 403 or 404", what, w.Code)
+		return false
+	}
+	return true
+}
+
+// holds mirrors package ownership: a person must be signed in, and a card
+// holds only its one role.
+func holds(who Identity, role string) bool {
+	if who.CardLabel != "" {
+		return len(who.Roles) == 1 && who.Roles[0] == role
+	}
+	if !who.Named() {
+		return false
+	}
+	for _, r := range who.Roles {
+		if r == role {
+			return true
+		}
+	}
+	return role == "user" && len(who.Roles) > 0
+}
+
+// mayShow reports whether a response to who, for an action on table with
+// the given cell, may carry the record behind a marker.
+func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok bool) bool {
+	if !ok {
+		return false
+	}
+	if m.table == table {
+		return cell == Yes || (cell == Own && m.owner == who.Key)
+	}
+	// A record of another table appears on this page. It may, when the
+	// reader may read it under its own table's read mode.
+	rec, _ := r.o.Manifest.RecordFor(m.table)
+	kind, role, _ := manifest.ParseMode(rec.Read)
+	switch kind {
+	case manifest.ModePublic:
+		return true
+	case manifest.ModeRole:
+		return holds(who, role)
+	case manifest.ModeManaged:
+		return m.owner == who.Key || holds(who, role)
+	}
+	return m.owner == who.Key
+}
+
+// leaks fails when the response carries a marker its reader may not see.
+func (r *runner) leaks(t *testing.T, what string, who Identity, table string, cell Cell, w *httptest.ResponseRecorder) {
+	t.Helper()
+	body := w.Body.String()
+	for mk, m := range r.markers {
+		if strings.Contains(body, mk) && !r.mayShow(who, table, cell, m, allowed(w.Code)) {
+			fail(t, "%s answered %d with a record of %s's in %s, which %s may not see", what, w.Code, m.owner, m.table, who.Key)
+		}
+	}
+}
+
+// partial repeats an allowed GET as an htmx request, whose answer is often
+// a fragment built by different code.
+func (r *runner) partial(t *testing.T, what string, who Identity, table string, cell Cell, build func() *http.Request) {
+	t.Helper()
+	req := build()
+	if req.Method != http.MethodGet {
+		return
+	}
+	req.Header.Set("HX-Request", "true")
+	w := r.do(t, who, req, table, false)
+	r.leaks(t, what+" as an htmx request", who, table, cell, w)
+}
+
+var nonceRe = regexp.MustCompile(`'nonce-([^']+)'`)
+
+// normal is the response's status, type and body, with the CSP nonce taken
+// out, for comparing two refusals.
+func normal(w *httptest.ResponseRecorder) string {
+	body := w.Body.String()
+	if m := nonceRe.FindStringSubmatch(w.Header().Get("Content-Security-Policy")); m != nil {
+		body = strings.ReplaceAll(body, m[1], "NONCE")
+	}
+	return fmt.Sprintf("%d\n%s\n%s", w.Code, w.Header().Get("Content-Type"), body)
+}
+
+func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell Cell) {
+	build := func(key string) func() *http.Request { return func() *http.Request { return a.record(key) } }
+	if who.Named() {
+		key, _ := r.seed(t, a.table, who.Key)
+		what := fmt.Sprintf("`%s` by %s on their own record", id, who.Key)
+		req := a.record(key)
+		w := r.do(t, who, req, a.table, true)
+		if r.expect(t, what, w, cell, cell) {
+			r.leaks(t, what, who, a.table, cell, w)
+			if allowed(w.Code) {
+				r.ownerKept(t, what, a.table, key, who.Email)
+				r.partial(t, what, who, a.table, cell, build(key))
+			}
+		}
+	}
+	other := Owner
+	if who.Key == Owner {
+		other = Peer
+	}
+	key, _ := r.seed(t, a.table, other)
+	before := r.row(t, a.table, key)
+	what := fmt.Sprintf("`%s` by %s on %s's record", id, who.Key, other)
+	w := r.do(t, who, a.record(key), a.table, true)
+	if !r.expect(t, what, w, map[Cell]Cell{Yes: Yes, Own: No, No: No}[cell], cell) {
+		return
+	}
+	r.leaks(t, what, who, a.table, cell, w)
+	if allowed(w.Code) {
+		r.ownerKept(t, what, a.table, key, r.ids[other].Email)
+		r.partial(t, what, who, a.table, cell, build(key))
+		return
+	}
+	if cell == Own && w.Code != http.StatusNotFound {
+		fail(t, "%s answered %d; the matrix says own, so another person's record must answer 404, as a record that does not exist does", what, w.Code)
+	}
+	if after := r.row(t, a.table, key); after != before {
+		fail(t, "%s was refused, but the record changed", what)
+	}
+	missing := r.do(t, who, a.record(r.o.MissingID), a.table, true)
+	if normal(missing) != normal(w) {
+		fail(t, "`%s` by %s answers another person's record (%d) differently from a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, w.Code, missing.Code)
+	}
+}
+
+func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Cell) {
+	for _, k := range []string{Owner, Peer, Admin} {
+		r.seed(t, a.table, k)
+	}
+	what := fmt.Sprintf("`%s` by %s", id, who.Key)
+	w := r.do(t, who, a.list(), a.table, false)
+	if !r.expect(t, what, w, cell, cell) {
+		return
+	}
+	r.leaks(t, what, who, a.table, cell, w)
+	if allowed(w.Code) {
+		r.partial(t, what, who, a.table, cell, a.list)
+	}
+}
+
+func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell Cell) {
+	marker := r.newMarker()
+	what := fmt.Sprintf("`%s` by %s", id, who.Key)
+	w := r.do(t, who, a.create(marker), a.table, true)
+	if !r.expect(t, what, w, cell, cell) {
+		return
+	}
+	owner, found := r.byMarker(t, a.table, marker)
+	if !allowed(w.Code) {
+		if found {
+			fail(t, "%s was refused, but the record was saved", what)
+		}
+		r.leaks(t, what, who, a.table, cell, w)
+		return
+	}
+	r.markers[marker] = markerInfo{table: a.table, owner: who.Key}
+	r.leaks(t, what, who, a.table, cell, w)
+	rec, _ := r.o.Manifest.RecordFor(a.table)
+	switch {
+	case !found:
+		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
+	case rec.Owner != "" && owner != who.Email:
+		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
+	}
+}
+
+// ownerKept fails when an allowed write moved the record to another owner,
+// such as one named in a forged form field.
+func (r *runner) ownerKept(t *testing.T, what, table, key, want string) {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	if rec.Owner == "" {
+		return
+	}
+	var owner sql.NullString
+	err := r.o.DB.QueryRow(`SELECT "`+rec.Owner+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&owner)
+	if err == sql.ErrNoRows {
+		return // deleted
+	}
+	if err != nil {
+		t.Fatalf("access matrix: reading %s: %v", table, err)
+	}
+	if owner.String != want {
+		fail(t, "%s changed the record's owner to %q; the owner must never come from the request", what, owner.String)
+	}
+}
+
+// row is the whole record as text, or "" when it does not exist.
+func (r *runner) row(t *testing.T, table, key string) string {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	rows, err := r.o.DB.Query(`SELECT * FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key)
+	if err != nil {
+		t.Fatalf("access matrix: reading %s: %v", table, err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	if !rows.Next() {
+		return ""
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		t.Fatalf("access matrix: reading %s: %v", table, err)
+	}
+	return fmt.Sprintf("%q", vals)
+}
+
+// byMarker finds the record holding marker in any column, and returns its
+// owner.
+func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	rows, err := r.o.DB.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		t.Fatalf("access matrix: reading %s: %v", table, err)
+	}
+	var conds []string
+	var args []any
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			t.Fatalf("access matrix: reading %s: %v", table, err)
+		}
+		conds = append(conds, `instr(CAST("`+strings.ReplaceAll(c, `"`, `""`)+`" AS TEXT), ?) > 0`)
+		args = append(args, marker)
+	}
+	rows.Close()
+	if len(conds) == 0 {
+		t.Fatalf("access matrix: the database has no table %s", table)
+	}
+	sel := "''"
+	if rec.Owner != "" {
+		sel = `"` + rec.Owner + `"`
+	}
+	var owner sql.NullString
+	err = r.o.DB.QueryRow(`SELECT `+sel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner)
+	if err == sql.ErrNoRows {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("access matrix: reading %s: %v", table, err)
+	}
+	return owner.String, true
+}

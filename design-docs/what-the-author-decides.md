@@ -1,8 +1,8 @@
 ---
 title: What the author decides
 summary: The decisions the kit cannot make for an app, and which a reviewer should look at in each app's own design docs.
-weight: 5
-lastmod: 2026-12-05
+weight: 6
+lastmod: 2026-12-06
 ---
 
 The kit makes the common mistakes on access hard to make. A page cannot be
@@ -21,10 +21,17 @@ of who can reach what, which is where a reviewer should read them.
 
 ## What a role holder may see within a page
 
-A level decides who may open a page. Within the page, the app decides which
-records each person sees. The kit does not know, for example, that one
-trainee should see only their own entries. An app that keeps records per
-person must check that itself, using the address the kit provides.
+A level decides who may open a page. Within the page, the author decides which
+records each person sees and changes, and declares it in the manifest for each
+table that holds people's records. The kit then enforces the declaration
+through its `ownership` package, and an app whose store functions take the
+package's grant cannot change a declared record without checking first, as
+[Records within a page](records-within-a-page.md) describes. The kit cannot
+know that a table holds people's records until the author declares it, so a
+reviewer should compare the app's tables with its declarations and read its
+access matrix, which says in plain words who may do what. kitlint warns about
+a table that looks as though it holds people's records but is not declared,
+and the warning never fails CI.
 
 ## How pages that name nobody behave
 

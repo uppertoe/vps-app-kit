@@ -1,8 +1,8 @@
 ---
 title: The checks in CI
 summary: What kitlint and kitgate check before an app's image is published, the rest of the shared workflow, and how a kit release keeps every app on the current rules.
-weight: 4
-lastmod: 2026-12-05
+weight: 5
+lastmod: 2026-12-06
 ---
 
 ## The shared workflow
@@ -55,6 +55,24 @@ Run across the whole repository, kitlint adds the checks below.
 An app that holds health information, and has not recorded that the
 health-information safeguards are in place on its server, receives a warning
 on every run and shows a banner. The warning never fails the run.
+
+kitlint also warns about records within a page, and these warnings never fail
+the run either. It warns about SQL that reaches a table declared under
+`records` from a function that takes no ownership grant or scope, about a
+call to `Unrestricted` inside a function, whose reason the records page would
+miss, about a migration that adds an owner-like column, such as one named
+`created_by` or ending in `_email`, to a table that is not declared, about an
+app that declares records without an access matrix, and about a records page
+that differs from a fresh generation.
+
+## The mutation run
+
+An app that declares records runs a second shared workflow weekly and on each
+release. It runs the app's tests once for each declared table, with the kit's
+checks on that table switched off, and each run must fail the access matrix.
+A run that passes means the matrix would not notice if the app forgot its
+checks on that table, and the workflow fails. [Records within a
+page](records-within-a-page.md) describes the matrix.
 
 ## kitgate
 

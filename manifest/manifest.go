@@ -69,6 +69,89 @@ type Manifest struct {
 	// fails on an undeclared one, so a library that brings its own network
 	// client or runs programs is seen in review.
 	Libraries []Library `yaml:"libraries"`
+	// Records lists every table that holds records belonging to people,
+	// with who may read and who may change them. Package ownership enforces
+	// it, and kitlint warns on SQL that names one of these tables outside a
+	// checked function.
+	Records []Record `yaml:"records"`
+}
+
+// Record declares one table of records that belong to people.
+//
+// Read and Change each take one of four modes:
+//
+//	private        the record's owner only
+//	public         everyone who may open the page; Reason says why
+//	role:<name>    every signed-in holder of the app role, on every record
+//	managed:<name> the owner, and every signed-in holder of the app role
+//
+// Sharing with a group is a role that the gateway's administrator gives to
+// that group, so the decision stays in the gateway.
+type Record struct {
+	// Table is the SQLite table's name.
+	Table string `yaml:"table"`
+	// Label names the records in plain words, such as "Saved drinks", for
+	// the generated records page.
+	Label string `yaml:"label"`
+	// ID is the primary key column. Default "id".
+	ID string `yaml:"id"`
+	// Owner is the column holding the owner's address, as gateway.From
+	// gives it. It is required unless neither mode is private or managed.
+	Owner  string `yaml:"owner"`
+	Read   string `yaml:"read"`
+	Change string `yaml:"change"`
+	// Reason is required when either mode is public, and is published on
+	// the records page.
+	Reason string `yaml:"reason"`
+}
+
+// Record modes, as written in app.yaml before any role name.
+const (
+	ModePrivate = "private"
+	ModePublic  = "public"
+	ModeRole    = "role"
+	ModeManaged = "managed"
+)
+
+// ParseMode splits a mode such as "managed:admin" into its kind and role.
+// ok is false for anything that is not one of the four modes.
+func ParseMode(s string) (kind, role string, ok bool) {
+	kind, role, hasRole := strings.Cut(strings.TrimSpace(s), ":")
+	switch kind {
+	case ModePrivate, ModePublic:
+		return kind, "", !hasRole
+	case ModeRole, ModeManaged:
+		return kind, role, hasRole && roleNameRe.MatchString(role)
+	}
+	return "", "", false
+}
+
+// HasOwner reports whether either mode depends on who owns a record.
+func (r Record) HasOwner() bool {
+	for _, m := range []string{r.Read, r.Change} {
+		if k, _, _ := ParseMode(m); k == ModePrivate || k == ModeManaged {
+			return true
+		}
+	}
+	return false
+}
+
+// IDColumn is the primary key column, "id" unless the manifest names one.
+func (r Record) IDColumn() string {
+	if r.ID == "" {
+		return "id"
+	}
+	return r.ID
+}
+
+// RecordFor returns the declaration of table, or false.
+func (m *Manifest) RecordFor(table string) (Record, bool) {
+	for _, r := range m.Records {
+		if r.Table == table {
+			return r, true
+		}
+	}
+	return Record{}, false
 }
 
 // RoleDecl is one role the app declares.
@@ -115,7 +198,11 @@ type Webhook struct {
 }
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	// SQLiteName is the shape of a table or column name in records. It is
+	// deliberately narrow, because package ownership quotes these names
+	// into SQL.
+	SQLiteName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	roleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	hostRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	// The docs-site contract refuses secret-shaped setting names and GUIDs;
@@ -249,7 +336,61 @@ func (m *Manifest) validate() error {
 		}
 		seenGroup[g] = true
 	}
+	m.validateRecords(bad, seenRole, text)
 	return errors.Join(errs...)
+}
+
+func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bool, text func(string, string)) {
+	cardRole := map[string]bool{}
+	for _, r := range m.Roles {
+		if r.Card {
+			cardRole[r.Name] = true
+		}
+	}
+	seen := map[string]bool{}
+	for i, r := range m.Records {
+		where := fmt.Sprintf("records[%d]", i)
+		switch {
+		case !SQLiteName.MatchString(r.Table):
+			bad("%s: table %q must be a lower-case SQLite name", where, r.Table)
+		case seen[r.Table]:
+			bad("%s: %s is declared twice", where, r.Table)
+		}
+		seen[r.Table] = true
+		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "|\r\n") {
+			bad("%s: label must say in plain words what the records are, on one line", where)
+		}
+		if r.ID != "" && !SQLiteName.MatchString(r.ID) {
+			bad("%s: id %q must be a lower-case SQLite name", where, r.ID)
+		}
+		public := false
+		for _, f := range []struct{ name, mode string }{{"read", r.Read}, {"change", r.Change}} {
+			kind, role, ok := ParseMode(f.mode)
+			switch {
+			case !ok:
+				bad("%s: %s must be private, public, role:<name> or managed:<name>, not %q", where, f.name, f.mode)
+			case kind == ModePublic:
+				public = true
+			case kind == ModeManaged && (role == "user" || cardRole[role]):
+				bad("%s: %s %s must name a role held by people, other than user", where, f.name, f.mode)
+			case (kind == ModeRole || kind == ModeManaged) && role != "user" && !roles[role]:
+				bad("%s: %s %s names a role that roles does not declare", where, f.name, f.mode)
+			}
+		}
+		if r.HasOwner() {
+			if !SQLiteName.MatchString(r.Owner) {
+				bad("%s: owner must name the column that holds the owner's address", where)
+			}
+		} else if r.Owner != "" && !SQLiteName.MatchString(r.Owner) {
+			bad("%s: owner %q must be a lower-case SQLite name", where, r.Owner)
+		}
+		if public {
+			text(where+".reason", r.Reason)
+			if strings.ContainsAny(r.Reason, "|\r\n") {
+				bad("%s: reason must be one line", where)
+			}
+		}
+	}
 }
 
 // Hosts returns the outbound hosts, for egress.New.

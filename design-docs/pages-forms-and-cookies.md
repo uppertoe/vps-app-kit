@@ -1,7 +1,7 @@
 ---
 title: Pages, forms and cookies
 summary: The headers on every response, the check that refuses forms posted from other sites, and the device cookie, which is the only cookie an app may keep.
-weight: 2
+weight: 3
 lastmod: 2026-12-05
 ---
 
