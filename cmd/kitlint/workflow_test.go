@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // The reusable app workflow names the kitlint and kitgate it runs (KIT_TOOLS)
@@ -32,5 +35,47 @@ func TestAppWorkflowNamesWellFormedKitVersions(t *testing.T) {
 	}
 	if semverLess(tools, min) {
 		t.Errorf("KIT_TOOLS %s is older than MIN_KIT %s: the tools that enforce the minimum must be at least as new as it", tools, min)
+	}
+}
+
+// The mutation job in app-ci.yml runs only when the caller asks for it and
+// only on a pull request, and it can read the repository and nothing else.
+func TestAppWorkflowMutationIsOptInAndReadOnly(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/app-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs map[string]struct {
+					Type    string `yaml:"type"`
+					Default any    `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+		Jobs map[string]struct {
+			If          string            `yaml:"if"`
+			Permissions map[string]string `yaml:"permissions"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatal(err)
+	}
+	in, ok := wf.On.WorkflowCall.Inputs["mutation-on-access-changes"]
+	if !ok || in.Type != "boolean" || in.Default != false {
+		t.Errorf("the input mutation-on-access-changes must be a boolean that defaults to false: %+v", in)
+	}
+	job, ok := wf.Jobs["mutation"]
+	if !ok {
+		t.Fatal("app-ci.yml has no mutation job")
+	}
+	for _, want := range []string{"inputs.mutation-on-access-changes", "github.event_name == 'pull_request'"} {
+		if !strings.Contains(job.If, want) {
+			t.Errorf("the mutation job's condition %q does not require %s", job.If, want)
+		}
+	}
+	if len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
+		t.Errorf("the mutation job's permissions are %v; it needs contents: read and nothing more", job.Permissions)
 	}
 }

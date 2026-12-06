@@ -74,6 +74,13 @@ A run that passes means the matrix would not notice if the app forgot its
 checks on that table, and the workflow fails. [Records within a
 page](records-within-a-page.md) describes the matrix.
 
+An app can also ask its ordinary CI to run the mutation on a pull request
+that changes the access rules, by passing `mutation-on-access-changes: true`
+to the shared workflow. A change to `app.yaml`, to the access matrix, to
+anything under `internal/store/`, or to a Go line that names package
+`ownership` or package `access` then runs it, and a matrix too weak to notice
+a missing check fails the pull request rather than the next weekly run.
+
 ## kitgate
 
 kitgate tests an app's access rules through the real sign-in chain rather
