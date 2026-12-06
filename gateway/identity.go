@@ -53,6 +53,9 @@ const (
 	HeaderUser  = "Remote-User"
 	HeaderEmail = "Remote-Email"
 	HeaderRoles = "Remote-Roles"
+	// HeaderTenant names the tenant the person acts in. Only the gateway
+	// sets it, and the guard snippets delete any copy the client sent.
+	HeaderTenant = "Remote-Tenant"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
 	HeaderGroups = "Remote-Groups"
@@ -274,7 +277,7 @@ func From(ctx context.Context) (Identity, bool) {
 // StripHeaders deletes every identity header from r. The router calls it on
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderAssertion, HeaderReader, "Remote-Name"} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"} {
 		r.Header.Del(h)
 	}
 }

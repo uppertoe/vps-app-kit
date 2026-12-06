@@ -181,6 +181,45 @@ func TestAnonymousRoutesNeverSeeIdentity(t *testing.T) {
 	}
 }
 
+// The gateway's identity contract reserves Remote-Tenant. A copy a client
+// sends never reaches a public or webhook handler, ahead of tenancy, even
+// sent twice or in another case.
+func TestPublicAndWebhookRoutesNeverSeeRemoteTenant(t *testing.T) {
+	var seen []string
+	rt := New(Options{PublicOrigin: origin})
+	look := func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path+"="+strings.Join(r.Header.Values(gateway.HeaderTenant), ","))
+	}
+	rt.HandleFunc("GET /{$}", access.Public("landing page"), look)
+	rt.HandleFunc("POST /book", access.Public("booking form"), look)
+	rt.Handle("POST /hooks/github", access.Webhook("repository pushes"),
+		webhook.Handler(webhook.NewGitHub(hookKey), &memReplay{}, webhook.Options{}, func(w http.ResponseWriter, r *http.Request, _ []byte) { look(w, r) }))
+	for _, p := range []struct{ method, path string }{{"GET", "/"}, {"POST", "/book"}, {"POST", "/hooks/github"}} {
+		r := httptest.NewRequest(p.method, p.path, nil)
+		r.Header.Add("Remote-Tenant", "tenant-a")
+		r.Header.Add("remote-tenant", "tenant-b")
+		if p.method != "GET" {
+			r.Header.Set("Origin", origin)
+		}
+		if strings.HasPrefix(p.path, "/hooks/") {
+			signGitHub(r)
+		}
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, r)
+		if w.Code >= 400 {
+			t.Fatalf("%s %s: %d", p.method, p.path, w.Code)
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatalf("the handlers ran %d times, want 3: %v", len(seen), seen)
+	}
+	for _, s := range seen {
+		if !strings.HasSuffix(s, "=") {
+			t.Errorf("a handler saw Remote-Tenant: %s", s)
+		}
+	}
+}
+
 func TestRepeatedHeaderRefused(t *testing.T) {
 	rt := newTestRouter()
 	r := httptest.NewRequest("GET", "/home", nil)
