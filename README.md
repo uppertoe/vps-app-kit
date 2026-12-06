@@ -368,6 +368,17 @@ package-level `ownership.Unrestricted("drafts", "reason")`, and the reason is
 printed on the generated records page (`-records`, written to
 `design-docs/records.md`).
 
+kitlint warns about SQL that names a declared table inside a function that
+takes no `Grant` or `Scope` and asks the `ownership` package nothing. Thread
+the proof down to the function that holds the SQL: a helper that a list calls
+takes the list's `Scope` as a parameter too, rather than building its own
+query. The one exception is a statement that only reads a table whose every
+record is open to everyone who may open the page: `read: public`, or a child
+table that leaves reading to such a parent. A helper that reads the names of
+the categories cannot show anyone more than the read mode already allows, so
+kitlint leaves it alone. A statement that adds, changes or deletes still
+needs its grant.
+
 ### Records that belong to another record
 
 Comments on a request, the events in its history and the notes staff keep
@@ -664,6 +675,29 @@ asks again. If the second answer ran more queries than the first, the list
 runs a query for each record (N+1), and the test fails with a message that
 starts `query count:`. kitmutate ignores those failures, because they are
 about speed rather than access.
+
+#### Tests outside the matrix in the mutation run
+
+kitmutate runs every test in the app with one ownership check switched off,
+and requires the run to fail on the access matrix. Only the matrix may
+exercise the ownership checks in that build. A test of the app's own that
+checks the `ownership` package's answers itself, such as a store test that
+expects a refusal or `ErrNoGrant`, fails there as well, and kitmutate then
+reports the run as MISSED, because a failure outside the matrix proves
+nothing about it. Skip such a test in that build by calling
+`testkit.SkipInMutationRun(t)` at its start:
+
+```go
+func TestFunctionsNeedTheirGrant(t *testing.T) {
+	testkit.SkipInMutationRun(t)
+	// ...
+}
+```
+
+A file whose tests all check ownership may instead carry the build
+constraint `//go:build !ownership_mutate` on its first line. Tests that do not
+touch ownership, such as a search or a date calculation, need neither and
+keep running.
 
 ## Device cookies
 

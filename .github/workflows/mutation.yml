@@ -36,6 +36,8 @@ jobs:
           go-version-file: go.mod
       - name: The mutation build switches off one table and no other
         run: go test -count=1 -tags ownership_mutate ./ownership/
+      - name: In the mutation build, testkit.SkipInMutationRun skips a test outside the matrix
+        run: go test -count=1 -tags ownership_mutate -run 'TestSkipInMutationRun' ./testkit/
       - name: The example app's matrix catches a missing check on every table and operation, and a check behind the route's guard is not missed
         env:
           KIT_MUTATION_E2E: "1"
