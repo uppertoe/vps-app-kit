@@ -1,6 +1,7 @@
 // Package sqlitex opens an app's SQLite database the way every app on the
-// platform should: WAL, foreign keys on every connection, a busy timeout,
-// one writer, embedded migrations that cannot be edited once run, and a
+// platform should: WAL (checked, not assumed), synchronous=FULL, foreign keys
+// on every connection, a busy timeout, one writer, an engine no older than
+// MinSQLiteVersion, embedded migrations that cannot be edited once run, and a
 // consistent snapshot file for the backup to copy.
 //
 // The driver is modernc.org/sqlite, which is pure Go, so the binary stays
@@ -15,20 +16,32 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+// MinSQLiteVersion is the oldest SQLite engine the kit opens a database
+// with. 3.51.3 fixes a fault in which a WAL reset racing a checkpoint could
+// lose committed transactions. The kit's CI fails if the embedded engine is
+// older, and Open refuses to run on one.
+const MinSQLiteVersion = "3.51.3"
+
 // Open opens (creating if needed) the database at path. The pool has one
 // connection, so writes never contend. With one connection, a query issued
 // while a rows cursor is still open waits for ever: read rows into a slice
 // before issuing the next query.
+//
+// Open fails, rather than running on weaker settings, when the engine is
+// older than MinSQLiteVersion or SQLite does not confirm WAL mode, as it
+// cannot for an in-memory database or on some network file systems.
 func Open(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -38,9 +51,13 @@ func Open(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	if err := checkEngine(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("sqlitex: journal mode: %w", err)
+		return nil, err
+	}
+	if err := enableWAL(db); err != nil {
+		db.Close()
+		return nil, err
 	}
 	// The database and its WAL hold the app's records: owner only.
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
@@ -49,8 +66,120 @@ func Open(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// enableWAL asks for WAL mode and fails unless SQLite answers "wal".
+// SQLite does not report an error when it cannot switch: it answers with the
+// mode it kept, such as "memory" or "delete".
+func enableWAL(db *sql.DB) error {
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		return fmt.Errorf("sqlitex: journal mode: %w", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		return fmt.Errorf("sqlitex: SQLite kept journal mode %q instead of wal; the database must be a file on a local disk", mode)
+	}
+	return nil
+}
+
+// Version returns the version of the SQLite engine behind db, such as
+// "3.54.1".
+func Version(ctx context.Context, db *sql.DB) (string, error) {
+	var v string
+	err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&v)
+	return v, err
+}
+
+func checkEngine(db *sql.DB) error {
+	v, err := Version(context.Background(), db)
+	if err != nil {
+		return fmt.Errorf("sqlitex: engine version: %w", err)
+	}
+	if versionLess(v, MinSQLiteVersion) {
+		return fmt.Errorf("sqlitex: the SQLite engine is %s, older than %s, which fixes a WAL fault that can lose committed data; update modernc.org/sqlite", v, MinSQLiteVersion)
+	}
+	return nil
+}
+
+// versionLess compares dotted version numbers such as 3.51.3. A part that
+// is not a number counts as 0, so a malformed version sorts as old.
+func versionLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// synchronous=FULL syncs the WAL at every commit, so a commit that has
+// returned survives a power cut or a host stop, which NORMAL does not
+// promise. It is set on every connection, never left to the default.
 func dsn(path string) string {
-	return "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	return "file:" + path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_txlock=immediate"
+}
+
+// PoolStats is the part of sql.DB.Stats that shows contention for the one
+// connection: how often, and for how long in total, a query waited for it.
+type PoolStats struct {
+	WaitCount       int64
+	WaitDuration    time.Duration
+	InUse           int
+	Idle            int
+	OpenConnections int
+}
+
+// Stats returns db's pool statistics.
+func Stats(db *sql.DB) PoolStats {
+	s := db.Stats()
+	return PoolStats{
+		WaitCount:       s.WaitCount,
+		WaitDuration:    s.WaitDuration,
+		InUse:           s.InUse,
+		Idle:            s.Idle,
+		OpenConnections: s.OpenConnections,
+	}
+}
+
+// LogWaitsEvery logs, at each interval until ctx is done, how many queries
+// waited for the connection since the last interval and for how long in
+// total. It logs nothing for an interval in which no query waited. The
+// line carries counts and durations only, never a query or its arguments.
+//
+// A steady run of these lines means requests queue for the database: look
+// for a slow query, a long transaction, or a rows cursor held open.
+func LogWaitsEvery(ctx context.Context, db *sql.DB, every time.Duration, log *slog.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	w := waitLog{prev: Stats(db)}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			w.tick(db, log)
+		}
+	}
+}
+
+type waitLog struct{ prev PoolStats }
+
+func (w *waitLog) tick(db *sql.DB, log *slog.Logger) {
+	cur := Stats(db)
+	n := cur.WaitCount - w.prev.WaitCount
+	d := cur.WaitDuration - w.prev.WaitDuration
+	w.prev = cur
+	if n <= 0 {
+		return
+	}
+	log.Warn("sqlite connection waits", "waits", n, "wait_ms", d.Milliseconds(),
+		"mean_wait_ms", (d / time.Duration(n)).Milliseconds(), "total_waits", cur.WaitCount, "in_use", cur.InUse)
 }
 
 var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
@@ -160,7 +289,7 @@ func Snapshot(ctx context.Context, dbPath, dest string) error {
 	}
 	tmp := dest + ".tmp"
 	_ = os.Remove(tmp)
-	snap, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	snap, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
 	if err != nil {
 		return err
 	}

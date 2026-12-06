@@ -2,7 +2,7 @@
 title: Data and connections
 summary: How an app keeps its database, which outside services it may call, how it accepts webhooks and sends email, and how it reads a group's members from the gateway.
 weight: 4
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## The manifest
@@ -25,7 +25,9 @@ opens that file the same way in every app.
 
 | Rule | What the kit does |
 |---|---|
-| Safe settings | Write-ahead logging and foreign keys are on for every connection, and there is a timeout for a busy database. The app uses one connection, so two writes never contend. |
+| Safe settings | Write-ahead logging and foreign keys are on for every connection, and there is a timeout for a busy database. The app uses one connection, so two writes never contend. Every commit is synced to disk before it returns (`synchronous=FULL`), so a saved record survives a power cut. |
+| Settings confirmed | SQLite can decline write-ahead logging without reporting an error, so the kit reads back the mode and refuses to open the database unless SQLite confirms it. The kit also refuses an SQLite engine older than 3.51.3, which fixed a fault that could lose committed data, and the kit's CI fails if the engine it embeds is older. |
+| Waiting for the database | The app can log, at an interval it sets, how many queries waited for the connection and for how long. Nothing is logged for an interval without waits, and the line holds counts and times only, never a query. |
 | Owner only | The database and its log file are readable by the app's own user and nobody else. |
 | Fixed history | Schema changes are numbered files, each run once in its own transaction. The kit records a fingerprint of each file and refuses to start if a file that has already run has since been edited, so a change to the schema is always a new file. kitlint also fails a pull request that edits or deletes a file that has already been merged. |
 | Integrity | The app can ask SQLite for a quick check at start-up and daily, and the kit reports damage as its own error so that the app can raise an alert. |
