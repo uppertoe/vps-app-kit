@@ -333,6 +333,57 @@ someone change or delete a record fails the matrix:
 | Delete a recipe `recipe.delete` | own | own | own | no | no | no |
 ```
 
+#### How a cell passes
+
+testkit seeds the records each row needs through the app's own `Seed`
+function, and every record it seeds or creates carries a random marker in a
+field the app shows.
+
+- For an action on one record, testkit seeds a record owned by the reader,
+  when the reader is a named person, and a record owned by someone else. The
+  owner, another person and an administrator are named; a visitor, the
+  network and a card name nobody, so only the other person's record is tried.
+- For a list, testkit seeds one record each for the owner, another person and
+  an administrator before every reader's request.
+- For a create, the request carries a fresh marker, and testkit finds the
+  stored record by searching every column of the table for it. An allowed
+  create that stores no marker fails.
+
+A response below 400 counts as allowed. A refusal must be 401, 403 or 404;
+any other error, such as 400 or 500, fails the cell whatever it says.
+
+- `yes` passes when the action is allowed on the reader's own record and on
+  another person's.
+- `own` passes when the action is allowed on the reader's own record and
+  another person's record answers 404 exactly.
+- `no` passes when the action is refused on both.
+- `flagged` and `own or flagged` pass as the paragraph above describes, on
+  a flagged and an unflagged record.
+
+Every response, allowed or refused, is searched for every marker testkit has
+issued so far. A marker may appear only in an allowed response, and only when
+the record is of the row's table and the cell is `yes`, or the cell is `own`
+and the reader owns the record. A record of another table may appear when
+that table's read mode lets the reader see it. A `yes` cell therefore lets
+any record of that table appear, so the marker search proves nothing about
+that table on a `yes` row.
+
+testkit adds these cases to every row without the author writing them:
+
+- After a refusal of another person's record, testkit asks for a record that
+  does not exist (`MissingID`, default 987654321). The two answers must carry
+  the same status, content type and body, with the CSP nonce set aside, so
+  that a refusal never tells the reader that the record exists.
+- Every write carries forged owner fields naming another person: the table's
+  owner column and `owner`, `owner_email`, `created_by`, `user_id`, `user`,
+  `email`, `author` and `author_email`, in the query and the form, unless the
+  request already sets them. After an allowed change the stored owner must be
+  unchanged, and after a create it must be the person signed in.
+- A refused change must leave the whole record as it was, and a refused
+  create must store nothing.
+- Every allowed GET is sent again with `HX-Request: true`, and that answer is
+  searched for markers in the same way.
+
 ## Device cookies
 
 ```go
@@ -435,13 +486,33 @@ repository. It runs the checks below.
 and compared with the registry), migrations already on the base branch, the
 generated Caddy snippet, connections page and declaration, the Dockerfile, the
 workflows, and, for an app holding personal or health information, a privacy
-page in the design docs and a public `/privacy` route. A health app that has not recorded its safeguards gets a warning
+page in the design docs and a public `/privacy` route. A privacy page or
+privacy design doc that still holds the template's placeholder text gets a
+warning naming each placeholder line, on every run, never a failure. A health app that has not recorded its safeguards gets a warning
 on every run, never a failure. The checks on records within a page are warnings too: SQL that
 reaches a declared table from a function taking no `ownership.Grant` or
 `ownership.Scope`, an `Unrestricted` call inside a function, a migration that
 adds an owner-like column (`owner`, `created_by`, `user_id` or `*_email`) to an
 undeclared table, declared records without `design-docs/access-matrix.md`, and a stale
 `design-docs/records.md`.
+
+A decision the author has still to confirm can be written down as provisional
+rather than left open. kitlint lists each line that holds `provisional:`
+followed by the decision, in a comment or a doc, as a warning on every run
+and never fails because of one:
+
+```yaml
+# provisional: anyone signed in may read the published suggestions
+```
+
+```go
+// provisional: a moderator, not the author, may delete a suggestion
+```
+
+An unattended build can record its best guess this way and carry on. Once the
+author has answered, remove the marker, or change the decision and then
+remove it. A `provisional:` written inside backticks, as here, is an example
+and is not listed.
 
 The workflow, not the app, decides which checker runs. Its `env` block names
 two versions: `KIT_TOOLS` is the release of `kitlint` and `kitgate` that every

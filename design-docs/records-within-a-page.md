@@ -105,6 +105,16 @@ attacker would try, without the author writing them:
 - and a search of every response for a marker from any record its reader may
   not see.
 
+A response below 400 counts as allowed, and a refusal must be 401, 403 or 404.
+A `yes` cell passes when the action is allowed on the reader's own record and
+on another person's; an `own` cell passes when another person's record
+answers 404; a `no` cell passes when both are refused. A marker may appear in
+a response only when the cell lets the reader see that record, so a `yes` cell
+lets any record of its table appear, and the marker search proves nothing
+about that table on that row. A refused change must leave the record exactly
+as it was, and a refused create must store nothing. The kit's README sets out
+each rule in full.
+
 ## Proving that the matrix would notice
 
 A matrix that passes may still be too weak to notice a missing check. The
