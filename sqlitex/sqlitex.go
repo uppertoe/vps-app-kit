@@ -6,6 +6,29 @@
 //
 // The driver is modernc.org/sqlite, which is pure Go, so the binary stays
 // static and the image distroless.
+//
+// # What a transaction guarantees
+//
+// Every transaction from a database Open returns begins IMMEDIATE: it takes
+// SQLite's write lock at BEGIN, before its first statement runs, rather
+// than at its first write. Two consequences follow.
+//
+// Within one process, the pool has one connection, so transactions run one
+// at a time. A check and a write made inside one transaction, such as "no
+// other booking overlaps this one" followed by the INSERT, cannot be split
+// by another request in the same process.
+//
+// Across two processes on one database file, as during a blue/green deploy
+// when the old and new containers both serve, the second BEGIN waits for
+// the first transaction to commit or roll back, for up to the busy timeout
+// of five seconds. Once it has the lock it reads every commit made before
+// it, so the check inside it is still exact. If the wait runs out, BEGIN
+// fails with SQLITE_BUSY and nothing has been written: run the whole
+// transaction again with RetryBusy.
+//
+// A statement run on the *sql.DB itself, outside a transaction, is its own
+// transaction, so a check made in one statement and a write made in the
+// next are not protected. Keep the two inside one transaction.
 package sqlitex
 
 import (
