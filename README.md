@@ -254,6 +254,18 @@ signed in, a device on the organisation's network and a break-glass card.
 | Delete a draft `draft.delete` | own | own | own | no | no | no |
 ```
 
+An app with more than one privileged role heads a column for each, by the
+role's label or name in `app.yaml` (`Moderator`, or `` `role:moderator` ``), in
+place of Administrator or beside it. testkit signs a role column in as a
+person holding the ordinary roles and that one, or, for a card role, as a
+break-glass card holding only it:
+
+```markdown
+| Action | Owner | Another person | Moderator | Editor | Not signed in | Network | Break-glass card |
+|---|---|---|---|---|---|---|---|
+| Delete an article `article.delete` | own | own | own | yes | no | no | no |
+```
+
 `own` allows the action on the reader's own record and refuses it on anyone
 else's with 404. The app's test registers one `testkit.Action` for each row
 with `testkit.OnRecord`, `testkit.List` or `testkit.Create`, and calls

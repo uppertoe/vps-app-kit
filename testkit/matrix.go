@@ -47,9 +47,22 @@ type Row struct {
 	// Text is the first column as written.
 	Text  string
 	Cells map[string]Cell
+	// Columns are the identity keys of the row's table, in its order: the
+	// fixed identities, and a key "role:<header>" for each role column.
+	Columns []string
 	// Line is the row's line in the file.
 	Line int
 }
+
+// RolePrefix begins the key of a role column: a column headed by one of the
+// app's roles, such as Moderator, beyond the fixed identities. Run resolves
+// the header to a role in app.yaml, by its label or its name.
+const RolePrefix = "role:"
+
+// required are the identities every matrix table must name. Administrator
+// is optional, so an app whose privileged roles are, say, Moderator and
+// Editor heads a column for each instead.
+var required = []string{Owner, Peer, Anonymous, Network, Card}
 
 // Matrix is a parsed access-matrix.md.
 type Matrix struct {
@@ -84,31 +97,49 @@ func splitRow(line string) []string {
 }
 
 // columns reads a header row, and returns the identity of each column after
-// the first, or nil when the row is not a matrix header.
+// the first, or nil when the row is not a matrix header. A matrix header
+// names every required identity once; any other column is a role column.
 func columns(cells []string) []string {
-	if len(cells) != len(Keys)+1 {
+	if len(cells) < len(required)+1 {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
 	for _, c := range cells[1:] {
-		k := ""
-		if m := tickRe.FindStringSubmatch(c); m != nil {
+		text := strings.Trim(c, "* ")
+		k := headers[strings.ToLower(text)]
+		if m := tickRe.FindStringSubmatch(text); m != nil && isKey(m[1]) {
 			k = m[1]
-		} else {
-			k = headers[strings.ToLower(strings.Trim(c, "* "))]
 		}
-		valid := false
-		for _, key := range Keys {
-			valid = valid || key == k
+		known := isKey(k)
+		if !known {
+			name := strings.ToLower(strings.TrimPrefix(strings.Trim(text, "`"), RolePrefix))
+			if name == "" {
+				return nil
+			}
+			k = RolePrefix + name
 		}
-		if !valid || seen[k] {
+		if seen[k] {
 			return nil
 		}
 		seen[k] = true
 		out = append(out, k)
 	}
+	for _, k := range required {
+		if !seen[k] {
+			return nil
+		}
+	}
 	return out
+}
+
+func isKey(k string) bool {
+	for _, key := range Keys {
+		if key == k {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseMatrix reads the matrix from Markdown. Every table whose header names
@@ -142,7 +173,7 @@ func ParseMatrix(src string) (*Matrix, error) {
 				bad(n, "the first cell must say what the action is and carry its id in backticks, such as `draft.read`")
 				continue
 			}
-			row := Row{ID: ids[0][1], Text: cells[0], Cells: map[string]Cell{}, Line: n}
+			row := Row{ID: ids[0][1], Text: cells[0], Cells: map[string]Cell{}, Columns: cols, Line: n}
 			if prev, ok := seen[row.ID]; ok {
 				bad(n, "the id `%s` is already used on line %d", row.ID, prev)
 				continue
@@ -161,7 +192,7 @@ func ParseMatrix(src string) (*Matrix, error) {
 		i--
 	}
 	if len(m.Rows) == 0 && len(errs) == 0 {
-		errs = append(errs, errors.New("access-matrix.md holds no matrix: a table whose header names the action and the six identities (Owner, Another person, Administrator, Not signed in, Network, Break-glass card)"))
+		errs = append(errs, errors.New("access-matrix.md holds no matrix: a table whose header names the action and the identities (Owner, Another person, Not signed in, Network, Break-glass card), with Administrator or a column for each of the app's privileged roles"))
 	}
 	return m, errors.Join(errs...)
 }

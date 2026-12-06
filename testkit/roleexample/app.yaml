@@ -1,0 +1,15 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: moderator
+    label: Moderator
+  - name: editor
+    label: Editor
+records:
+  - table: articles
+    label: Articles
+    owner: author_email
+    read: managed:moderator
+    change: managed:editor

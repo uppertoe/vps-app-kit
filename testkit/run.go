@@ -129,7 +129,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	for _, row := range m.Rows {
 		a := actions[row.ID]
 		rec, _ := o.Manifest.RecordFor(a.table)
-		for _, key := range Keys {
+		for _, key := range row.Columns {
 			switch c := row.Cells[key]; {
 			case !flagCell(c):
 			case rec.ReadFlag == "":
@@ -141,9 +141,21 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{}}
 	for _, row := range m.Rows {
+		for _, key := range row.Columns {
+			if _, ok := r.ids[key]; ok {
+				continue
+			}
+			id, err := roleIdentity(o, key)
+			if err != nil {
+				t.Fatalf("access matrix: access-matrix.md:%d: %v", row.Line, err)
+			}
+			r.ids[key] = id
+		}
+	}
+	for _, row := range m.Rows {
 		a := actions[row.ID]
 		t.Run(row.ID, func(t *testing.T) {
-			for _, key := range Keys {
+			for _, key := range row.Columns {
 				who, cell := r.ids[key], row.Cells[key]
 				t.Run(key, func(t *testing.T) {
 					switch a.kind {
@@ -189,6 +201,56 @@ func sortedKeys(m map[string]Action) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// roleIdentity builds the identity for a role column, whose key is
+// RolePrefix and the header. The header names a role in app.yaml by its
+// label or its name. A person's role gives a signed-in person who holds the
+// ordinary roles and that one; a card role gives a break-glass card holding
+// only it.
+func roleIdentity(o Options, key string) (Identity, error) {
+	header := strings.TrimPrefix(key, RolePrefix)
+	for _, role := range o.Manifest.Roles {
+		if !strings.EqualFold(role.Name, header) && !strings.EqualFold(role.Label, header) {
+			continue
+		}
+		adminRole := o.AdminRole
+		if adminRole == "" {
+			adminRole = "admin"
+		}
+		if role.Name == adminRole {
+			return Identity{}, fmt.Errorf("the column %q is the administrator's role; head it Administrator", header)
+		}
+		id := Identity{Key: key}
+		if role.Card {
+			id.CardLabel = "Test card " + role.Name
+			id.Roles = []string{role.Name}
+			return id, nil
+		}
+		users := o.UserRoles
+		if len(users) == 0 {
+			users = []string{"user"}
+		}
+		id.Email = "role-" + role.Name + "@example.org"
+		id.Roles = append(append([]string(nil), users...), role.Name)
+		return id, nil
+	}
+	return Identity{}, fmt.Errorf("the column %q names no role in app.yaml; head it with a role's label or name", header)
+}
+
+// seeders are the signed-in identities whose records a list is seeded
+// with: the owner, the other person, the administrator, and every person
+// in a role column.
+func (r *runner) seeders() []string {
+	out := []string{Owner, Peer, Admin}
+	var roles []string
+	for k, id := range r.ids {
+		if strings.HasPrefix(k, RolePrefix) && id.Named() {
+			roles = append(roles, k)
+		}
+	}
+	sort.Strings(roles)
+	return append(out, roles...)
 }
 
 func (r *runner) newMarker() string {
@@ -458,7 +520,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 }
 
 func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Cell) {
-	for _, k := range []string{Owner, Peer, Admin} {
+	for _, k := range r.seeders() {
 		for _, flagged := range r.flags(a.table) {
 			r.seed(t, a.table, k, flagged)
 		}
