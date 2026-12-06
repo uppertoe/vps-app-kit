@@ -120,3 +120,34 @@ func TestProvisionalRunsOn(t *testing.T) {
 		t.Errorf("the count: %q", count)
 	}
 }
+
+// A YAML comment is read whole wherever it sits: indented above a list
+// item, as clean-room round 5 wrote its table rules, or after a value, and
+// the same for a comment after SQL. The YAML below is Bookings' own.
+func TestProvisionalYAMLComments(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "app.yaml", `records:
+  # provisional: a reservation's details are read and cancelled by the member
+  # who made it and by administrators; other members see only that the slot
+  # is taken (see the Unrestricted reasons in design-docs/records.md).
+  - table: reservations
+    read: managed:admin
+data_class: personal # provisional: HARD: personal, because each booking
+                     # keeps the member's name and address.
+health_attestation: x
+`)
+	write(t, root, "internal/store/migrations/0002.sql", "CREATE TABLE x (id INTEGER); -- provisional: kept for\n-- two years.\nCREATE TABLE y (id INTEGER);\n")
+	got := map[string]string{}
+	for _, f := range checkProvisional(root, &manifest.Manifest{}) {
+		got[f.pos] = f.msg
+	}
+	for pos, want := range map[string]string{
+		"app.yaml:2":                           "confirmed: a reservation's details are read and cancelled by the member who made it and by administrators; other members see only that the slot is taken (see the Unrestricted reasons in design-docs/records.md). Ask",
+		"app.yaml:7":                           "confirmed: personal, because each booking keeps the member's name and address. Do not deploy",
+		"internal/store/migrations/0002.sql:1": "confirmed: kept for two years. Ask",
+	} {
+		if !strings.Contains(got[pos], want) {
+			t.Errorf("%s: %q\nwant %q", pos, got[pos], want)
+		}
+	}
+}

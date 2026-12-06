@@ -58,12 +58,19 @@ on every run and shows a banner. The warning never fails the run.
 
 kitlint also warns about records within a page, and these warnings never fail
 the run either. It warns about SQL that reaches a table declared under
-`records` from a function that takes no ownership grant or scope, about a
+`records` without a grant or scope for that table, about a
 call to `Unrestricted` inside a function, whose reason the records page would
 miss, about a migration that adds an owner-like column, such as one named
 `created_by` or ending in `_email`, to a table that is not declared, about an
 app that declares records without an access matrix, and about a records page
 that differs from a fresh generation.
+
+kitlint judges each SQL statement by the table it reaches. A statement is
+covered when its function takes a grant or a scope, or takes a condition for
+that same table from `Where`, `WhereAs`, `Owner` or `Record`. The scope of an
+`Unrestricted` variable covers a statement that only reads its table, never
+one that adds or changes a record. A call about another table, or a mention
+of `ownership.ErrNotFound`, covers nothing.
 
 ## The mutation run
 
