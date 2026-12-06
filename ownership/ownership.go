@@ -94,6 +94,8 @@ type rule struct{ kind, role string }
 type table struct {
 	name, id, owner string
 	read, change    rule
+	// flag is the read_flag column, or "".
+	flag string
 }
 
 // Policy holds the app's records declarations and its database.
@@ -126,17 +128,21 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			errs = append(errs, fmt.Errorf("ownership: %s has an invalid mode; load app.yaml with manifest.Parse", r.Table))
 			continue
 		}
-		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}}
+		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}, flag: r.ReadFlag}
 		// The names are quoted into SQL. manifest.Parse has checked them;
 		// a manifest built in code has not, so check them again here.
 		if !manifest.SQLiteName.MatchString(t.name) || !manifest.SQLiteName.MatchString(t.id) ||
-			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) {
+			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) ||
+			(t.flag != "" && !manifest.SQLiteName.MatchString(t.flag)) {
 			errs = append(errs, fmt.Errorf("ownership: records names %q with a table or column that is not a plain lower-case SQLite name", r.Table))
 			continue
 		}
 		cols := []string{t.id}
 		if r.HasOwner() {
 			cols = append(cols, t.owner)
+		}
+		if t.flag != "" {
+			cols = append(cols, t.flag)
 		}
 		if err := columnsExist(ctx, db, t.name, cols); err != nil {
 			errs = append(errs, err)
@@ -259,6 +265,18 @@ func condition(t table, r reach, email string) (string, []any) {
 	return "0", nil
 }
 
+// readCondition is the condition for reading under the table's read mode:
+// the reach, widened to every flagged record when the table declares a
+// read flag. Only the exact value 1 flags a record, so NULL, 0 and any text
+// leave it under the read mode.
+func readCondition(t table, r reach, email string) (string, []any) {
+	cond, args := condition(t, r, email)
+	if t.flag == "" || r == all {
+		return cond, args
+	}
+	return "(" + cond + " OR " + q(t.name) + "." + q(t.flag) + " = 1)", args
+}
+
 func (t table) rule(a Action) rule {
 	if a == Read {
 		return t.read
@@ -283,6 +301,9 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	}
 	who := identity(ctx)
 	cond, args := condition(t, p.reach(t.rule(a), who), who.Email)
+	if a == Read {
+		cond, args = readCondition(t, p.reach(t.read, who), who.Email)
+	}
 	if disabled(t.name) {
 		cond, args = "1", nil
 	}
@@ -334,7 +355,7 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 		return Scope{}, err
 	}
 	who := identity(ctx)
-	cond, args := condition(t, p.reach(t.read, who), who.Email)
+	cond, args := readCondition(t, p.reach(t.read, who), who.Email)
 	if disabled(t.name) {
 		cond, args = "1", nil
 	}

@@ -39,4 +39,4 @@ jobs:
       - name: The example app's matrix catches a missing check on every table
         env:
           KIT_MUTATION_E2E: "1"
-        run: go test -count=1 -v -run 'TestMutationCatchesEachTable' ./cmd/kitmutate/
+        run: go test -count=1 -v -run 'TestMutationCatches' ./cmd/kitmutate/

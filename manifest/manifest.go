@@ -87,6 +87,11 @@ type Manifest struct {
 //
 // Sharing with a group is a role that the gateway's administrator gives to
 // that group, so the decision stays in the gateway.
+//
+// ReadFlag shares single records: a record whose flag column holds 1 may be
+// read by everyone who may open the page, whatever the read mode says, and
+// the change mode is unaffected. A recipe its author has shared, or a
+// suggestion a moderator has published, is such a record.
 type Record struct {
 	// Table is the SQLite table's name.
 	Table string `yaml:"table"`
@@ -100,8 +105,13 @@ type Record struct {
 	Owner  string `yaml:"owner"`
 	Read   string `yaml:"read"`
 	Change string `yaml:"change"`
-	// Reason is required when either mode is public, and is published on
-	// the records page.
+	// ReadFlag is the column that marks a record as open to everyone who
+	// may open the page, such as shared or published. A record is flagged
+	// when the column holds exactly 1; anything else, NULL included, leaves
+	// it under the read mode. Optional.
+	ReadFlag string `yaml:"read_flag"`
+	// Reason is required when either mode is public or a read flag is
+	// declared, and is published on the records page.
 	Reason string `yaml:"reason"`
 }
 
@@ -383,6 +393,18 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			}
 		} else if r.Owner != "" && !SQLiteName.MatchString(r.Owner) {
 			bad("%s: owner %q must be a lower-case SQLite name", where, r.Owner)
+		}
+		if r.ReadFlag != "" {
+			kind, _, _ := ParseMode(r.Read)
+			switch {
+			case !SQLiteName.MatchString(r.ReadFlag):
+				bad("%s: read_flag %q must be a lower-case SQLite name", where, r.ReadFlag)
+			case r.ReadFlag == r.IDColumn() || r.ReadFlag == r.Owner:
+				bad("%s: read_flag must name its own column, not the id or the owner", where)
+			case kind == ModePublic:
+				bad("%s: read_flag has no effect when read is public; remove one of them", where)
+			}
+			public = true
 		}
 		if public {
 			text(where+".reason", r.Reason)

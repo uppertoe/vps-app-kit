@@ -1,0 +1,12 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+records:
+  - table: recipes
+    label: Recipes
+    owner: author_email
+    read: private
+    change: private
+    read_flag: shared
+    reason: A recipe its author has shared is open to everyone who uses the app

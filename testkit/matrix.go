@@ -20,7 +20,25 @@ const (
 	// anyone else's, with 404. On a list, the person sees only their own
 	// records.
 	Own Cell = "own"
+	// Flagged allows the action on any record that carries the table's
+	// read flag (read_flag in app.yaml) and refuses it, with 404, on every
+	// record that does not, the person's own included. Every row on a
+	// table with a read flag runs against flagged and unflagged records.
+	Flagged Cell = "flagged"
+	// OwnOrFlagged allows the action on the person's own records and on
+	// anyone's flagged record, and refuses it on anyone else's unflagged
+	// record, with 404. It is written "own or flagged".
+	OwnOrFlagged Cell = "own or flagged"
 )
+
+// cellWords maps what a cell may say to its value.
+var cellWords = map[string]Cell{
+	"yes": Yes, "no": No, "own": Own, "flagged": Flagged,
+	"own or flagged": OwnOrFlagged, "own+flagged": OwnOrFlagged, "own, flagged": OwnOrFlagged,
+}
+
+// flagCell reports whether the cell depends on the read flag.
+func flagCell(c Cell) bool { return c == Flagged || c == OwnOrFlagged }
 
 // Row is one action in the matrix.
 type Row struct {
@@ -131,9 +149,9 @@ func ParseMatrix(src string) (*Matrix, error) {
 			}
 			seen[row.ID] = n
 			for j, c := range cells[1:] {
-				v := Cell(strings.ToLower(strings.Trim(c, "* ")))
-				if v != Yes && v != No && v != Own {
-					bad(n, "the %s cell of `%s` reads %q; write yes, no or own", cols[j], row.ID, c)
+				v, ok := cellWords[strings.Join(strings.Fields(strings.ToLower(strings.Trim(c, "* "))), " ")]
+				if !ok {
+					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, flagged or own or flagged", cols[j], row.ID, c)
 					continue
 				}
 				row.Cells[cols[j]] = v
