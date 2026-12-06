@@ -797,6 +797,32 @@ func (t *tester) checkRender(snippet, service string) {
 	}
 }
 
+// standInApp is the app kitgate declares to the gateway when the app under
+// test declares none, such as an app whose every page is public.
+const standInApp = "kitgate-stand-in"
+
+// gatewayManifest returns the app-roles manifest the gateway is given. The
+// gateway refuses to start on a manifest that declares no app, so when the
+// rendered one declares none, because the app under test has no roles, a
+// stand-in app is declared beside it. The stand-in has its own host, which
+// no request kitgate makes reaches, so the app under test is tested exactly
+// as it would be served: with no role of its own.
+func gatewayManifest(rendered string) string {
+	for _, line := range strings.Split(rendered, "\n") {
+		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "@") {
+			return rendered
+		}
+	}
+	if rendered != "" && !strings.HasSuffix(rendered, "\n") {
+		rendered += "\n"
+	}
+	return rendered + "# The app under test declares no roles. The gateway starts only with an\n" +
+		"# app declared, so kitgate declares a stand-in that nothing reaches.\n" +
+		standInApp + "\tuser\tUser\t" + standInApp + ".{$DOMAIN}\n" +
+		"@label\t" + standInApp + "\tKitgate stand-in\n" +
+		"@path\t" + standInApp + "\t*\tuser\n"
+}
+
 func sorted(m map[string]bool) []string {
 	var out []string
 	for k := range m {
@@ -858,10 +884,7 @@ func (t *tester) writeStack(snippet, service string) error {
 		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
 	}
 	authSign, authKeys, appSign, appKeys, keySet := t.signingEnv()
-	appRoles := t.appRoles
-	if appRoles == "" {
-		appRoles = "# The app declares no roles.\n"
-	}
+	appRoles := gatewayManifest(t.appRoles)
 	files := map[string]string{
 		"auth.caddy":       t.authCaddy,
 		"app.caddy":        withGateway(snippet),

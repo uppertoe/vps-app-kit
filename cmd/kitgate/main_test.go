@@ -163,3 +163,20 @@ func TestKeptStacksAreLabelled(t *testing.T) {
 		t.Fatalf("%d of 4 services labelled:\n%s", n, out)
 	}
 }
+
+// An app with no roles, such as one whose every page is public, renders a
+// manifest that declares no app, on which the gateway refuses to start.
+// kitgate declares a stand-in app beside it; a manifest that declares the
+// app is passed through unchanged.
+func TestGatewayManifestForAnAppWithoutRoles(t *testing.T) {
+	for _, rendered := range []string{"", "# Rendered by render-app-roles.sh\n", "# no trailing newline"} {
+		got := gatewayManifest(rendered)
+		if !strings.HasPrefix(got, rendered) || !strings.Contains(got, "\n"+standInApp+"\tuser\tUser\t"+standInApp+".{$DOMAIN}\n") {
+			t.Errorf("gatewayManifest(%q) =\n%s", rendered, got)
+		}
+	}
+	declared := "monitor\tuser\tUser\tmonitor.{$DOMAIN}\n@label\tmonitor\tMonitor\n"
+	if got := gatewayManifest(declared); got != declared {
+		t.Errorf("a manifest that declares the app was changed:\n%s", got)
+	}
+}
