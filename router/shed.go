@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/uppertoe/vps-app-kit/secure"
 )
@@ -13,7 +15,8 @@ import (
 // The load-shedding defaults suit an app with one CPU and 256 MiB: enough
 // requests at once to keep the CPU and the database busy, a short queue to
 // absorb a burst, and a wait short enough that a browser is told to retry
-// well before a person gives up on the page.
+// well before a person gives up on the page. They are a judgement for now:
+// the platform's 512 MB benchmark will set the final figures.
 const (
 	DefaultMaxInFlight = 32
 	DefaultMaxQueue    = 64
@@ -21,8 +24,43 @@ const (
 	DefaultRetryAfter  = 2 * time.Second
 )
 
-// busyBody is the text of a 503 from the shedder.
-const busyBody = "The app has more requests than it can answer at the moment. Please try again in a few seconds.\n"
+// BusyMessage is the sentence a 503 from the shedder shows, naming the app
+// by its display name (the title in app.yaml), or "This app" when it has
+// none.
+func BusyMessage(appName string) string {
+	name := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(appName))
+	if name == "" {
+		name = "This app"
+	}
+	return name + " has more requests than it can answer at the moment. Please try again in a few seconds."
+}
+
+// busyWriter answers 503 whatever status the app's Busy page writes, so
+// that a page which forgets the status cannot turn a refusal into a
+// success that a browser or a cache might keep.
+type busyWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *busyWriter) WriteHeader(int) {
+	if !w.wrote {
+		w.wrote = true
+		w.ResponseWriter.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+func (w *busyWriter) Write(b []byte) (int, error) {
+	w.WriteHeader(0)
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *busyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // LoadStats is a snapshot of the shedder, for a status page or a log line.
 // It holds counts only, never anything about a request.
@@ -80,14 +118,21 @@ func newShedder(o Options) *shedder {
 		wait:       wait,
 		retryAfter: strconv.Itoa(secs),
 	}
+	msg := BusyMessage(o.AppName)
 	s.busy = secure.Headers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Retry-After", s.retryAfter)
 		h.Set("Cache-Control", "no-store")
+		if o.Busy != nil {
+			bw := &busyWriter{ResponseWriter: w}
+			o.Busy(bw, r, msg)
+			bw.WriteHeader(0)
+			return
+		}
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		if r.Method != http.MethodHead {
-			_, _ = w.Write([]byte(busyBody))
+			_, _ = w.Write([]byte(msg + "\n"))
 		}
 	}))
 	return s

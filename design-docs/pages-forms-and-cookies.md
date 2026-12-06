@@ -29,8 +29,9 @@ as a file changes.
 
 Each app answers a limited number of requests at once, 32 by default. A
 request beyond that waits briefly in a short queue, and if no place comes
-free within half a second the app answers that it is busy and asks the
-browser to try again in two seconds. People already being served are not
+free within half a second the app answers, under its own name, that it has
+more requests than it can answer at the moment, and asks the browser to try
+again in two seconds. People already being served are not
 slowed by a burst, and the app never takes on more work than its memory
 allows. The container's health check is never held back, so a busy app is
 not mistaken for a broken one. An app can change the limits, or switch them

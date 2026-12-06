@@ -139,6 +139,17 @@ Set `MaxInFlight`, `MaxQueue`, `QueueWait` and `RetryAfter` in
 `MaxInFlight` switches the limit off. `rt.Load()` returns the counts in
 flight, waiting and turned away, and nothing about any request.
 
+The busy answer names the app, so set `AppName` to the title in `app.yaml`:
+"Recipe box has more requests than it can answer at the moment. Please try
+again in a few seconds." Without a name it reads "This app". The router
+writes the sentence as plain text unless `Busy` is set, in which case the
+app's own page shows it, as `Deny` shows a refusal. The answer stays a 503
+with `Retry-After` and `no-store` whatever the page writes. The page is drawn
+for every request turned away, so it must not touch the database.
+
+The defaults are a judgement for an app with one CPU and 256 MiB. The
+platform's 512 MB benchmark will set the final figures.
+
 ## Records within a page
 
 An access level decides who may open a page. Within the page, a person should

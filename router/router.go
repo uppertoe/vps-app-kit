@@ -56,6 +56,17 @@ type Options struct {
 	// RetryAfter is the delay a 503 asks the client to wait, rounded up to
 	// whole seconds. 0 takes the default (DefaultRetryAfter, 2 s).
 	RetryAfter time.Duration
+	// AppName is the app's display name, the title in app.yaml, which the
+	// busy answer names: "<AppName> has more requests than it can answer
+	// at the moment." Empty reads "This app".
+	AppName string
+	// Busy writes the busy page, as Deny writes the refusal page, with the
+	// sentence from BusyMessage. The router has already set Retry-After
+	// and Cache-Control: no-store, and the status is always 503 whatever
+	// Busy writes. Keep it cheap: it runs for every request turned away,
+	// outside the limit, so it must not touch the database. The default
+	// writes the sentence as plain text.
+	Busy func(w http.ResponseWriter, r *http.Request, message string)
 }
 
 // Route is one registered route.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -211,5 +212,69 @@ func TestShedDefaults(t *testing.T) {
 	s := New(Options{PublicOrigin: origin}).Load()
 	if s.MaxInFlight != DefaultMaxInFlight || s.MaxQueue != DefaultMaxQueue {
 		t.Fatalf("defaults: %+v", s)
+	}
+}
+
+// busyAnswer fills the one slot and returns the answer to a second request,
+// which has no queue to wait in.
+func busyAnswer(t *testing.T, o Options) *httptest.ResponseRecorder {
+	t.Helper()
+	o.PublicOrigin, o.MaxInFlight, o.MaxQueue = origin, 1, -1
+	rt := New(o)
+	release := make(chan struct{})
+	inside, _ := blocking(rt, release)
+	done := make(chan struct{})
+	go func() {
+		rt.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/slow", nil))
+		close(done)
+	}()
+	waitFor(t, "the slot to fill", func() bool { return inside.Load() == 1 })
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, httptest.NewRequest("GET", "/slow", nil))
+	close(release)
+	<-done
+	return w
+}
+
+func TestBusyMessageNamesTheApp(t *testing.T) {
+	w := busyAnswer(t, Options{AppName: "Recipe box"})
+	want := "Recipe box has more requests than it can answer at the moment. Please try again in a few seconds.\n"
+	if w.Code != http.StatusServiceUnavailable || w.Body.String() != want {
+		t.Fatalf("got %d %q, want 503 %q", w.Code, w.Body.String(), want)
+	}
+	if got := BusyMessage("  "); got != "This app has more requests than it can answer at the moment. Please try again in a few seconds." {
+		t.Fatalf("a missing name reads %q", got)
+	}
+	if got := BusyMessage("Bad\r\nSet-Cookie: x"); got[:len("BadSet-Cookie: x has")] != "BadSet-Cookie: x has" {
+		t.Fatalf("control characters were kept: %q", got)
+	}
+}
+
+// The app's own busy page gets the sentence, and the answer stays a 503
+// with Retry-After and no-store even when the page writes another status.
+func TestBusyPage(t *testing.T) {
+	var got string
+	w := busyAnswer(t, Options{AppName: "Suggestion box", Busy: func(w http.ResponseWriter, r *http.Request, msg string) {
+		got = msg
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<p>" + msg + "</p>"))
+	}})
+	if !strings.HasPrefix(got, "Suggestion box has more requests") {
+		t.Fatalf("the page was given %q", got)
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the busy page's 200 got through: %d", w.Code)
+	}
+	if w.Header().Get("Retry-After") != "2" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("headers: %v", w.Header())
+	}
+	if !strings.Contains(w.Body.String(), "Suggestion box") {
+		t.Fatalf("body %q", w.Body.String())
+	}
+	// A page that writes nothing still answers 503.
+	w = busyAnswer(t, Options{Busy: func(http.ResponseWriter, *http.Request, string) {}})
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("an empty busy page answered %d", w.Code)
 	}
 }
