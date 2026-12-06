@@ -16,7 +16,7 @@ published only when the first two pass.
 |---|---|---|
 | Checks | Formatting, Go's own checks, the tests with the race detector, a static analyser, a check for known vulnerabilities in the app's dependencies, kitlint across the whole repository, and a search of the history for committed secrets | Every push and pull request |
 | Container | Builds the image, confirms that it holds no development stand-in and does not run as root, runs it locked down, sends forged identity headers to every guarded page, and then runs kitgate | Every push and pull request |
-| Publish | Pushes the image with a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
+| Publish | Pushes the image with the app's declaration as a label, a software bill of materials, and a signed record of how it was built when the repository is public, then, when the app has been given a token for the purpose, asks the platform's Renovate runner to offer the new image to the servers | Pushes to the default branch only |
 
 ## kitlint
 
@@ -47,7 +47,7 @@ Run across the whole repository, kitlint adds the checks below.
 | Design docs | The docs site's contract: a front page with its required fields, a title on every page, links only to pages that exist, and nothing shaped like a secret setting's name or an internal identifier |
 | Vendored scripts | Each vendored script listed with its exact version and fingerprint, downloaded again and compared with the published copy |
 | Schema history | No edit to, or deletion of, a schema change that has already been merged |
-| Generated files | The Caddy snippet and connections page identical to a fresh generation |
+| Generated files | The Caddy snippet, connections page and declaration identical to a fresh generation |
 | Dockerfile | Base images pinned by digest, and no build with the development flag |
 | Workflows | Every action pinned to an exact commit, a declared permissions block, and none of the triggers that run untrusted code with secrets |
 | Privacy | For an app holding personal or health information, a privacy page in its design docs and a public privacy page in the app |

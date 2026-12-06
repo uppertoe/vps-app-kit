@@ -188,3 +188,19 @@ func TestGoMod(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclarationPresent(t *testing.T) {
+	root := t.TempDir()
+	if w := checkDeclarationPresent(root); len(w) != 1 || w[0].rule != "declaration" {
+		t.Fatalf("expected one declaration warning, got %v", w)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "deploy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, declarationRel), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := checkDeclarationPresent(root); len(w) != 0 {
+		t.Fatalf("expected no warning once the file exists, got %v", w)
+	}
+}

@@ -165,15 +165,67 @@ jobs:
           tags: |
             type=raw,value=main
             type=sha,format=long
+      # The app's declaration (deploy/declaration.json, which make generate
+      # writes and kitlint compares with a fresh generation in the checks
+      # job) becomes the label org.vps-app-kit.declaration. The server reads
+      # it with docker image inspect and refuses an image that asks for more
+      # than the server allows (the scaffold's check-app-declarations.py).
+      # The file is one line of JSON, the same for every build of a commit,
+      # so the label is too. build-push-action reads each label line as CSV,
+      # so the line is quoted and its quotes doubled: commas and quotes then
+      # reach the label unchanged.
+      - id: declaration
+        name: Read the app's declaration
+        shell: bash
+        run: |
+          f=deploy/declaration.json
+          if [[ ! -f "$f" ]]; then
+            echo "::warning title=Declaration::The app has no deploy/declaration.json, so the image carries no declaration and each server that runs it warns on every deploy. Add -declaration to cmd/server and a line to make generate, as the template does."
+            exit 0
+          fi
+          if [[ "$(wc -c <"$f")" -gt 65536 || "$(wc -l <"$f")" -ne 1 ]]; then
+            echo "::error title=Declaration::deploy/declaration.json must be one line of at most 64 KiB; run make generate." >&2
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and .schema == 1' "$f" >/dev/null; then
+            echo "::error title=Declaration::deploy/declaration.json is not a schema 1 declaration; run make generate." >&2
+            exit 1
+          fi
+          json="$(tr -d '\n' <"$f")"
+          {
+            echo 'label<<KIT_DECLARATION_EOF'
+            printf '"org.vps-app-kit.declaration=%s"\n' "${json//\"/\"\"}"
+            echo 'KIT_DECLARATION_EOF'
+          } >> "$GITHUB_OUTPUT"
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            ${{ steps.declaration.outputs.label }}
           sbom: true
           provenance: mode=max
+      # Read the label back from the registry and compare it with the file,
+      # so that a change in how the label is passed cannot publish a
+      # declaration the app did not write.
+      - name: The published image carries the declaration unchanged
+        if: steps.declaration.outputs.label != ''
+        shell: bash
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          got="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Image}}' \
+            | jq -r '[if has("config") then . else .[] end | .config.Labels["org.vps-app-kit.declaration"] // ""] | unique
+                     | if length == 1 then .[0] else error("the platforms carry different declarations") end')"
+          if [[ "$got" != "$(tr -d '\n' <deploy/declaration.json)" ]]; then
+            echo "::error title=Declaration::The published image's org.vps-app-kit.declaration label differs from deploy/declaration.json." >&2
+            exit 1
+          fi
+          echo "The image carries its declaration: $got"
       # GitHub signs build provenance only for public repositories on most
       # plans. A private repository's image still carries the OCI source and
       # revision labels and the SBOM; it skips the signed record.

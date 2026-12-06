@@ -50,6 +50,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	findings = append(findings, checkPrivacy(root, m)...)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
 	warnings = append(warnings, checkOwnership(root, m)...)
+	warnings = append(warnings, checkDeclarationPresent(root)...)
 	if m.HealthUnattested(root) {
 		warnings = append(warnings, finding{"app.yaml", "health",
 			"this app holds health information and " + m.HealthAttestation + " does not exist: it is a prototype and must not hold real patient data (see compliance/README.md)"})
@@ -412,12 +413,35 @@ func checkMigrations(root, base string) []finding {
 
 // --- generated files ------------------------------------------------------
 
+// declarationRel is where make generate writes the app's declaration, which
+// the shared workflow adds to the image as the org.vps-app-kit.declaration
+// label (package declaration).
+var declarationRel = filepath.Join("deploy", "declaration.json")
+
+// checkDeclarationPresent warns when the app has no declaration. It never
+// fails the run: an image without one still deploys, with a warning on the
+// server, until the server enforces image signing.
+func checkDeclarationPresent(root string) []finding {
+	if _, err := os.Stat(filepath.Join(root, declarationRel)); err == nil {
+		return nil
+	}
+	return []finding{{declarationRel, "declaration",
+		"the app has no declaration, so its image carries none and each server that runs it warns on every deploy; add -declaration to cmd/server and a line to make generate (see the template), then run make generate"}}
+}
+
 func checkGenerated(root string, m *manifest.Manifest) []finding {
 	var out []finding
-	for _, g := range []struct{ flag, rel string }{
+	gens := []struct{ flag, rel string }{
 		{"-caddy", filepath.Join("deploy", "apps", m.Name, m.Name+".caddy")},
 		{"-connections", filepath.Join("design-docs", "connections.md")},
-	} {
+	}
+	// An app adopts the declaration by adding -declaration to cmd/server and
+	// a line to make generate; until then it is not generated, and
+	// checkDeclaration warns.
+	if _, err := os.Stat(filepath.Join(root, declarationRel)); err == nil {
+		gens = append(gens, struct{ flag, rel string }{"-declaration", declarationRel})
+	}
+	for _, g := range gens {
 		cmd := exec.Command("go", "run", "./cmd/server", g.flag)
 		cmd.Dir = root
 		var stderr bytes.Buffer
