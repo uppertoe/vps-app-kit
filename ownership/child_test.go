@@ -293,8 +293,9 @@ func TestChildPage(t *testing.T) {
 	m, _ := manifest.Parse([]byte(childManifest))
 	page := Page(m)
 	for _, want := range []string{
-		"| Comments (`comments`) | Everyone who can read the record in Requests that it belongs to | Everyone who can change the record in Requests that it belongs to |",
-		"| Internal notes (`notes`) | Everyone who holds the Administrator role, if they can also read the record in Requests that it belongs to |",
+		"| Comments (`comments`) | Everyone who can read its request | Everyone who can change its request |",
+		"| Internal notes (`notes`) | Everyone who holds the Administrator role, if they can also read its request | Everyone who holds the Administrator role, if they can also change its request |",
+		"| Replies to comments (`replies`) | Only the person who added the record, if they can also read its comment |",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)
@@ -347,5 +348,19 @@ func TestCreateUnderFor(t *testing.T) {
 	}
 	if _, err := everyone.CreateFor("a@example.org").Parent("comments"); !errors.Is(err, ErrNoGrant) {
 		t.Errorf("CreateFor on a child table gave a parent: %v", err)
+	}
+}
+
+func TestSingular(t *testing.T) {
+	for label, want := range map[string]string{
+		"Requests": "request", "Diary entries": "diary entry", "Internal notes": "internal note",
+		"Classes": "class", "Boxes": "box", "Batches": "batch", "Access": "access", "CPD records": "CPD record", "Staff": "staff",
+	} {
+		if got := (manifest.Record{Label: label}).Singular(); got != want {
+			t.Errorf("%q: %q, want %q", label, got, want)
+		}
+	}
+	if got := (manifest.Record{Label: "People", LabelSingular: "person"}).Singular(); got != "person" {
+		t.Errorf("label_singular: %q", got)
 	}
 }

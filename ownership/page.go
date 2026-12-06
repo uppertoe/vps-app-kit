@@ -68,13 +68,12 @@ func Page(m *manifest.Manifest) string {
 		}
 		parent := r.ChildOf
 		if pr, ok := m.RecordFor(r.ChildOf); ok {
-			parent = cell(pr.Label)
+			parent = cell(pr.Singular())
 		}
-		in := "the record in " + parent + " that it belongs to"
 		if r.Inherited(mode) {
-			return "Everyone who can " + verb + " " + in
+			return "Everyone who can " + verb + " its " + parent
 		}
-		return said + ", if they can also " + verb + " " + in
+		return said + ", if they can also " + verb + " its " + parent
 	}
 	for _, r := range m.Records {
 		read := under(r, r.Read, "read", who(r.Read))
