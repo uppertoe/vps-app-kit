@@ -211,7 +211,11 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 		a := actions[row.ID]
 		rec, _ := o.Manifest.RecordFor(a.table)
 		for _, key := range row.Columns {
-			switch c := row.Cells[key]; {
+			c := row.Cells[key]
+			if (c == Own || c == OwnOrFlagged) && !ownable(o.Manifest, a) {
+				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, but %s has no owner column in app.yaml, so no record is anyone's own; write yes or no", key, row.ID, row.Line, c, a.table)
+			}
+			switch {
 			case !flagCell(c):
 			case rec.ReadFlag == "":
 				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, but %s declares no read_flag in app.yaml", key, row.ID, row.Line, c, a.table)
@@ -542,6 +546,26 @@ func (r *runner) expect(t *testing.T, what string, w *httptest.ResponseRecorder,
 		return false
 	}
 	return true
+}
+
+// ownable reports whether an own cell can apply to the action: whether its
+// table, or the parent a child table leaves ownership to, has an owner
+// column. A CreateUnder row speaks of the parent.
+func ownable(m *manifest.Manifest, a Action) bool {
+	rec, ok := m.RecordFor(a.table)
+	if a.kind == onCreateUnder {
+		rec, ok = m.RecordFor(rec.ChildOf)
+	}
+	for depth := 0; ok && depth <= len(m.Records); depth++ {
+		if rec.Owner != "" {
+			return true
+		}
+		if !rec.IsChild() {
+			return false
+		}
+		rec, ok = m.RecordFor(rec.ChildOf)
+	}
+	return false
 }
 
 // holds mirrors package ownership: a person must be signed in, and a card

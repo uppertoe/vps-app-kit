@@ -95,12 +95,34 @@ func TestPublicForm(t *testing.T) {
 			fmt.Fprintln(w, b)
 		}
 	})
+	rt.HandleFunc("GET /admin/suggestions/{id}", access.Role("admin"), func(w http.ResponseWriter, r *http.Request) {
+		g, err := own.Check(r.Context(), "suggestions", r.PathValue("id"), ownership.Read)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		cond, args, _ := g.Where("suggestions", ownership.Read)
+		var b string
+		if err := db.QueryRowContext(r.Context(), `SELECT body FROM suggestions WHERE `+cond, args...).Scan(&b); err != nil {
+			failed(w, ownership.ErrNotFound)
+			return
+		}
+		fmt.Fprint(w, b)
+	})
 	post := func(path string, v url.Values) *http.Request {
 		r, _ := http.NewRequest(http.MethodPost, path, strings.NewReader(v.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return r
 	}
-	testkit.Run(t, "access-matrix.md", testkit.Options{
+	matrix := "access-matrix.md"
+	if bug == "own-cell" {
+		// An own cell on a table with no owner column: no record is
+		// anyone's own, so testkit refuses the matrix before it runs.
+		b, _ := os.ReadFile(matrix)
+		matrix = filepath.Join(t.TempDir(), "access-matrix.md")
+		os.WriteFile(matrix, []byte(strings.Replace(string(b), "`suggestion.read` | no | no | yes", "`suggestion.read` | own | own | yes", 1)), 0o600)
+	}
+	testkit.Run(t, matrix, testkit.Options{
 		Handler:  rt,
 		Origin:   origin,
 		Manifest: m,
@@ -122,6 +144,10 @@ func TestPublicForm(t *testing.T) {
 			r, _ := http.NewRequest(http.MethodGet, "/admin/suggestions", nil)
 			return r
 		}),
+		"suggestion.read": testkit.OnRecord("suggestions", func(key string) *http.Request {
+			r, _ := http.NewRequest(http.MethodGet, "/admin/suggestions/"+key, nil)
+			return r
+		}),
 	})
 }
 
@@ -139,5 +165,22 @@ func TestPublicFormMistakeIsCaught(t *testing.T) {
 	out, _ := cmd.CombinedOutput()
 	if !strings.Contains(string(out), "suggestion.list") || strings.Contains(string(out), "`suggestion.add` by owner with") {
 		t.Fatalf("want a failure on the gated list only:\n%s", out)
+	}
+}
+
+// An own cell on a table with no owner column is refused before the run,
+// with a message that says to write yes or no.
+func TestOwnCellWithoutAnOwnerColumn(t *testing.T) {
+	if bug != "" {
+		t.Skip("this test runs the mistake; it is not one")
+	}
+	if testing.Short() {
+		t.Skip("runs the test binary once for the mistake")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPublicForm$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "TESTKIT_BUG=own-cell")
+	out, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "the owner cell of `suggestion.read` (access-matrix.md:7) says own, but suggestions has no owner column in app.yaml, so no record is anyone's own; write yes or no") {
+		t.Fatalf("want the own cell refused:\n%s", out)
 	}
 }
