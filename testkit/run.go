@@ -143,8 +143,9 @@ type runner struct {
 	// foreign holds a parent record owned by someone, by table and owner,
 	// for forging a child's parent column.
 	foreign map[string]string
-	// lastParent is the parent column of the record byMarker last found.
-	lastParent string
+	// lastParentOK is whether the record byMarkerUnder last found names the
+	// parent it was asked about.
+	lastParentOK bool
 }
 
 // fail reports a broken matrix promise. Every message starts with "access
@@ -338,9 +339,17 @@ func (r *runner) newMarker() string {
 // the state is set.
 func (r *runner) seed(t *testing.T, table, owner string, flagged bool, state string) (key, marker string) {
 	t.Helper()
+	return r.seedExcept(t, table, owner, flagged, state, "")
+}
+
+// seedExcept is seed, adding no record of the child table except under the
+// new record, so that the parent seeded for a child record holds only that
+// child.
+func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, state, except string) (key, marker string) {
+	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
 	if rec.IsChild() {
-		parentKey, _ := r.seed(t, rec.ChildOf, owner, false, "")
+		parentKey, _ := r.seedExcept(t, rec.ChildOf, owner, false, "", table)
 		key, marker = r.seedUnder(t, table, parentKey, owner)
 	} else {
 		marker = r.newMarker()
@@ -359,7 +368,7 @@ func (r *runner) seed(t *testing.T, table, owner string, flagged bool, state str
 		m := markerInfo{table: table, owner: owner, flagged: flagged}
 		r.markers[marker] = m
 		r.info[table+"\x00"+key] = &m
-		r.seedChildren(t, table, key, owner)
+		r.seedChildren(t, table, key, owner, except)
 	}
 	if state != "" {
 		r.o.State(t, table, key, r.ids[owner], state)
@@ -379,16 +388,16 @@ func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, m
 	r.markers[marker] = m
 	r.info[table+"\x00"+key] = &m
 	r.parents[table+"\x00"+key] = parentKey
-	r.seedChildren(t, table, key, owner)
+	r.seedChildren(t, table, key, owner, "")
 	return key, marker
 }
 
 // seedChildren adds one record of every child table declared under table,
-// under the record whose key is key.
-func (r *runner) seedChildren(t *testing.T, table, key, owner string) {
+// other than except, under the record whose key is key.
+func (r *runner) seedChildren(t *testing.T, table, key, owner, except string) {
 	t.Helper()
 	for _, c := range r.o.Manifest.Records {
-		if c.ChildOf == table {
+		if c.ChildOf == table && c.Table != except {
 			r.seedUnder(t, c.Table, key, owner)
 		}
 	}
@@ -534,11 +543,20 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 		return false
 	}
 	if m.table == table {
-		return permits(cell, who.Key, m.owner, m.flagged)
+		return permits(cell, who.Key, whose(r.o.Manifest, m), m.flagged)
 	}
 	// A record of another table appears on this page. It may, when the
 	// reader may read it under its own table's rules.
 	return r.mayRead(who, m)
+}
+
+// whose is the owner an own cell speaks of: for a child table that leaves
+// reading to its parent, the parent's owner, and otherwise the record's.
+func whose(mf *manifest.Manifest, m markerInfo) string {
+	if rec, _ := mf.RecordFor(m.table); rec.Inherited(rec.Read) && m.parent != nil {
+		return whose(mf, *m.parent)
+	}
+	return m.owner
 }
 
 // mayRead reports whether who may read the record behind a marker under
@@ -787,6 +805,14 @@ func (r *runner) row(t *testing.T, table, key string) string {
 // owner.
 func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
 	t.Helper()
+	return r.byMarkerUnder(t, table, marker, "")
+}
+
+// byMarkerUnder is byMarker for a child table, which also sets lastParentOK
+// to whether the record names wantParent as its parent, compared as SQLite
+// compares the column, so a key matches whatever text form Seed returned.
+func (r *runner) byMarkerUnder(t *testing.T, table, marker, wantParent string) (string, bool) {
+	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
 	rows, err := r.o.DB.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
@@ -811,19 +837,21 @@ func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
 	if rec.Owner != "" {
 		sel = `"` + rec.Owner + `"`
 	}
-	psel := "''"
+	psel := "0"
 	if rec.IsChild() {
-		psel = `CAST("` + rec.Parent + `" AS TEXT)`
+		psel = `"` + rec.Parent + `" = ?`
+		args = append([]any{wantParent}, args...)
 	}
-	var owner, parent sql.NullString
-	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+psel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner, &parent)
+	var owner sql.NullString
+	var sameParent bool
+	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+psel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner, &sameParent)
 	if err == sql.ErrNoRows {
 		return "", false
 	}
 	if err != nil {
 		t.Fatalf("access matrix: reading %s: %v", table, err)
 	}
-	r.lastParent = parent.String
+	r.lastParentOK = sameParent
 	return owner.String, true
 }
 
@@ -848,15 +876,18 @@ func (r *runner) parentKept(t *testing.T, what, table, key string) {
 	if !rec.IsChild() || !ok {
 		return
 	}
+	// The comparison is SQLite's, so a key is matched as the column
+	// stores it, whatever text form Seed returned.
 	var got sql.NullString
-	err := r.o.DB.QueryRow(`SELECT CAST("`+rec.Parent+`" AS TEXT) FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got)
+	var same bool
+	err := r.o.DB.QueryRow(`SELECT CAST("`+rec.Parent+`" AS TEXT), "`+rec.Parent+`" = ? FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, want, key).Scan(&got, &same)
 	if err == sql.ErrNoRows {
 		return // deleted
 	}
 	if err != nil {
 		t.Fatalf("access matrix: reading %s: %v", table, err)
 	}
-	if got.String != want {
+	if !same {
 		fail(t, "%s moved the record from the %s record %s to %s; the parent must never come from the request", what, rec.ChildOf, want, got.String)
 	}
 }
@@ -888,7 +919,7 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		if !r.expect(t, what, w, want, cell) {
 			continue
 		}
-		owner, found := r.byMarker(t, a.table, marker)
+		owner, found := r.byMarkerUnder(t, a.table, marker, parentKey)
 		if !allowed(w.Code) {
 			if found {
 				fail(t, "%s was refused, but the record was saved", what)
@@ -916,8 +947,8 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 			fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 		case rec.Owner != "" && owner != who.Email:
 			fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's CreateUnder grant, never from the form", what, owner, who.Email)
-		case r.lastParent != parentKey:
-			fail(t, "%s saved the record under the %s record %s instead of %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, r.lastParent, parentKey)
+		case !r.lastParentOK:
+			fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
 		}
 	}
 }

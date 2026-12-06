@@ -373,7 +373,11 @@ printed on the generated records page (`-records`, written to
 Comments on a request, the events in its history and the notes staff keep
 about it belong to the request. Declare each such table with `child_of`,
 naming the table its records belong to, and `parent`, naming the column that
-holds the parent's key:
+holds the parent's key. The parent column must reference the parent's key in
+the migration, such as
+`request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE`, and
+`ownership.New` refuses a child table without one, because SQLite gives a
+deleted record's key to the next record and its children would follow:
 
 ```yaml
   - table: requests
@@ -432,9 +436,15 @@ func (s *Store) AddComment(ctx context.Context, g ownership.Grant, body string) 
 }
 ```
 
-Never take the parent's key from the form. testkit adds a forged parent
-column to every write on a child table, and fails a write that moves a record
-under another parent.
+Never take the parent's key from the form, and never write the parent column
+in an `UPDATE`: a child record stays under the parent it was added under.
+testkit adds a forged parent column to every write on a child table, and fails
+a write that moves a record under another parent.
+
+A webhook or a scheduled job adds a child record with a package-level
+`ownership.Unrestricted` value's `CreateUnderFor(parentKey, owner)`, where
+the parent's key comes from the app's own data. Its `Under` checks that the
+parent still exists.
 
 ### Giving a table another name in SQL
 
@@ -577,7 +587,9 @@ through the app's own store:
 }).In("resolved"),
 ```
 
-For `CreateUnder`, the state is the parent's. The row's cells then say who may
+For `CreateUnder`, the state is the parent's. `State` must not change who may
+read the record, such as its owner or its read flag, because testkit judges
+every response by the record as it seeded it. The row's cells then say who may
 take the action on a record in that state, and a cell passes as any other
 does. That the action is refused in every other state is the app's own rule,
 not an access rule, so the app's own tests check it, and it answers with its

@@ -76,7 +76,7 @@ var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": tru
 // aliasRe matches SQL that gives a table another name, such as
 // FROM requests r or JOIN requests AS r, and captures the name.
 func aliasRe(table string) *regexp.Regexp {
-	return regexp.MustCompile("(?i)\\b(?:from|join|update)\\s+[\"`\\[]?" + regexp.QuoteMeta(table) + "[\"`\\]]?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)")
+	return regexp.MustCompile("(?i)\\b(?:from|join|update)\\s+[\"`\\[]?" + regexp.QuoteMeta(table) + "[\"`\\]]?\\s+(?:as\\s+)?[\"`\\[]?([a-z_][a-z0-9_]*)")
 }
 
 // sqlWords are the words that may follow a table's name without naming it
@@ -92,23 +92,32 @@ var sqlWords = map[string]bool{
 // fn takes that table's condition from Where: the condition names the
 // table's columns as "table"."column", which an alias hides from the query.
 func aliasFindings(fn *ast.FuncDecl, refs map[string]*regexp.Regexp, add func(ast.Node, string)) {
-	viaWhere := map[string]bool{}
+	viaWhere, viaAs := map[string]bool{}, map[string]bool{}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Where" {
+		if !ok || (sel.Sel.Name != "Where" && sel.Sel.Name != "WhereAs") {
 			return true
 		}
 		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 			if name, err := strconv.Unquote(lit.Value); err == nil && refs[name] != nil {
-				viaWhere[name] = true
+				if sel.Sel.Name == "Where" {
+					viaWhere[name] = true
+				} else {
+					viaAs[name] = true
+				}
 			}
 		}
 		return true
 	})
+	// A function that also takes the table's condition from WhereAs is
+	// taken to use it for the aliased statement.
+	for name := range viaAs {
+		delete(viaWhere, name)
+	}
 	if len(viaWhere) == 0 {
 		return
 	}

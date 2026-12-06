@@ -177,10 +177,15 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if t.parent == "" {
 			continue
 		}
-		if _, ok := p.tables[t.parent]; !ok {
+		pt, ok := p.tables[t.parent]
+		if !ok {
 			errs = append(errs, fmt.Errorf("ownership: %s is declared a child of %s, which records in app.yaml does not declare", t.name, t.parent))
 			continue
 		}
+		if err := foreignKey(ctx, db, t, pt); err != nil {
+			errs = append(errs, err)
+		}
+		parentTables.Store(t.name, t.parent)
 		seen := map[string]bool{t.name: true}
 		for at := p.tables[t.parent]; at.parent != ""; at = p.tables[at.parent] {
 			if seen[at.name] {
@@ -199,6 +204,23 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		return nil, err
 	}
 	return p, nil
+}
+
+// foreignKey requires the child table's parent column to reference the
+// parent's key. Without it, a child left behind when its parent is deleted
+// would belong to the next record given that key, which SQLite reuses.
+func foreignKey(ctx context.Context, db *sql.DB, t, pt table) error {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list(?) WHERE "from" = ? AND "table" = ? AND ("to" = ? OR "to" IS NULL)`,
+		t.name, t.parentCol, pt.name, pt.id).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("ownership: %s.%s must reference %s(%s), such as %s INTEGER NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, so that a deleted %s record never leaves its children to the next record given its key",
+			t.name, t.parentCol, pt.name, pt.id, t.parentCol, pt.name, pt.id, pt.name)
+	}
+	return nil
 }
 
 func columnsExist(ctx context.Context, db *sql.DB, tbl string, cols []string) error {
@@ -797,6 +819,9 @@ var (
 	// idColumns maps each declared table to its key column, recorded by
 	// New, so that a Grant from Unrestricted can build its Where.
 	idColumns sync.Map
+	// parentTables maps each child table to its parent, recorded by New,
+	// for CreateUnderFor.
+	parentTables sync.Map
 )
 
 // Unrestricted returns the right to reach every record in the table, for
@@ -863,4 +888,23 @@ func (e Everyone) CreateFor(owner string) Grant {
 		return Grant{}
 	}
 	return Grant{table: e.table, action: create, owner: owner}
+}
+
+// CreateUnderFor returns a Grant to add a record to a child table under the
+// parent record whose key is parentKey, owned by owner, such as a comment a
+// webhook or a scheduled job adds. parentKey must come from the app's own
+// data, never from a request. owner follows CreateFor's rules, except that
+// it may be "" when the child table has no owner column. The Grant's Under
+// checks that the parent still exists. It is the zero Grant, which allows
+// nothing, when the table is not a child table of a policy built by New.
+// CreateFor on a child table gives a Grant without a parent, whose Parent
+// and Under answer ErrNoGrant.
+func (e Everyone) CreateUnderFor(parentKey any, owner string) Grant {
+	owner = strings.ToLower(strings.TrimSpace(owner))
+	pv, ok := parentTables.Load(e.table)
+	if e.table == "" || !ok || parentKey == nil || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return Grant{}
+	}
+	parent := Everyone{table: pv.(string)}.Grant(parentKey, Edit)
+	return Grant{table: e.table, action: create, owner: owner, under: &parent}
 }

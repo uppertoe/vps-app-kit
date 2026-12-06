@@ -339,7 +339,7 @@ func TestChildMistakesAreCaught(t *testing.T) {
 	for name, want := range map[string]string{
 		"notes-to-members":      "`request.read` by owner on their own record answered 200 with a record of owner's in notes",
 		"comment-any-parent":    "`comment.create` by owner under peer's record was allowed",
-		"comment-forged-parent": "saved the record under the requests record",
+		"comment-forged-parent": "saved the record under another requests record",
 		"confirm-by-admin":      "`request.confirm` by admin on owner's record was allowed",
 		"confirm-no-state":      "`request.confirm` by owner on their own record answered 409",
 	} {

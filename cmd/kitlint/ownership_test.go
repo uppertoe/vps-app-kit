@@ -180,7 +180,7 @@ func (s *Store) Aliased(ctx context.Context, sc ownership.Scope) error {
 
 func (s *Store) WithAs(ctx context.Context, sc ownership.Scope) error {
 	cond, args, _ := sc.Where("drafts")
-	_, err := s.db.QueryContext(ctx, "SELECT id FROM drafts AS x WHERE "+cond, args...)
+	_, err := s.db.QueryContext(ctx, "SELECT id FROM drafts AS \"x\" WHERE "+cond, args...)
 	return err
 }
 
@@ -193,6 +193,14 @@ func (s *Store) Fine(ctx context.Context, sc ownership.Scope) error {
 func (s *Store) FineAs(ctx context.Context, sc ownership.Scope) error {
 	cond, args, _ := sc.WhereAs("drafts", "d")
 	_, err := s.db.QueryContext(ctx, "SELECT d.id FROM drafts d WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) Both(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, _ = s.db.QueryContext(ctx, "SELECT id FROM drafts WHERE "+cond, args...)
+	acond, aargs, _ := sc.WhereAs("drafts", "d")
+	_, err := s.db.QueryContext(ctx, "SELECT d.id FROM drafts d WHERE "+acond, aargs...)
 	return err
 }
 

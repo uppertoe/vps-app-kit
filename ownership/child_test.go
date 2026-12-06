@@ -46,9 +46,9 @@ records:
 
 const childSchema = `
 CREATE TABLE requests (id INTEGER PRIMARY KEY, requester_email TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL, author_email TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests, body TEXT NOT NULL);
+CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, author_email TEXT NOT NULL, body TEXT NOT NULL);
 INSERT INTO requests(id, requester_email, body) VALUES (1, 'owner@example.org', 'r1'), (2, 'peer@example.org', 'r2');
 INSERT INTO comments(id, request_id, body) VALUES (1, 1, 'c1'), (2, 2, 'c2');
 INSERT INTO notes(id, request_id, body) VALUES (1, 1, 'n1'), (2, 2, 'n2');
@@ -299,5 +299,53 @@ func TestChildPage(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)
 		}
+	}
+}
+
+// A child table whose parent column does not reference the parent's key is
+// refused, because SQLite reuses a deleted record's key.
+func TestChildNeedsAForeignKey(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(strings.Replace(childSchema, "REFERENCES requests(id) ON DELETE CASCADE", "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := manifest.Parse([]byte(childManifest))
+	_, err = New(context.Background(), db, m)
+	if err == nil || !strings.Contains(err.Error(), "comments.request_id must reference requests(id)") {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(err.Error(), "notes.") {
+		t.Errorf("a bare REFERENCES requests was refused: %v", err)
+	}
+}
+
+func TestCreateUnderFor(t *testing.T) {
+	resetRegistry(t)
+	everyone := Unrestricted("comments", "A job adds a comment when a request is resolved")
+	p, db := childSetup(t)
+	_ = p
+	g := everyone.CreateUnderFor(int64(1), "")
+	under, args, err := g.Under("comments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Changed(db.Exec(`INSERT INTO comments(request_id, body) SELECT requests.id, 'job' FROM requests WHERE `+under, args...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Changed(func() (sql.Result, error) {
+		u, a, _ := everyone.CreateUnderFor(int64(99), "").Under("comments")
+		return db.Exec(`INSERT INTO comments(request_id, body) SELECT requests.id, 'job' FROM requests WHERE `+u, a...)
+	}()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a missing parent: %v", err)
+	}
+	if g := Unrestricted("requests", "Not a child").CreateUnderFor(1, ""); g.table != "" {
+		t.Error("CreateUnderFor on a table that is not a child gave a Grant")
+	}
+	if _, err := everyone.CreateFor("a@example.org").Parent("comments"); !errors.Is(err, ErrNoGrant) {
+		t.Errorf("CreateFor on a child table gave a parent: %v", err)
 	}
 }
