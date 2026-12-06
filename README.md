@@ -141,7 +141,8 @@ On every gated request the router checks that the request carries exactly one
 assertion, signed by a key in the published key set and naming that key. The
 assertion must be issued for this app, inside its lifetime with 30 seconds'
 allowance for clock difference, and its claims must equal `Remote-User`,
-`Remote-Email` and `Remote-Roles` byte for byte. An assertion issued for
+`Remote-Email` and `Remote-Roles` byte for byte. The assertion may last at
+most five minutes from its issue, and the gateway's last 60 seconds. An assertion issued for
 another app is refused, so a token captured from one app cannot be replayed
 against another. Once the assertion verifies, `id.Reader` says whether the
 gateway admitted a person, a network or a card.
@@ -159,15 +160,25 @@ Two settings in the app's `.env` decide the rest.
 |---|---|---|
 | `GATEWAY_ASSERTION` | `off`, `warn` or `enforce` | `off` |
 | `GATEWAY_SIGNING_KEYS_FILE` | The path of the mounted key set | `/etc/vps-auth/signing-keys.pub` |
+| `GATEWAY_ASSERTION_ISSUER` | The gateway's origin, such as `https://auth.example.org`; when set, an assertion from any other issuer is refused | Unset, which accepts any issuer whose key the file lists |
 
 In `off` the app behaves as it did before the assertion existed. In `warn` it
 checks every assertion, logs each failure, and still admits the request on its
 headers. The log line names the path and the reason, never the token or the
 person, and each reason is logged at most once a minute with a count of the
-others. In `enforce` it refuses with 401 every gated request whose assertion
+others. Failures held back by that limit are logged when the app shuts down. In `enforce` it refuses with 401 every gated request whose assertion
 is missing or fails any check. An app in `warn` or `enforce` refuses to start
 without `App`, and an app in `enforce` refuses to start when the key set does
 not load or lists no key.
+
+A server with two gateways, each for its own domain, sets
+`GATEWAY_ASSERTION_ISSUER` on each app to the gateway that guards it, so that
+an assertion from the other gateway is refused even when both key sets are
+mounted.
+
+The key set refuses a key that is not a canonical Ed25519 point or that has
+small order, since anyone can sign for such a key. The app warns at start-up
+when the file can be changed by anyone but its owner.
 
 The key set is the gateway's `signing-keys.pub` in the server repo, one
 `kid x` line per key. The app's compose file mounts it read-only, beside the
@@ -216,8 +227,12 @@ app.
 3. Remove the old line once the gateway has signed with the new key for a few
    minutes, and deploy.
 
-If the file stops parsing, the app keeps the keys it already loaded and logs
-an error until the file is fixed.
+If the file stops parsing or is deleted, the app keeps the keys it already
+loaded, so it stays up, but it logs an error at each attempt to read the file
+again and `/readyz` answers unready until the file loads. A deploy with a
+broken file therefore fails its readiness check. A key removed from the file
+is refused only once the file parses again, so check that the deploy that
+removes a key finished cleanly before relying on the removal.
 
 ### Claims added later
 

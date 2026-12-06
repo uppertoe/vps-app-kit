@@ -39,6 +39,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"filippo.io/edwards25519"
 )
 
 // HeaderAssertion carries the gateway's signed identity assertion.
@@ -56,6 +59,10 @@ const (
 	// EnvSigningKeysFile is the path of the mounted key set. Default
 	// DefaultSigningKeysFile.
 	EnvSigningKeysFile = "GATEWAY_SIGNING_KEYS_FILE"
+	// EnvIssuer, when set, is the only iss accepted: the gateway's origin,
+	// such as https://auth.example.org. It matters on a server with two
+	// gateways, whose key sets would otherwise both be trusted.
+	EnvIssuer = "GATEWAY_ASSERTION_ISSUER"
 )
 
 // DefaultSigningKeysFile is where the server mounts the gateway's published
@@ -65,6 +72,12 @@ const DefaultSigningKeysFile = "/etc/vps-auth/signing-keys.pub"
 // AssertionSkew is the clock difference allowed between the gateway and the
 // app, on both the expiry and the issue time.
 const AssertionSkew = 30 * time.Second
+
+// MaxAssertionLifetime caps exp minus iat. The gateway mints assertions that
+// last 60 seconds (vps-scaffold-auth internal/assertion Lifetime), so five
+// minutes leaves room for the gateway to lengthen them a little and refuses
+// a token that would stay usable for long if it leaked.
+const MaxAssertionLifetime = 5 * time.Minute
 
 // AssertionAlg is the only algorithm accepted.
 const AssertionAlg = "EdDSA"
@@ -133,6 +146,8 @@ var (
 	ErrAssertionEarly     = errors.New("gateway: the signed identity assertion is not valid yet")
 	ErrAssertionMismatch  = errors.New("gateway: the identity headers differ from the signed identity assertion")
 	ErrAssertionNoKeys    = errors.New("gateway: no signing keys are loaded")
+	ErrAssertionIssuer    = errors.New("gateway: the signed identity assertion was issued by another gateway")
+	ErrAssertionLifetime  = errors.New("gateway: the signed identity assertion lasts longer than the kit allows")
 )
 
 // Assertion is a verified assertion's claims.
@@ -206,6 +221,9 @@ func ParseKeySet(r io.Reader) (KeySet, error) {
 		if err != nil || len(raw) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("line %d: the public key is not %d bytes in base64url", n, ed25519.PublicKeySize)
 		}
+		if !usableKey(raw) {
+			return nil, fmt.Errorf("line %d: the public key is not a usable Ed25519 key: it is not a canonical encoding of a point, or the point has small order", n)
+		}
 		pub := ed25519.PublicKey(raw)
 		if KeyID(pub) != f[0] {
 			return nil, fmt.Errorf("line %d: the kid %s is not the thumbprint of its key", n, f[0])
@@ -221,6 +239,18 @@ func ParseKeySet(r io.Reader) (KeySet, error) {
 	return set, nil
 }
 
+// usableKey refuses an encoding that is not a canonical point, and a point
+// of small order. The identity is such a point, and against it anyone can
+// make a signature that verifies, so a key set that listed it would let
+// anyone mint an assertion.
+func usableKey(raw []byte) bool {
+	p, err := new(edwards25519.Point).SetBytes(raw)
+	if err != nil || !bytes.Equal(p.Bytes(), raw) {
+		return false
+	}
+	return new(edwards25519.Point).MultByCofactor(p).Equal(edwards25519.NewIdentityPoint()) != 1
+}
+
 // VerifierOptions configure a Verifier.
 type VerifierOptions struct {
 	Mode AssertionMode
@@ -233,6 +263,8 @@ type VerifierOptions struct {
 	// Keys, when set, is used instead of KeysFile and never reloaded. For
 	// tests.
 	Keys KeySet
+	// Issuer, when set, is the only iss accepted.
+	Issuer string
 	// Skew is the clock difference allowed. Default AssertionSkew.
 	Skew time.Duration
 	// Now is the clock. Default time.Now.
@@ -258,7 +290,14 @@ type keyState struct {
 	mod     time.Time
 	size    int64
 	checked time.Time
+	// err is why the file did not load at the last look, or nil. The
+	// keys loaded before stay in use, and /readyz reports unready.
+	err error
 }
+
+// active holds every verifier in warn or enforce that reads a file, for
+// KeysReady and FlushReports.
+var active sync.Map
 
 // NewVerifier returns a verifier. With Mode off it checks nothing and needs
 // nothing else. Otherwise App is required, and the key set must load and list
@@ -282,6 +321,11 @@ func NewVerifier(o VerifierOptions) (*Verifier, error) {
 		return nil, fmt.Errorf("gateway: %s is %s, so the app must know its own name, app.yaml's name, to check the assertion's audience (router.Options.App); got %q", EnvAssertion, o.Mode, o.App)
 	}
 	if o.Keys != nil {
+		for kid, pub := range o.Keys {
+			if !usableKey(pub) || KeyID(pub) != kid {
+				return nil, fmt.Errorf("gateway: the key %s is not a usable Ed25519 key named by its thumbprint", kid)
+			}
+		}
 		v.keys.Store(&keyState{set: o.Keys, checked: o.Now()})
 		if len(o.Keys) == 0 && o.Mode == AssertionEnforce {
 			return nil, fmt.Errorf("gateway: %s is enforce, but the key set lists no key", EnvAssertion)
@@ -296,11 +340,82 @@ func NewVerifier(o VerifierOptions) (*Verifier, error) {
 		return nil, fmt.Errorf("gateway: %s is enforce, but the gateway's key set %s lists no key", EnvAssertion, o.KeysFile)
 	case err != nil:
 		v.logger().Warn("signed identity: the gateway's key set did not load; every assertion will be reported until it does", "mode", o.Mode.String(), "file", o.KeysFile, "error", err.Error())
-		v.keys.Store(&keyState{set: KeySet{}, checked: o.Now()})
+		v.keys.Store(&keyState{set: KeySet{}, checked: o.Now(), err: err})
 	default:
 		v.keys.Store(st)
 	}
+	v.warnIfWritable()
+	active.Store(v, true)
 	return v, nil
+}
+
+// warnIfWritable warns when anyone but the file's owner may change the key
+// set, since whoever can add a line to it can mint an assertion.
+func (v *Verifier) warnIfWritable() {
+	fi, err := os.Stat(v.o.KeysFile)
+	if err == nil && fi.Mode().Perm()&0o022 != 0 {
+		v.logger().Warn("signed identity: the gateway's key set can be changed by others than its owner; make it writable by its owner alone", "file", v.o.KeysFile, "mode", fi.Mode().Perm().String())
+	}
+}
+
+// Ready reports whether the key set file loaded at the last look, looking
+// again when it is due. A verifier that is off, or was given its keys
+// directly, is always ready.
+func (v *Verifier) Ready() error {
+	if v == nil || v.o.Mode == AssertionOff || v.o.Keys != nil {
+		return nil
+	}
+	v.current(false)
+	if st := v.keys.Load(); st != nil && st.err != nil {
+		return fmt.Errorf("gateway: the gateway's key set %s did not load: %w", v.o.KeysFile, st.err)
+	}
+	return nil
+}
+
+// Close stops KeysReady and FlushReports from consulting the verifier. An
+// app's verifier lives as long as the process and is never closed; tests
+// close theirs.
+func (v *Verifier) Close() {
+	if v != nil {
+		active.Delete(v)
+	}
+}
+
+// ForgetKeysFile closes every verifier that reads path. testkit calls it when
+// a test's throwaway key set is removed, so that a later test's /readyz does
+// not report a file that no longer exists.
+func ForgetKeysFile(path string) {
+	active.Range(func(k, _ any) bool {
+		if v := k.(*Verifier); v.o.Keys == nil && v.o.KeysFile == path {
+			active.Delete(v)
+		}
+		return true
+	})
+}
+
+// KeysReady is Ready for every verifier in warn or enforce that reads a key
+// set file. package serve's /readyz calls it, so that a deploy whose key set
+// does not load fails its readiness check while an app already running
+// stays up on the keys it loaded before.
+func KeysReady() error {
+	var errs []error
+	active.Range(func(k, _ any) bool {
+		if err := k.(*Verifier).Ready(); err != nil {
+			errs = append(errs, err)
+		}
+		return true
+	})
+	return errors.Join(errs...)
+}
+
+// FlushReports logs, for every verifier in warn mode, the failures held
+// back by the once-a-minute limit since each reason's last line. package
+// serve calls it at shutdown.
+func FlushReports() {
+	active.Range(func(k, _ any) bool {
+		k.(*Verifier).flush()
+		return true
+	})
 }
 
 // VerifierFromEnv builds the verifier from GATEWAY_ASSERTION and
@@ -310,7 +425,8 @@ func VerifierFromEnv(app string, log *slog.Logger) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewVerifier(VerifierOptions{Mode: mode, App: app, KeysFile: strings.TrimSpace(os.Getenv(EnvSigningKeysFile)), Log: log})
+	return NewVerifier(VerifierOptions{Mode: mode, App: app, KeysFile: strings.TrimSpace(os.Getenv(EnvSigningKeysFile)),
+		Issuer: strings.TrimSpace(os.Getenv(EnvIssuer)), Log: log})
 }
 
 // Mode is the verifier's mode. A nil verifier is off.
@@ -399,14 +515,15 @@ func (v *Verifier) current(unknownKid bool) KeySet {
 	}
 	fresh, err := loadKeys(v.o.KeysFile, now)
 	if err != nil {
-		v.logger().Error("signed identity: the gateway's key set did not load again; the keys already loaded stay in use", "file", v.o.KeysFile, "error", err.Error())
+		v.logger().Error("signed identity: the gateway's key set did not load again; the keys already loaded stay in use, and a key removed from the file is accepted until the file loads", "file", v.o.KeysFile, "error", err.Error())
 		next := *st
-		next.checked = now
+		next.checked, next.err = now, err
 		v.keys.Store(&next)
 		return st.set
 	}
 	if !sameKeys(fresh.set, st.set) {
 		v.logger().Info("signed identity: the gateway's key set changed", "file", v.o.KeysFile, "keys", len(fresh.set))
+		v.warnIfWritable()
 	}
 	v.keys.Store(fresh)
 	return fresh.set
@@ -432,7 +549,13 @@ const placeholder = "{http.reverse_proxy.header.Remote-Assertion}"
 // signed by a key in the key set, for this app, within its validity allowing
 // for skew, and with claims equal to the identity headers. It returns the
 // assertion's claims or one of the ErrAssertion errors.
+//
+// A nil verifier, or one that is off, has no keys and refuses every
+// assertion with ErrAssertionNoKeys.
 func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
+	if v == nil || v.o.Mode == AssertionOff || v.keys.Load() == nil {
+		return Assertion{}, ErrAssertionNoKeys
+	}
 	vals := r.Header.Values(HeaderAssertion)
 	if len(vals) > 1 {
 		return Assertion{}, ErrAssertionRepeated
@@ -450,6 +573,12 @@ func (v *Verifier) Verify(r *http.Request) (Assertion, error) {
 	}
 	if a.Audience != v.o.App {
 		return Assertion{}, ErrAssertionAudience
+	}
+	if v.o.Issuer != "" && a.Issuer != v.o.Issuer {
+		return Assertion{}, ErrAssertionIssuer
+	}
+	if a.Expires.Sub(a.IssuedAt) > MaxAssertionLifetime {
+		return Assertion{}, ErrAssertionLifetime
 	}
 	now := v.o.Now()
 	if now.After(a.Expires.Add(v.o.Skew)) {
@@ -498,7 +627,7 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 	hb, err1 := b64.DecodeString(h64)
 	cb, err2 := b64.DecodeString(c64)
 	sig, err3 := b64.DecodeString(s64)
-	if err1 != nil || err2 != nil || err3 != nil || len(sig) != ed25519.SignatureSize {
+	if err1 != nil || err2 != nil || err3 != nil || len(sig) != ed25519.SignatureSize || !utf8.Valid(hb) || !utf8.Valid(cb) {
 		return Assertion{}, nil, ErrAssertionMalformed
 	}
 	var hdr map[string]json.RawMessage
@@ -560,7 +689,7 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 // claimString reads a string member by its exact name.
 func claimString(m map[string]json.RawMessage, k string) (string, bool) {
 	raw, ok := m[k]
-	if !ok {
+	if !ok || isNull(raw) {
 		return "", false
 	}
 	var s string
@@ -570,10 +699,14 @@ func claimString(m map[string]json.RawMessage, k string) (string, bool) {
 	return s, true
 }
 
+// isNull reports whether a member is JSON null, which encoding/json would
+// otherwise read as an empty string or zero.
+func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
+
 // claimInt reads a whole-number member by its exact name.
 func claimInt(m map[string]json.RawMessage, k string) (int64, bool) {
 	raw, ok := m[k]
-	if !ok {
+	if !ok || isNull(raw) {
 		return 0, false
 	}
 	var n int64
@@ -642,11 +775,6 @@ func noDuplicateKeys(b []byte) error {
 func (v *Verifier) Report(r *http.Request, err error) {
 	now := v.o.Now()
 	key := err.Error()
-	type tally struct {
-		mu     sync.Mutex
-		last   time.Time
-		missed int
-	}
 	t, _ := v.warned.LoadOrStore(key, &tally{})
 	tl := t.(*tally)
 	tl.mu.Lock()
@@ -660,6 +788,30 @@ func (v *Verifier) Report(r *http.Request, err error) {
 	tl.mu.Unlock()
 	v.logger().Warn("signed identity: a gated request would be refused in enforce mode",
 		"mode", v.o.Mode.String(), "reason", strings.TrimPrefix(key, "gateway: "), "path", r.URL.Path, "similar_since_last_report", missed)
+}
+
+// tally counts one reason's failures for Report.
+type tally struct {
+	mu     sync.Mutex
+	last   time.Time
+	missed int
+}
+
+// flush logs each reason's failures that Report held back since its last
+// line, so that none goes unrecorded when the app stops.
+func (v *Verifier) flush() {
+	v.warned.Range(func(k, t any) bool {
+		tl := t.(*tally)
+		tl.mu.Lock()
+		missed := tl.missed
+		tl.missed = 0
+		tl.mu.Unlock()
+		if missed > 0 {
+			v.logger().Warn("signed identity: gated requests that would be refused in enforce mode, not yet reported, at shutdown",
+				"mode", v.o.Mode.String(), "reason", strings.TrimPrefix(k.(string), "gateway: "), "similar_since_last_report", missed)
+		}
+		return true
+	})
 }
 
 // siteName mirrors the router's rule for an app's name.

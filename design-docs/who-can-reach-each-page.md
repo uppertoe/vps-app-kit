@@ -54,6 +54,11 @@ changes, so the gateway's key can be rotated without restarting any app. The
 next key is published beside the current one first, the gateway moves to it,
 and the old key is then removed.
 
+If the file cannot be read, the app keeps the keys it already had, so that it
+stays up, and reports itself unready, so that a deploy with a broken file
+fails. A key removed from the file is therefore refused only once the file
+reads cleanly again.
+
 ## The five access levels
 
 Every page an app registers carries exactly one access level. The kit offers

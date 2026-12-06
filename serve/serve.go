@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/release"
 )
 
@@ -138,6 +139,12 @@ var errNotChecked = errors.New("no readiness check has finished yet")
 func (p *probe) check(ctx context.Context) error {
 	if p.draining.Load() {
 		return errors.New("draining")
+	}
+	// A key set for the gateway's signed identity that does not load makes
+	// the app unready, so a deploy with a broken file fails here, while an
+	// app already running keeps the keys it loaded before.
+	if err := gateway.KeysReady(); err != nil {
+		return err
 	}
 	if p.ready == nil {
 		return nil
@@ -288,6 +295,7 @@ func RunWith(ctx context.Context, o Options) error {
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
 		shutdownErr = err
 	}
+	gateway.FlushReports()
 	if o.AfterShutdown != nil {
 		if err := o.AfterShutdown(sctx); err != nil {
 			log.Error("background work did not stop cleanly", "err", err)

@@ -71,54 +71,14 @@ const (
 )
 
 // Each run has a Compose project, a test network and local ports of its
-// own (see newRun), so two runs on one machine, such as two sessions or two
+// own (see run.go), so two runs on one machine, such as two sessions or two
 // CI jobs on one runner, never touch each other's stack, and each run tears
 // down only its own.
 var (
 	project      = "kitgate"
-	insideSubnet = "10.231.0.0/24"
-	insideAddr   = "10.231.0.10"
+	insideSubnet = "198.18.0.0/24"
+	insideAddr   = "198.18.0.10"
 )
-
-// newRun names this run's project, picks its test network's /24 from
-// 10.231.0.0/16, and gives Caddy and the forwarder free local ports unless
-// -port or -inside-port was given.
-func newRun() error {
-	project = runProject(os.Getpid(), randHex(3))
-	b := make([]byte, 1)
-	_, _ = rand.Read(b)
-	insideSubnet = fmt.Sprintf("10.231.%d.0/24", b[0])
-	insideAddr = fmt.Sprintf("10.231.%d.10", b[0])
-	set := map[string]bool{}
-	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	for name, p := range map[string]*int{"port": port, "inside-port": insidePort} {
-		if set[name] {
-			continue
-		}
-		free, err := freePort()
-		if err != nil {
-			return err
-		}
-		*p = free
-	}
-	return nil
-}
-
-// runProject is the Compose project name for one run: lower-case letters,
-// digits and hyphens, as Compose requires.
-func runProject(pid int, suffix string) string {
-	return fmt.Sprintf("kitgate-%d-%s", pid, suffix)
-}
-
-// freePort asks the system for a local port no one is listening on.
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
-}
 
 var (
 	image        = flag.String("image", "", "the app image to test (required)")
@@ -144,10 +104,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
 		os.Exit(2)
 	}
+	sweep()
 	if err := newRun(); err != nil {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
 		os.Exit(2)
 	}
+	fmt.Println("kitgate: this run's Compose project is", project)
 	t := &tester{assertion: mode}
 	err = t.run()
 	if err != nil {
@@ -157,6 +119,9 @@ func main() {
 		if t.dir != "" {
 			t.printLogs()
 		}
+	}
+	if t.dir != "" && *keep {
+		fmt.Printf("kitgate: the stack is left running; remove it with docker compose -p %s down -v\n", project)
 	}
 	if t.dir != "" && !*keep {
 		_ = t.compose("down", "-v", "--remove-orphans")
@@ -430,7 +395,7 @@ func (t *tester) run() error {
 		return err
 	}
 	fmt.Println("kitgate: starting Caddy, the gateway and", *image)
-	if err := t.compose("up", "-d", "--wait", "--wait-timeout", "120"); err != nil {
+	if err := t.up(); err != nil {
 		return err
 	}
 	t.started = time.Now()

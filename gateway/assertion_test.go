@@ -269,7 +269,8 @@ func TestNewVerifier(t *testing.T) {
 			Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := gateway.NewVerifier(c.o)
+			v, err := gateway.NewVerifier(c.o)
+			v.Close()
 			if (err == nil) != c.ok {
 				t.Fatalf("err %v, want ok %v", err, c.ok)
 			}
@@ -330,6 +331,7 @@ func TestKeySetReloadsOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer v.Close()
 	try := func(k signedid.Key) error {
 		_, err := v.Verify(request("ann@example.org", "user", k.Mint(signedid.NewClaims("notes", "ann@example.org", "user", "person", clockAt))))
 		return err

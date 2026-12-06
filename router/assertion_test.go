@@ -108,6 +108,7 @@ func TestAssertionFromEnvironment(t *testing.T) {
 	if err := os.WriteFile(path, []byte(k.Line()+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(gateway.EnvSigningKeysFile, path)
 	rt := New(Options{PublicOrigin: origin, App: "notes"})

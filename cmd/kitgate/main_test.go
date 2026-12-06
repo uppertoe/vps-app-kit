@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/netip"
+	"os"
 	"regexp"
 	"testing"
 	"time"
@@ -85,5 +87,69 @@ func TestRunsDoNotCollide(t *testing.T) {
 	}
 	if runProject(1, "abc") == runProject(2, "abc") || runProject(1, "abc") == runProject(1, "abd") {
 		t.Fatal("the project name ignores the process or the random part")
+	}
+}
+
+func TestKitAtLeast(t *testing.T) {
+	for v, want := range map[string]bool{
+		"v0.13.0": true, "v0.13.2": true, "v1.0.0": true, "(devel)": true,
+		"v0.12.0": false, "v0.12.9": false, "v0.13.0-rc.1": false,
+		"v0.12.1-0.20261207000000-abcdef123456": false, "v0.13.1-0.20261207000000-abcdef123456": true,
+		"": false, "garbage": false,
+	} {
+		if got := kitAtLeast(v, 0, 13, 0); got != want {
+			t.Errorf("%q: %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestSweepTakesOnlyEndedOldRuns(t *testing.T) {
+	old := func(string) (time.Time, bool) { return time.Now().Add(-2 * time.Hour), true }
+	fresh := func(string) (time.Time, bool) { return time.Now().Add(-time.Minute), true }
+	dead := func(int) bool { return false }
+	live := func(int) bool { return true }
+	for _, c := range []struct {
+		name    string
+		alive   func(int) bool
+		created func(string) (time.Time, bool)
+		want    bool
+	}{
+		{"kitgate-111-abc123", dead, old, true},
+		{"kitgate-111-abc123", live, old, false},
+		{"kitgate-111-abc123", dead, fresh, false},
+		{"kitgate-222-abc123", dead, old, false}, // this run
+		{"kitgate", dead, old, false},
+		{"myapp-111-abc123", dead, old, false},
+		{"kitgate-111-ABC", dead, old, false},
+	} {
+		if got := stale(c.name, 222, c.alive, c.created); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !alive(os.Getpid()) {
+		t.Error("this process reads as ended")
+	}
+}
+
+func TestPickSubnetAvoidsTakenRanges(t *testing.T) {
+	// Everything but one /24 is taken.
+	var taken []netip.Prefix
+	for i := 0; i < 512; i++ {
+		if i == 300 {
+			continue
+		}
+		taken = append(taken, netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 18 + byte(i/256), byte(i % 256), 0}), 24))
+	}
+	if err := pickSubnet(taken); err != nil {
+		t.Fatal(err)
+	}
+	if insideSubnet != "198.19.44.0/24" || insideAddr != "198.19.44.10" {
+		t.Fatalf("%s %s, want the one free /24, 198.19.44.0/24", insideSubnet, insideAddr)
+	}
+	if err := pickSubnet([]netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")}); err == nil {
+		t.Fatal("picked a /24 inside a taken range")
+	}
+	if err := pickSubnet(nil); err != nil || !testRange.Contains(netip.MustParseAddr(insideAddr)) {
+		t.Fatalf("%v %s", err, insideAddr)
 	}
 }

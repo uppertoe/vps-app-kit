@@ -13,9 +13,14 @@ package main
 // the app, so the refusals are the app's own.
 
 import (
+	"debug/buildinfo"
+	"flag"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +63,89 @@ func (t *tester) checkSigning() {
 		fmt.Printf("kitgate: the app checks the gateway's signed identity (%s)\n", t.assertion)
 		return
 	}
-	fmt.Printf("kitgate: the app does not report checking the gateway's signed identity, so its kit predates the check, and kitgate tests it on its identity headers alone\n")
+	version, known := appKitVersion(*image)
+	switch {
+	case assertionGiven():
+		t.failf("the app never logged \"signed identity: %s\", although -assertion=%s was given; pass router.Options.App and build with kit v0.13.0 or later", t.assertion, t.assertion)
+	case known && kitAtLeast(version, 0, 13, 0):
+		t.failf("the app never logged \"signed identity: %s\", although it is built with kit %s, which checks the assertion; pass router.Options.App", t.assertion, version)
+	default:
+		fmt.Printf("kitgate: the app does not report checking the gateway's signed identity, so its kit predates the check, and kitgate tests it on its identity headers alone\n")
+	}
+}
+
+// assertionGiven reports whether -assertion was given on the command line.
+func assertionGiven() bool {
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "assertion" })
+	return given
+}
+
+// kitModule is the kit's module path, as an app's build information lists it.
+const kitModule = "github.com/uppertoe/vps-app-kit"
+
+// appKitVersion reads the kit's version from the app binary's build
+// information, copied out of the image. A kit replaced by a local copy reads
+// as "(devel)", which counts as current.
+func appKitVersion(img string) (string, bool) {
+	dir, err := os.MkdirTemp("", "kitgate-bin-")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(dir)
+	id, err := exec.Command("docker", "create", img).Output()
+	if err != nil {
+		return "", false
+	}
+	cid := strings.TrimSpace(string(id))
+	defer exec.Command("docker", "rm", "-f", cid).Run()
+	bin := filepath.Join(dir, "app")
+	if exec.Command("docker", "cp", cid+":/app", bin).Run() != nil {
+		return "", false
+	}
+	info, err := buildinfo.ReadFile(bin)
+	if err != nil {
+		return "", false
+	}
+	for _, d := range info.Deps {
+		if d.Path == kitModule {
+			if d.Replace != nil {
+				return "(devel)", true
+			}
+			return d.Version, true
+		}
+	}
+	return "", false
+}
+
+// kitAtLeast reports whether version is the release major.minor.patch or a
+// later one. A pre-release or pseudo-version counts as its release only
+// when it is past it, and "(devel)" counts as current.
+func kitAtLeast(version string, major, minor, patch int) bool {
+	if version == "(devel)" {
+		return true
+	}
+	core, pre, _ := strings.Cut(strings.TrimPrefix(version, "v"), "-")
+	core, _, _ = strings.Cut(core, "+")
+	f := strings.Split(core, ".")
+	if len(f) != 3 {
+		return false
+	}
+	var n [3]int
+	for i := range f {
+		v, err := strconv.Atoi(f[i])
+		if err != nil {
+			return false
+		}
+		n[i] = v
+	}
+	want := [3]int{major, minor, patch}
+	for i := range n {
+		if n[i] != want[i] {
+			return n[i] > want[i]
+		}
+	}
+	return pre == ""
 }
 
 // testBypass goes straight to the app's container, as anything inside the

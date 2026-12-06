@@ -37,6 +37,7 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 	if err := os.WriteFile(path, []byte("# testkit's key\n"+k.Line()+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(gateway.EnvSigningKeysFile, path)
 	return &Signer{key: k, app: app}
