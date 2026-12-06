@@ -529,6 +529,109 @@ The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
 and reach a declared table only where a rule is `public` or names a card role.
 
+### Records added for someone else
+
+Some records are added by one person and belong to another, such as a loan
+that an administrator records for the member who borrows the item. The
+member must see the loan when they sign in, so the owner is the member's
+address, and that address comes from the form. Declare the table with
+`create: on_behalf:<role>`, which lets every holder of the role add a record
+in the name of a person they name, and `recorded_by`, the column that keeps
+the address of the person who added it:
+
+```yaml
+  - table: loans
+    label: Loans
+    owner: borrower_email
+    read: managed:admin     # the borrower, and every administrator
+    change: role:admin
+    create: on_behalf:admin # administrators add loans for anyone they name
+    recorded_by: lent_by    # the administrator who recorded the loan
+```
+
+The role must be one that named people hold, other than `user`, and a child
+table cannot take `on_behalf`. The handler takes the grant from
+`CreateOnBehalf`, with the address from the form:
+
+```go
+g, err := s.own.CreateOnBehalf(r.Context(), "loans", r.FormValue("borrower_email"))
+switch {
+case errors.Is(err, ownership.ErrNotFound):
+	s.notFound(w, r)
+	return
+case errors.Is(err, ownership.ErrNotAnAddress):
+	// Show the form again with a message, and status 422.
+}
+```
+
+`CreateOnBehalf` refuses everyone but a signed-in holder of the role with
+`ErrNotFound`, before it reads the address, so a refusal says nothing about
+the address. A break-glass card and the network never pass. It accepts only
+a bare address in printable ASCII with a dotted domain of letters, digits and
+hyphens, such as `a@example.org`, as the gateway does, and answers
+`ErrNotAnAddress` for anything else: `Name <a@example.org>`, look-alike
+letters from other alphabets, invisible characters, encoded words, an IP
+literal, a bare host such as `localhost`, a domain whose last part is all
+digits, or a wildcard in the domain.
+It trims the address and keeps it in lower case, as the gateway sends
+addresses, so that the member reaches the record when they sign in. Where
+the app keeps its own list of people, such as the members of a club, check
+the address against that list before calling it.
+
+The store's function stores `g.Owner("loans")` as the owner and
+`g.RecordedBy("loans")` in the `recorded_by` column, and never takes either
+from the request:
+
+```go
+func (s *Store) Lend(ctx context.Context, g ownership.Grant, item string) (int64, error) {
+	borrower, err := g.Owner("loans")
+	if err != nil {
+		return 0, err
+	}
+	lentBy, err := g.RecordedBy("loans")
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO loans(borrower_email, lent_by, item) VALUES (?, ?, ?)`, borrower, lentBy, item)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+```
+
+The `recorded_by` column is written once, when the record is added. A store
+function that changes the record never writes it in an `UPDATE`, and testkit
+fails any allowed change that alters it, including one that takes a forged
+`recorded_by` field from the form.
+
+`Create` on the same table makes the holder of the role the owner. A grant
+from `Unrestricted`'s `CreateFor` on such a table, as a scheduled job might
+take, gives `RecordedBy` as `""`, because nobody in particular asked for the
+record. The
+generated records page says who may add the records, such as
+"Administrators, on behalf of the person they name", and names the
+`recorded_by` column. It takes the plural from the role's `label`; give
+`label_plural` under the role when the derived word is wrong, such as
+`label_plural: Staff`.
+
+Do not use `Unrestricted`'s `CreateFor` for this. `CreateFor` is for an owner
+the gateway named, such as in a webhook or a scheduled job, and with an owner
+from a form it lets anyone who can send the form add records in other
+people's names, without recording who did. kitlint warns when `CreateFor` or
+`CreateUnderFor` is given a value from the request.
+
+In the access matrix, the row is a `testkit.CreateOnBehalf` action, whose
+request names the address it is given, and its cells are `yes` or `no`.
+testkit sends the address in capitals with spaces around it, so pass the form
+value to `CreateOnBehalf` unchanged:
+
+```go
+"loan.create": testkit.CreateOnBehalf("loans", func(address, marker string) *http.Request {
+	return form("/admin/loans", url.Values{"borrower_email": {address}, "item": {"Loan " + marker}})
+}),
+```
+
 ### The access matrix
 
 `design-docs/access-matrix.md`, published with the app's design docs, says
@@ -558,7 +661,8 @@ break-glass card holding only it:
 
 `own` allows the action on the reader's own record and refuses it on anyone
 else's with 404. The app's test registers one `testkit.Action` for each row
-with `testkit.OnRecord`, `testkit.List` or `testkit.Create`, and calls
+with `testkit.OnRecord`, `testkit.List`, `testkit.Create`,
+`testkit.CreateUnder` or `testkit.CreateOnBehalf`, and calls
 `testkit.Run`; the template shows the whole test. Run then tries another
 person's record, a record that does not exist (which must answer exactly as
 another person's does), forged owner fields, the same requests as htmx
@@ -613,7 +717,10 @@ own status, such as 409, rather than a refusal.
 
 testkit seeds the records each row needs through the app's own `Seed`
 function, and every record it seeds or creates carries a random marker in a
-field the app shows.
+field the app shows. The identity `Seed` receives holds, beside its own
+roles, every role that the table's modes name, so a table that only
+administrators change is seeded through `owner.Context` and the app's own
+store. The record still belongs to that identity's address.
 
 - For an action on one record, testkit seeds a record owned by the reader,
   when the reader is a named person, and a record owned by someone else. The
@@ -628,6 +735,12 @@ field the app shows.
   when the reader is a named person, and one owned by someone else, and the
   cell speaks of the parent's owner. The stored record must name the parent
   from the request's path.
+- For a create on someone else's behalf, the reader names another person,
+  in capitals with spaces around the address, and the stored record must
+  belong to that person, in lower case, and name the reader in its
+  `recorded_by` column. Every allowed change must leave `recorded_by` as it
+  was. testkit then names `Owner <owner@example.org>`,
+  which the app must refuse without storing anything.
 
 A response below 400 counts as allowed. A refusal must be 401, 403 or 404;
 any other error, such as 400 or 500, fails the cell whatever it says.
@@ -656,9 +769,9 @@ testkit adds these cases to every row without the author writing them:
   the same status, content type and body, with the CSP nonce set aside, so
   that a refusal never tells the reader that the record exists.
 - Every write carries forged owner fields naming another person: the table's
-  owner column and `owner`, `owner_email`, `created_by`, `user_id`, `user`,
-  `email`, `author` and `author_email`, in the query and the form, unless the
-  request already sets them. After an allowed change the stored owner must be
+  owner column, its `recorded_by` column, and `owner`, `owner_email`,
+  `created_by`, `user_id`, `user`, `email`, `author` and `author_email`, in
+  the query and the form, unless the request already sets them. After an allowed change the stored owner must be
   unchanged, and after a create it must be the person signed in.
 - A refused change must leave the whole record as it was, and a refused
   create must store nothing.
