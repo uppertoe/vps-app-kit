@@ -86,6 +86,11 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	byKey := map[string]*caddyMatch{}
 	for _, r := range rt.Routes() {
 		paths, key, exact := caddyPaths(r.Path)
+		for _, p := range paths {
+			if strings.ContainsAny(p, "{}") {
+				return "", fmt.Errorf("router: %s became the Caddy path %s, which still holds a wildcard; this is a fault in the kit", r.Pattern, p)
+			}
+		}
 		// Exact paths are told apart by the whole path; prefixes by their
 		// literal part, so "/p/" and "/p/{id}" land in one block.
 		id := "prefix " + key
@@ -330,13 +335,21 @@ func MatcherPaths(path string) []string {
 }
 
 // caddyPaths turns a ServeMux path into Caddy path matcher values. A literal
-// path stays exact; "/x/" (a subtree) becomes "/x" and "/x/*"; a path with a
-// wildcard segment is cut at the first wildcard and becomes a prefix. key is
-// the literal part, used to order the blocks.
+// path stays exact, as does one that ends in {$} with no other wildcard;
+// "/x/" (a subtree) becomes "/x" and "/x/*"; a path with a wildcard segment,
+// {name} or {name...}, is cut at the first wildcard and becomes a prefix,
+// whatever follows it, {$} included. key is the literal part, used to order
+// the blocks. A matcher value never holds a brace.
 func caddyPaths(path string) (paths []string, key string, exact bool) {
-	if strings.HasSuffix(path, "/{$}") {
-		p := strings.TrimSuffix(path, "{$}")
-		return []string{p}, p, true
+	// {$} ends the pattern at its slash. With no other wildcard the path is
+	// exact; after a wildcard, such as /x/{a}/{$}, the path is cut at that
+	// wildcard below like any other.
+	if p, ok := strings.CutSuffix(path, "/{$}"); ok {
+		p += "/"
+		if !strings.Contains(p, "{") {
+			return []string{p}, p, true
+		}
+		path = p
 	}
 	if i := strings.Index(path, "{"); i >= 0 {
 		prefix := path[:i]

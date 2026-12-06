@@ -308,11 +308,45 @@ func TestCaddyPaths(t *testing.T) {
 		"/p/{id}/edit":     "/p/*",
 		"/files/{rest...}": "/files/*",
 		"/a/b{x}":          "/a/*",
+		"/x/{$}":           "/x/",
+		"/x/y/{$}":         "/x/y/",
+		"/x/{a}/{$}":       "/x/*",
+		"/x/{a}/{b}/{$}":   "/x/*",
+		"/x/y/{a}/z/{$}":   "/x/y/*",
+		"/x/{a}/{rest...}": "/x/*",
+		"/x/{a}/edit":      "/x/*",
 	}
 	for in, want := range cases {
 		got, _, _ := caddyPaths(in)
 		if strings.Join(got, " ") != want {
 			t.Errorf("caddyPaths(%q) = %v, want %s", in, got, want)
+		}
+	}
+}
+
+// Clean-room round 5's monitor app registered /x/{a}/{b}/{$}, which v0.13.1
+// wrote into the snippet as a literal path, braces and all, so Caddy never
+// matched the real pages and the guard on them was the default's.
+func TestCaddyWildcardsBeforeEnd(t *testing.T) {
+	rt := New(Options{PublicOrigin: origin})
+	h := func(http.ResponseWriter, *http.Request) {}
+	rt.HandleFunc("GET /checks/{host}/{check}/{$}", access.Role("user"), h)
+	rt.HandleFunc("GET /files/{rest...}", access.Role("user"), h)
+	rt.HandleFunc("GET /about/{$}", access.Public("about the app"), h)
+	out, err := rt.Caddy(Site{Name: "x", Host: "x.{$DOMAIN}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if t2 := strings.TrimSpace(line); strings.HasPrefix(t2, "path ") || strings.Contains(t2, " path ") {
+			if strings.ContainsAny(strings.SplitN(t2, "path", 2)[1], "{}") {
+				t.Errorf("a path matcher holds a brace: %s", t2)
+			}
+		}
+	}
+	for _, want := range []string{"/checks/*", "/files/*", "/about/"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the snippet has no matcher %s:\n%s", want, out)
 		}
 	}
 }
