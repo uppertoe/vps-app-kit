@@ -2,7 +2,7 @@
 title: Pages, forms and cookies
 summary: The headers on every response, the check that refuses forms posted from other sites, and the device cookie, which is the only cookie an app may keep.
 weight: 3
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## The headers on every response
@@ -24,6 +24,17 @@ The kit also caps the size of every request body before anything reads it, at
 Static files are served under addresses that carry a hash of their content,
 which lets a browser keep them for a year and still fetch a new copy as soon
 as a file changes.
+
+## When the app is busy
+
+Each app answers a limited number of requests at once, 32 by default. A
+request beyond that waits briefly in a short queue, and if no place comes
+free within half a second the app answers that it is busy and asks the
+browser to try again in two seconds. People already being served are not
+slowed by a burst, and the app never takes on more work than its memory
+allows. The container's health check is never held back, so a busy app is
+not mistaken for a broken one. An app can change the limits, or switch them
+off, in its router settings.
 
 ## Forms from other sites are refused
 

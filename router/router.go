@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/gateway"
@@ -37,6 +38,24 @@ type Options struct {
 	// 403 (identity not admitted, or a cross-site write). The default
 	// writes plain text.
 	Deny func(w http.ResponseWriter, r *http.Request, status int)
+
+	// MaxInFlight caps the requests the app answers at once. A request
+	// beyond it waits in a queue of MaxQueue for up to QueueWait, and is
+	// otherwise answered 503 with Retry-After at once, so that a burst
+	// slows nobody already being served and the app never runs out of
+	// memory. 0 takes the default (DefaultMaxInFlight, 32); a negative
+	// value switches shedding off. GET /healthz is never shed, so the
+	// container's health check does not fail under load.
+	MaxInFlight int
+	// MaxQueue is how many requests may wait for a free slot. 0 takes the
+	// default (DefaultMaxQueue, 64); a negative value means none wait.
+	MaxQueue int
+	// QueueWait is how long a queued request waits before it is answered
+	// 503. 0 takes the default (DefaultQueueWait, 500 ms).
+	QueueWait time.Duration
+	// RetryAfter is the delay a 503 asks the client to wait, rounded up to
+	// whole seconds. 0 takes the default (DefaultRetryAfter, 2 s).
+	RetryAfter time.Duration
 }
 
 // Route is one registered route.
@@ -56,6 +75,8 @@ type Router struct {
 	// sealed is set by the first request; registering a route after that
 	// panics. Atomic, because requests are served concurrently.
 	sealed atomic.Bool
+	// shed bounds the requests answered at once; nil when switched off.
+	shed *shedder
 }
 
 // New returns a Router with /healthz already registered as public.
@@ -74,7 +95,7 @@ func New(opts Options) *Router {
 			http.Error(w, http.StatusText(status), status)
 		}
 	}
-	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}}
+	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts)}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte("ok\n"))
@@ -175,12 +196,18 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 	})
 }
 
-// ServeHTTP dispatches to the registered routes.
+// ServeHTTP dispatches to the registered routes, through the shedder.
+// Webhooks are shed like any other request: a sender retries a delivery
+// that is answered 503.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !rt.sealed.Load() {
 		rt.sealed.Store(true)
 	}
-	rt.mux.ServeHTTP(w, r)
+	if rt.shed == nil || r.URL.Path == "/healthz" {
+		rt.mux.ServeHTTP(w, r)
+		return
+	}
+	rt.shed.serve(w, r, rt.mux)
 }
 
 // Routes returns the registered routes sorted by path then method.
