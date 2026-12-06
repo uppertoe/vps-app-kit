@@ -34,7 +34,13 @@ func Page(m *manifest.Manifest) string {
 		case manifest.ModeManaged:
 			return "The person who added the record, and everyone who holds the " + name + " role"
 		case manifest.ModeOnBehalf:
-			return "Everyone who holds the " + name + " role, for anyone they name"
+			plural := name + "s"
+			for _, rd := range m.Roles {
+				if rd.Name == role {
+					plural = rd.Plural()
+				}
+			}
+			return plural + ", on behalf of the person they name"
 		}
 		return "Nobody"
 	}
@@ -95,7 +101,7 @@ func Page(m *manifest.Manifest) string {
 	for _, r := range m.Records {
 		if r.OnBehalf() {
 			w("")
-			w("Each " + cell(r.Singular()) + " keeps the address of the person who added it in `" + r.RecordedBy + "`, beside the address of the person it belongs to.")
+			w("Each " + cell(r.Singular()) + " records who added it (`" + r.RecordedBy + "`) as well as whom it belongs to.")
 		}
 	}
 	w("")

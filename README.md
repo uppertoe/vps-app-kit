@@ -609,8 +609,11 @@ fails any allowed change that alters it, including one that takes a forged
 from `Unrestricted`'s `CreateFor` on such a table, as a scheduled job might
 take, gives `RecordedBy` as `""`, because nobody in particular asked for the
 record. The
-generated records page says who may add the records and names the
-`recorded_by` column.
+generated records page says who may add the records, such as
+"Administrators, on behalf of the person they name", and names the
+`recorded_by` column. It takes the plural from the role's `label`; give
+`label_plural` under the role when the derived word is wrong, such as
+`label_plural: Staff`.
 
 Do not use `Unrestricted`'s `CreateFor` for this. `CreateFor` is for an owner
 the gateway named, such as in a webhook or a scheduled job, and with an owner

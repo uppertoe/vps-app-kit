@@ -258,9 +258,36 @@ func (m *Manifest) RecordFor(table string) (Record, bool) {
 type RoleDecl struct {
 	Name  string `yaml:"name"`
 	Label string `yaml:"label"`
+	// LabelPlural names the role's holders, such as "Administrators", for
+	// the generated records page. Optional: Plural derives it from Label.
+	LabelPlural string `yaml:"label_plural"`
 	// Card marks a card role, which the gateway gives only to break-glass
 	// cards; routes need it with access.CardRole.
 	Card bool `yaml:"card"`
+}
+
+// Plural names the role's holders in plain words: LabelPlural, or Label
+// with a plural ending ("Administrator" gives "Administrators", "Deputy"
+// gives "Deputies", "Coach" gives "Coaches"). Set label_plural when the
+// derived word is wrong.
+func (r RoleDecl) Plural() string {
+	if v := strings.TrimSpace(r.LabelPlural); v != "" {
+		return v
+	}
+	v := strings.TrimSpace(r.Label)
+	if v == "" {
+		v = r.Name
+	}
+	lower := strings.ToLower(v)
+	switch {
+	case lower == "":
+		return v
+	case strings.HasSuffix(lower, "y") && len(v) > 1 && !strings.ContainsRune("aeiou", rune(lower[len(lower)-2])):
+		return v[:len(v)-1] + "ies"
+	case strings.HasSuffix(lower, "s") || strings.HasSuffix(lower, "x") || strings.HasSuffix(lower, "ch") || strings.HasSuffix(lower, "sh"):
+		return v + "es"
+	}
+	return v + "s"
 }
 
 // CardPage is one page a break-glass card may land on.
@@ -363,6 +390,9 @@ func (m *Manifest) validate() error {
 		seenRole[r.Name] = true
 		if strings.TrimSpace(r.Label) == "" || strings.ContainsAny(r.Label, "\"{}\r\n") {
 			bad("roles[%d]: label %q must be one line without quotes or braces", i, r.Label)
+		}
+		if strings.ContainsAny(r.LabelPlural, "\"{}|\r\n") {
+			bad("roles[%d]: label_plural %q must be one line without quotes, braces or bars", i, r.LabelPlural)
 		}
 	}
 	seenPage := map[string]bool{}

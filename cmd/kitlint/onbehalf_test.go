@@ -68,6 +68,15 @@ func TestOwnerFromRequest(t *testing.T) {
 			t.Errorf("no warning at %s; got %v", want, fs)
 		}
 	}
+	exact := map[string]string{
+		"internal/web/lend.go:15:28": "CreateFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by in app.yaml, and take the grant from CreateOnBehalf.",
+		"internal/web/lend.go:21:28": "CreateUnderFor is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by in app.yaml, and take the grant from CreateOnBehalf.",
+	}
+	for _, f := range fs {
+		if want, ok := exact[f.pos]; ok && f.msg != want {
+			t.Errorf("%s: %q\nwant %q", f.pos, f.msg, want)
+		}
+	}
 	if len(fs) != 4 {
 		t.Errorf("%d warnings, want 4: %v", len(fs), fs)
 	}

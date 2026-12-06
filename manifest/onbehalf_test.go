@@ -41,3 +41,29 @@ func TestOnBehalf(t *testing.T) {
 		t.Errorf("a child table on behalf: %v", err)
 	}
 }
+
+func TestRolePlural(t *testing.T) {
+	for _, c := range []struct {
+		r    RoleDecl
+		want string
+	}{
+		{RoleDecl{Name: "admin", Label: "Administrator"}, "Administrators"},
+		{RoleDecl{Name: "deputy", Label: "Deputy"}, "Deputies"},
+		{RoleDecl{Name: "day", Label: "Day lead"}, "Day leads"},
+		{RoleDecl{Name: "coach", Label: "Coach"}, "Coaches"},
+		{RoleDecl{Name: "boss", Label: "Boss"}, "Bosses"},
+		{RoleDecl{Name: "key", Label: "Key holder"}, "Key holders"},
+		{RoleDecl{Name: "staff", Label: "Staff", LabelPlural: "Staff"}, "Staff"},
+	} {
+		if got := c.r.Plural(); got != c.want {
+			t.Errorf("%q: %q, want %q", c.r.Label, got, c.want)
+		}
+	}
+	m, err := Parse([]byte("name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: staff\n    label: Staff\n    label_plural: Staff\n"))
+	if err != nil || m.Roles[0].Plural() != "Staff" {
+		t.Errorf("label_plural from app.yaml: %v", err)
+	}
+	if _, err := Parse([]byte("name: a\ntitle: A\nsubdomain: a\ndata_class: none\nroles:\n  - name: staff\n    label: Staff\n    label_plural: Staff | all\n")); err == nil {
+		t.Error("a label_plural with a bar was accepted")
+	}
+}

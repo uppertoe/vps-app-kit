@@ -337,7 +337,7 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 						pos := fset.Position(call.Pos())
 						pos.Filename = pl.rel
 						out = append(out, finding{pos.String(), "ownership", fmt.Sprintf(
-							"%s is given a value from the request, so anyone who can send this request can add a record in another person's name, and neither the role that may do so nor the person who did is recorded. To add a record for someone else, declare create: on_behalf:<role> and recorded_by on the table in app.yaml and take the grant from CreateOnBehalf (the kit's README, \"Records added for someone else\")",
+							"%s is given a value from the request, so anyone who can send this request can add a record in another person's name. Declare create: on_behalf:<role> and recorded_by in app.yaml, and take the grant from CreateOnBehalf.",
 							sel.Sel.Name)})
 						break
 					}

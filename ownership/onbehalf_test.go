@@ -145,8 +145,8 @@ func TestRecordsPageOnBehalf(t *testing.T) {
 	}
 	page := Page(m)
 	for _, want := range []string{
-		"| Everyone who holds the Administrator role, for anyone they name |",
-		"Each loan keeps the address of the person who added it in `lent_by`",
+		"| Administrators, on behalf of the person they name |",
+		"Each loan records who added it (`lent_by`) as well as whom it belongs to.",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)
