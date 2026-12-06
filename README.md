@@ -29,6 +29,7 @@ app should be built some other way.
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
+| `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
@@ -206,6 +207,26 @@ serve.RunWith(ctx, serve.Options{Addr: addr, Handler: lc.Track(rt), Log: log,
 
 Two versions can both be active for a few seconds while the old one drains,
 so work that must run in one place at a time also takes the singleton lease.
+
+## Work that must run in one place
+
+During a blue/green deploy the old and new containers share the database
+file for a few seconds. A scheduled job that must not run twice takes the
+lease first:
+
+```go
+l, err := lease.New(ctx, db, "nightly-digest", lease.Options{Log: log})
+// digest.Run runs only once the app is active, and only while this
+// process holds the lease.
+lc.OnActive("nightly-digest", func(ctx context.Context) error { return l.Run(ctx, digest.Run) })
+```
+
+The holder renews the lease every ten seconds, and it lasts thirty. A clean
+stop releases it, so the next holder starts within ten seconds; a crashed
+holder's work resumes elsewhere once the lease has expired. A job that writes
+calls `l.Check(ctx, tx)` inside the same transaction as its write, so a
+holder that stalled past expiry fails to write rather than writing alongside
+the new holder.
 
 ## Records within a page
 
