@@ -4,6 +4,9 @@ package ownership
 
 import "github.com/uppertoe/vps-app-kit/gateway"
 
+// mutationBuild is true only in the mutation build.
+const mutationBuild = false
+
 // switchedOff reports whether the mutation run has switched off one of the
 // table's checks. Outside that build it never has.
 func switchedOff(string, string) bool { return false }

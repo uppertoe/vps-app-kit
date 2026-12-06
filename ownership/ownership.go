@@ -99,7 +99,14 @@ type table struct {
 	// create is the rule for adding a record: app.yaml's create, or the
 	// change rule.
 	create rule
+	// parent is the table a child table's records belong to, and
+	// parentCol the column holding the parent's key; both "" otherwise.
+	parent, parentCol string
 }
+
+// inherit is the rule of a child table's mode that app.yaml leaves to the
+// parent: it adds nothing to the parent's condition.
+var inherit = rule{kind: manifest.ModePublic}
 
 // Policy holds the app's records declarations and its database.
 type Policy struct {
@@ -125,19 +132,28 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	}
 	var errs []error
 	for _, r := range m.Records {
-		rk, rr, ok1 := manifest.ParseMode(r.Read)
-		ck, cr, ok2 := manifest.ParseMode(r.Change)
-		nk, nr, ok3 := manifest.ParseMode(r.CreateMode())
+		mode := func(s string) (rule, bool) {
+			if r.Inherited(s) {
+				return inherit, true
+			}
+			k, role, ok := manifest.ParseMode(s)
+			return rule{k, role}, ok
+		}
+		read, ok1 := mode(r.Read)
+		change, ok2 := mode(r.Change)
+		create, ok3 := mode(r.CreateMode())
 		if !ok1 || !ok2 || !ok3 {
 			errs = append(errs, fmt.Errorf("ownership: %s has an invalid mode; load app.yaml with manifest.Parse", r.Table))
 			continue
 		}
-		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}, flag: r.ReadFlag, create: rule{nk, nr}}
+		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: read, change: change, flag: r.ReadFlag, create: create,
+			parent: r.ChildOf, parentCol: r.Parent}
 		// The names are quoted into SQL. manifest.Parse has checked them;
 		// a manifest built in code has not, so check them again here.
 		if !manifest.SQLiteName.MatchString(t.name) || !manifest.SQLiteName.MatchString(t.id) ||
 			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) ||
-			(t.flag != "" && !manifest.SQLiteName.MatchString(t.flag)) {
+			(t.flag != "" && !manifest.SQLiteName.MatchString(t.flag)) ||
+			(t.parent != "" && (!manifest.SQLiteName.MatchString(t.parent) || !manifest.SQLiteName.MatchString(t.parentCol) || t.parent == t.name)) {
 			errs = append(errs, fmt.Errorf("ownership: records names %q with a table or column that is not a plain lower-case SQLite name", r.Table))
 			continue
 		}
@@ -148,11 +164,31 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if t.flag != "" {
 			cols = append(cols, t.flag)
 		}
+		if t.parentCol != "" {
+			cols = append(cols, t.parentCol)
+		}
 		if err := columnsExist(ctx, db, t.name, cols); err != nil {
 			errs = append(errs, err)
 		}
 		p.tables[t.name] = t
 		idColumns.Store(t.name, t.id)
+	}
+	for _, t := range p.tables {
+		if t.parent == "" {
+			continue
+		}
+		if _, ok := p.tables[t.parent]; !ok {
+			errs = append(errs, fmt.Errorf("ownership: %s is declared a child of %s, which records in app.yaml does not declare", t.name, t.parent))
+			continue
+		}
+		seen := map[string]bool{t.name: true}
+		for at := p.tables[t.parent]; at.parent != ""; at = p.tables[at.parent] {
+			if seen[at.name] {
+				errs = append(errs, fmt.Errorf("ownership: child_of makes a loop through %s", at.name))
+				break
+			}
+			seen[at.name] = true
+		}
 	}
 	for _, u := range unrestricted() {
 		if _, ok := p.tables[u.Table]; !ok {
@@ -256,6 +292,10 @@ const (
 	opCreate = "create"
 	opList   = "list"
 	opRole   = "role"
+	// opParent is a child table's link to its parent: switched off, a
+	// child record is reached under its own rule alone, whoever may reach
+	// the record it belongs to.
+	opParent = "parent"
 )
 
 // decide returns how far the person reaches under the rule, and how far the
@@ -274,16 +314,22 @@ func (p *Policy) decide(t table, op string, r rule, who gateway.Identity) (held,
 	return held, used
 }
 
+// linked reports whether a child table's link to its parent applies: always
+// outside the mutation build, and in it unless the run switched off the link
+// or every check on the table.
+func linked(t table) bool {
+	return t.parent == "" || !switchedOff(t.name, opParent)
+}
+
 // widened reports, in the mutation build only, whether a record matching
-// where is reachable under used but not under held: that is, whether
-// switching the check off changed what the person could reach. It uses the
-// same conditions as the check, so a flagged record that the reader may see
-// anyway is never counted. COALESCE treats a NULL flag as not flagged, as
-// the check does.
-func (p *Policy) widened(ctx context.Context, t table, read bool, held, used reach, email, where string, whereArgs ...any) bool {
-	uc, ua := reachCondition(t, read, used, email)
-	rc, ra := reachCondition(t, read, held, email)
-	args := append(append(append([]any(nil), whereArgs...), ua...), ra...)
+// where is reachable under the condition used but not under the condition
+// held: that is, whether switching the check off changed what the person
+// could reach. The two conditions are the check's own, so a flagged record
+// that the reader may see anyway is never counted. COALESCE treats a NULL
+// flag as not flagged, as the check does.
+func (p *Policy) widened(ctx context.Context, t table, used, held cond, where string, whereArgs ...any) bool {
+	uc, rc := used.on(q(t.name)), held.on(q(t.name))
+	args := append(append(append([]any(nil), whereArgs...), used.args...), held.args...)
 	var n int
 	err := p.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
 		" AND COALESCE(("+uc+"), 0) AND NOT COALESCE(("+rc+"), 0))", args...).Scan(&n)
@@ -299,36 +345,83 @@ func identity(ctx context.Context) gateway.Identity {
 	return id
 }
 
-// condition is the SQL condition for a reach, with its arguments. Column
-// names are validated by the manifest and quoted.
-func condition(t table, r reach, email string) (string, []any) {
+// self stands for the name the statement gives the table a condition is
+// for. Every condition is built with it, and Where and WhereAs put in the
+// table's name or the statement's alias. No name app.yaml declares can hold
+// it, because manifest.SQLiteName allows lower-case letters, digits and the
+// underscore only.
+const self = "\x00self\x00"
+
+// cond is an SQL condition with its arguments. Column names are validated
+// by the manifest and quoted. The table the condition is for is written as
+// self; a parent table, inside the condition's EXISTS, by its own name.
+type cond struct {
+	sql  string
+	args []any
+	// chain lists the parent tables the condition names, which a statement
+	// must not use as the table's alias.
+	chain []string
+}
+
+// on returns the condition with the table written as qual.
+func (c cond) on(qual string) string { return strings.ReplaceAll(c.sql, self, qual) }
+
+// condition is the SQL condition for a reach on the table's own columns.
+func condition(t table, r reach, email string) cond {
 	switch r {
 	case all:
-		return "1", nil
+		return cond{sql: "1"}
 	case own:
-		return q(t.name) + "." + q(t.owner) + " = ?", []any{email}
+		return cond{sql: self + "." + q(t.owner) + " = ?", args: []any{email}}
 	}
-	return "0", nil
+	return cond{sql: "0"}
 }
 
 // readCondition is the condition for reading under the table's read mode:
 // the reach, widened to every flagged record when the table declares a
 // read flag. Only the exact value 1 flags a record, so NULL, 0 and any text
 // leave it under the read mode.
-func readCondition(t table, r reach, email string) (string, []any) {
-	cond, args := condition(t, r, email)
+func readCondition(t table, r reach, email string) cond {
+	c := condition(t, r, email)
 	if t.flag == "" || r == all {
-		return cond, args
+		return c
 	}
-	return "(" + cond + " OR " + q(t.name) + "." + q(t.flag) + " = 1)", args
+	c.sql = "(" + c.sql + " OR " + self + "." + q(t.flag) + " = 1)"
+	return c
 }
 
 // reachCondition is readCondition for reading and condition for changing.
-func reachCondition(t table, read bool, r reach, email string) (string, []any) {
+func reachCondition(t table, read bool, r reach, email string) cond {
 	if read {
 		return readCondition(t, r, email)
 	}
 	return condition(t, r, email)
+}
+
+// fullCondition is the condition for reading or changing the table's
+// records: the reach on its own columns, and for a child table, while link
+// holds, a parent record that the person may read (to read the child) or
+// change (to change it), decided by the parent's own rules all the way up.
+func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity, link bool) cond {
+	c := reachCondition(t, read, r, who.Email)
+	if t.parent == "" || !link {
+		return c
+	}
+	pt := p.tables[t.parent]
+	pc := p.fullCondition(pt, read, p.reach(pt.rule(actionFor(read)), who), who, true)
+	pq := q(pt.name)
+	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM " + pq + " WHERE " + pq + "." + q(pt.id) + " = " + self + "." + q(t.parentCol) +
+		" AND (" + pc.on(pq) + "))"
+	c.args = append(append([]any(nil), c.args...), pc.args...)
+	c.chain = append([]string{pt.name}, pc.chain...)
+	return c
+}
+
+func actionFor(read bool) Action {
+	if read {
+		return Read
+	}
+	return Edit
 }
 
 func (t table) rule(a Action) rule {
@@ -343,6 +436,10 @@ func (t table) rule(a Action) rule {
 // ErrNotFound when the record is absent and when the person may not reach
 // it, from the same single query, so the two cannot be told apart.
 //
+// On a child table (child_of in app.yaml) the person must also be able to
+// read the record's parent, to read the record, or change the parent, to
+// change it; the same single query checks both.
+//
 // The Grant carries the record's key as the database holds it; the store
 // uses that, never the value from the request.
 func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) (Grant, error) {
@@ -356,20 +453,38 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	who := identity(ctx)
 	op := a.String()
 	held, used := p.decide(t, op, t.rule(a), who)
-	cond, args := reachCondition(t, a == Read, used, who.Email)
+	link := linked(t)
+	c := p.fullCondition(t, a == Read, used, who, link)
 	idCond := q(t.name) + "." + q(t.id) + " = ?"
 	query := "SELECT " + q(t.name) + "." + q(t.id) + " FROM " + q(t.name) +
-		" WHERE " + idCond + " AND (" + cond + ") LIMIT 1"
+		" WHERE " + idCond + " AND (" + c.on(q(t.name)) + ") LIMIT 1"
 	var key any
-	err = p.db.QueryRowContext(ctx, query, append([]any{id}, args...)...).Scan(&key)
-	noteMutation(t.name, op, who, held != used && p.widened(ctx, t, a == Read, held, used, who.Email, idCond, id))
+	err = p.db.QueryRowContext(ctx, query, append([]any{id}, c.args...)...).Scan(&key)
+	p.note(ctx, t, op, who, held, used, link, a == Read, idCond, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, ErrNotFound
 	}
 	if err != nil {
 		return Grant{}, err
 	}
-	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: cond, args: args}, nil
+	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: c}, nil
+}
+
+// note tells the mutation build that a check was reached, and whether
+// switching it off let the person reach a record the check would have
+// refused. A child table's link to its parent is noted as its own operation.
+// Outside the mutation build it does nothing.
+func (p *Policy) note(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, read bool, where string, whereArgs ...any) {
+	if !mutationBuild {
+		return
+	}
+	full := p.fullCondition(t, read, held, who, true)
+	noteMutation(t.name, op, who, held != used &&
+		p.widened(ctx, t, p.fullCondition(t, read, used, who, true), full, where, whereArgs...))
+	if t.parent != "" {
+		noteMutation(t.name, opParent, who, !link &&
+			p.widened(ctx, t, p.fullCondition(t, read, used, who, false), full, where, whereArgs...))
+	}
 }
 
 // Create decides whether the person may add a record to the table, under
@@ -383,11 +498,22 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 // network or a break-glass card. A suggestion box whose suggestions only
 // moderators read declares create: public with read and change
 // role:moderator, and needs no Unrestricted.
+//
+// A record of a child table is added with CreateUnder, which also checks
+// the parent; Create refuses a child table.
 func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	t, err := p.table(tableName)
 	if err != nil {
 		return Grant{}, err
 	}
+	if t.parent != "" {
+		return Grant{}, fmt.Errorf("ownership: %s is a child of %s; add its records with CreateUnder, which checks the %s record they belong to", t.name, t.parent, t.parent)
+	}
+	return p.create(ctx, t)
+}
+
+// create decides the table's own create rule.
+func (p *Policy) create(ctx context.Context, t table) (Grant, error) {
 	who := identity(ctx)
 	ok := false
 	switch t.create.kind {
@@ -407,9 +533,63 @@ func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	return Grant{table: t.name, action: create, owner: who.Email}, nil
 }
 
+// CreateUnder decides whether the person may add a record to a child table
+// under the parent record whose key is parentID, and returns a Grant whose
+// Owner is the person's address and whose Parent is the parent's key as the
+// database holds it. The person must be able to change the parent record,
+// and must pass the child table's own create mode when app.yaml gives one.
+// It answers ErrNotFound when the parent is absent or the person may not
+// add to it, from the same single query, so the two cannot be told apart.
+//
+// The store stores Parent as the record's parent, never a key from the
+// request. To check the parent again in the statement that adds the record,
+// build it from Under:
+//
+//	under, args, err := g.Under("comments")
+//	res, err := db.ExecContext(ctx, `INSERT INTO comments(request_id, author_email, body)
+//		SELECT requests.id, ?, ? FROM requests WHERE `+under, append([]any{owner, body}, args...)...)
+//	err = ownership.Changed(res, err)
+func (p *Policy) CreateUnder(ctx context.Context, tableName string, parentID any) (Grant, error) {
+	t, err := p.table(tableName)
+	if err != nil {
+		return Grant{}, err
+	}
+	if t.parent == "" {
+		return Grant{}, fmt.Errorf("ownership: %s is not a child table; add its records with Create", t.name)
+	}
+	pt := p.tables[t.parent]
+	who := identity(ctx)
+	parent, perr := p.Check(ctx, pt.name, parentID, Edit)
+	if perr != nil && !errors.Is(perr, ErrNotFound) {
+		return Grant{}, perr
+	}
+	// In the mutation build, with the link switched off, the record is
+	// added under whichever parent the request names, if it exists.
+	bypassed := false
+	if perr != nil && switchedOff(t.name, opParent) {
+		var key any
+		if err := p.db.QueryRowContext(ctx, "SELECT "+q(pt.id)+" FROM "+q(pt.name)+" WHERE "+q(pt.id)+" = ?", parentID).Scan(&key); err == nil {
+			parent, perr, bypassed = Everyone{table: pt.name}.Grant(key, Edit), nil, true
+			parent.idCol = pt.id
+		}
+	}
+	if perr != nil {
+		noteMutation(t.name, opParent, who, false)
+		return Grant{}, perr
+	}
+	g, err := p.create(ctx, t)
+	noteMutation(t.name, opParent, who, bypassed && err == nil)
+	if err != nil {
+		return Grant{}, err
+	}
+	g.under = &parent
+	return g, nil
+}
+
 // Visible returns the Scope of the table's records the signed-in person may
 // read, for a list, a count or an export. Pass it to the store, which adds
-// its condition to the query's WHERE clause.
+// its condition to the query's WHERE clause. On a child table the scope
+// holds only records whose parent the person may read.
 func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 	t, err := p.table(tableName)
 	if err != nil {
@@ -417,24 +597,27 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 	}
 	who := identity(ctx)
 	held, used := p.decide(t, opList, t.read, who)
-	cond, args := reachCondition(t, true, used, who.Email)
-	noteMutation(t.name, opList, who, held != used && p.widened(ctx, t, true, held, used, who.Email, "1"))
-	return Scope{table: t.name, cond: cond, args: args}, nil
+	link := linked(t)
+	c := p.fullCondition(t, true, used, who, link)
+	p.note(ctx, t, opList, who, held, used, link, true, "1")
+	return Scope{table: t.name, cond: c}, nil
 }
 
 // Grant is the proof that a person may take one action on one record, or
-// add one record. Only Check, Create and an Unrestricted value make a valid
-// Grant; the zero Grant allows nothing.
+// add one record. Only Check, Create, CreateUnder and an Unrestricted value
+// make a valid Grant; the zero Grant allows nothing.
 type Grant struct {
 	table  string
 	idCol  string
 	id     any
 	action Action
 	owner  string
-	// cond and args are the reach condition Check decided the grant
-	// under, which Where repeats inside the statement that uses it.
-	cond string
-	args []any
+	// cond is the reach condition Check decided the grant under, which
+	// Where repeats inside the statement that uses it.
+	cond cond
+	// under is the Grant to change the parent record, for a Grant from
+	// CreateUnder.
+	under *Grant
 }
 
 // Record returns the key of the record the Grant allows, provided the Grant
@@ -463,10 +646,21 @@ func (g Grant) Record(tableName string, need Action) (any, error) {
 // Where for every change. Record alone leaves a gap between the check and
 // the write in which the record can pass to someone else.
 //
-// The condition names the table's columns as "table"."column", so the
-// statement must not give the table another name.
+// The condition names the table's columns as "table"."column". A statement
+// that gives the table another name, such as FROM drafts d, uses WhereAs.
 func (g Grant) Where(tableName string, need Action) (string, []any, error) {
+	return g.WhereAs(tableName, need, tableName)
+}
+
+// WhereAs is Where for a statement that gives the table another name, such
+// as FROM drafts d or UPDATE drafts AS d: the condition names the table's
+// columns as "d"."column". alias must be a plain lower-case name, and not
+// the name of a parent table the condition reaches.
+func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []any, error) {
 	if _, err := g.Record(tableName, need); err != nil {
+		return "", nil, err
+	}
+	if err := checkAlias(tableName, alias, g.cond.chain); err != nil {
 		return "", nil, err
 	}
 	idCol := g.idCol
@@ -477,15 +671,27 @@ func (g Grant) Where(tableName string, need Action) (string, []any, error) {
 		}
 		idCol = v.(string)
 	}
-	cond := g.cond
-	if cond == "" {
-		cond = "1"
+	c := g.cond
+	if c.sql == "" || switchedOff(g.table, g.action.String()) {
+		c = cond{sql: "1"}
 	}
-	if switchedOff(g.table, g.action.String()) {
-		cond = "1"
+	where := q(alias) + "." + q(idCol) + " = ? AND (" + c.on(q(alias)) + ")"
+	return where, append([]any{g.id}, c.args...), nil
+}
+
+// checkAlias refuses an alias that is not a plain name, or that names a
+// parent table the condition reaches inside its EXISTS, where it would be
+// read as that table.
+func checkAlias(tableName, alias string, chain []string) error {
+	if !manifest.SQLiteName.MatchString(alias) {
+		return fmt.Errorf("ownership: the alias %q for %s is not a plain lower-case name", alias, tableName)
 	}
-	where := q(g.table) + "." + q(idCol) + " = ? AND (" + cond + ")"
-	return where, append([]any{g.id}, g.args...), nil
+	for _, c := range chain {
+		if c == alias {
+			return fmt.Errorf("ownership: the alias %q for %s is the name of its parent table; choose another", alias, tableName)
+		}
+	}
+	return nil
 }
 
 // Changed turns the result of a statement built with Grant.Where into the
@@ -506,9 +712,9 @@ func Changed(res sql.Result, err error) error {
 }
 
 // Owner returns the address to store as a new record's owner, provided the
-// Grant came from Create (or Unrestricted's CreateFor) for this table. It
-// is "" when the table's change mode is public or names a role and nobody
-// is named, such as for a break-glass card.
+// Grant came from Create, CreateUnder or Unrestricted's CreateFor for this
+// table. It is "" when the table's change mode is public or names a role and
+// nobody is named, such as for a break-glass card.
 func (g Grant) Owner(tableName string) (string, error) {
 	if g.table == "" || g.table != tableName || g.action != create {
 		return "", ErrNoGrant
@@ -516,26 +722,61 @@ func (g Grant) Owner(tableName string) (string, error) {
 	return g.owner, nil
 }
 
+// Parent returns the key of the parent record to store with a new child
+// record, as the database holds it, provided the Grant came from
+// CreateUnder for this table.
+func (g Grant) Parent(tableName string) (any, error) {
+	if _, err := g.Owner(tableName); err != nil || g.under == nil {
+		return nil, ErrNoGrant
+	}
+	return g.under.id, nil
+}
+
+// Under returns the condition that checks the parent record again, with its
+// arguments, provided the Grant came from CreateUnder for this table. It
+// names the parent table by its own name, for an INSERT ... SELECT from the
+// parent table (see CreateUnder); when the parent has passed to someone the
+// person may not add under, the statement adds nothing and Changed answers
+// ErrNotFound.
+func (g Grant) Under(tableName string) (string, []any, error) {
+	if _, err := g.Parent(tableName); err != nil {
+		return "", nil, err
+	}
+	return g.under.Where(g.under.table, Edit)
+}
+
 // Scope is the part of a table a person may read. The zero Scope allows
 // nothing.
 type Scope struct {
 	table string
-	cond  string
-	args  []any
+	cond  cond
 }
 
 // Where returns the condition to add to a query's WHERE clause, with its
 // arguments, provided the Scope is for this table. The condition names the
-// table's columns as "table"."column", so the query must not give the table
-// another name.
+// table's columns as "table"."column":
 //
 //	cond, args, err := scope.Where("drafts")
 //	rows, err := db.QueryContext(ctx, `SELECT id, body FROM drafts WHERE `+cond+` ORDER BY id DESC`, args...)
+//
+// A query that gives the table another name, such as FROM drafts d, uses
+// WhereAs.
 func (s Scope) Where(tableName string) (string, []any, error) {
-	if s.table == "" || s.table != tableName || s.cond == "" {
+	return s.WhereAs(tableName, tableName)
+}
+
+// WhereAs is Where for a query that gives the table another name, such as
+// FROM drafts d JOIN people p ON ...: the condition names the table's
+// columns as "d"."column". alias must be a plain lower-case name, and not
+// the name of a parent table the condition reaches.
+func (s Scope) WhereAs(tableName, alias string) (string, []any, error) {
+	if s.table == "" || s.table != tableName || s.cond.sql == "" {
 		return "", nil, ErrNoGrant
 	}
-	return s.cond, append([]any(nil), s.args...), nil
+	if err := checkAlias(tableName, alias, s.cond.chain); err != nil {
+		return "", nil, err
+	}
+	return s.cond.on(q(alias)), append([]any(nil), s.cond.args...), nil
 }
 
 // Everyone is the right to reach every record in one table, for a stated
@@ -599,7 +840,7 @@ func (e Everyone) Scope() Scope {
 	if e.table == "" {
 		return Scope{}
 	}
-	return Scope{table: e.table, cond: "1"}
+	return Scope{table: e.table, cond: cond{sql: "1"}}
 }
 
 // Grant returns a Grant for one record, whoever owns it.
