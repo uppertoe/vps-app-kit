@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"testing"
 	"time"
 )
@@ -59,5 +60,30 @@ func TestTOTPCode(t *testing.T) {
 	got, err := totpCode(secret, time.Unix(59, 0))
 	if err != nil || got != "287082" {
 		t.Fatalf("%q %v, want 287082", got, err)
+	}
+}
+
+// Two runs on one machine must not share a Compose project, a test network
+// or a local port, or one run's teardown would take down the other's stack.
+func TestRunsDoNotCollide(t *testing.T) {
+	valid := regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	seen := map[string]bool{}
+	for range 50 {
+		if err := newRun(); err != nil {
+			t.Fatal(err)
+		}
+		if !valid.MatchString(project) || project == "kitgate" {
+			t.Fatalf("project %q is not a run's own Compose project name", project)
+		}
+		if seen[project] {
+			t.Fatalf("project %q was given to two runs", project)
+		}
+		seen[project] = true
+		if *port == *insidePort || *port == 18443 && *insidePort == 18444 {
+			t.Fatalf("ports %d and %d are not free ports of the run's own", *port, *insidePort)
+		}
+	}
+	if runProject(1, "abc") == runProject(2, "abc") || runProject(1, "abc") == runProject(1, "abd") {
+		t.Fatal("the project name ignores the process or the random part")
 	}
 }

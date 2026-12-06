@@ -946,9 +946,9 @@ oldSecret, salt)` to `New`. `Read` then accepts the older cookie once, writes
 the value in the kit's format and expires the older cookie. Remove the option
 and the old secret once the older cookie's lifetime has passed.
 
-## Upgrading from v0.11
+## Upgrading from v0.12
 
-v0.12 adds signed identity. Nothing changes for an app until its server sets
+v0.13 adds signed identity. Nothing changes for an app until its server sets
 `GATEWAY_ASSERTION`, but an app adopts it in three steps so that its server
 can.
 
