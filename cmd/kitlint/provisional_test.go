@@ -30,8 +30,8 @@ func TestProvisional(t *testing.T) {
 			t.Errorf("%s: %q, want %q", pos, got[pos], want)
 		}
 	}
-	if len(fs) != 3 {
-		t.Errorf("%d warnings, want 3 (a marker in backticks, in prose or under testdata is not one):\n%s", len(fs), rules(fs))
+	if len(fs) != 4 || fs[3].rule != "provisional-count" {
+		t.Errorf("%d warnings, want 3 and the count (a marker in backticks, in prose or under testdata is not one):\n%s", len(fs), rules(fs))
 	}
 }
 
@@ -68,7 +68,7 @@ func TestProvisionalHard(t *testing.T) {
 	summary := root + "/summary.md"
 	t.Setenv("GITHUB_STEP_SUMMARY", summary)
 	fs := checkProvisional(root, &manifest.Manifest{})
-	if len(fs) != 2 || fs[0].rule != "provisional-hard" || fs[0].pos != "app.yaml:3" || fs[1].rule != "provisional" {
+	if len(fs) != 3 || fs[0].rule != "provisional-hard" || fs[0].pos != "app.yaml:3" || fs[1].rule != "provisional" || fs[2].rule != "provisional-count" {
 		t.Fatalf("%s", rules(fs))
 	}
 	if fs[0].msg != "A hard-to-undo decision has not been confirmed: personal, the narrowest class that fits. Do not deploy the app until a person has confirmed it, then remove the marker or change the decision." {
@@ -77,5 +77,46 @@ func TestProvisionalHard(t *testing.T) {
 	b, _ := os.ReadFile(summary)
 	if !strings.Contains(string(b), "Do not deploy this app") || !strings.Contains(string(b), "`app.yaml:3`") {
 		t.Errorf("the summary:\n%s", b)
+	}
+}
+
+// A decision that runs on past its line is read to its end: the rest of a
+// Markdown paragraph or list item, or the following lines of the same
+// comment. Clean-room round 4 saw decisions cut off where the doc wrapped
+// before a backtick.
+func TestProvisionalRunsOn(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "design-docs/access-matrix.md", "| Action | Owner |\n|---|---|\n| Lend `loan.create` provisional: a cell | no |\n\n"+
+		"- provisional: the brief's single row \"Register or retire an asset\n  `asset.edit`\" is split, because one row is one request.\n"+
+		"- provisional: `asset.labels`, `category.add`, `location.add`,\n  `fault.list` and `fault.resolve` are added.\n\n"+
+		"provisional: a paragraph\nthat wraps\n\nNot part of it.\n")
+	write(t, root, "app.yaml", "# provisional: the loans are read by\n# their borrower and administrators\nrecords: []\n# provisional: one line\nname: demo\n")
+	write(t, root, "internal/web/x.go", "package web\n\n// provisional: a moderator may\n// delete a suggestion.\n//\n// Not part of it.\nfunc x() {} // provisional: trailing\n")
+	write(t, root, "internal/web/templates/x.html", "<!-- provisional: the page\n     is public -->\n<p>x</p>\n")
+	write(t, root, "design-docs/_index.md", "1. provisional: HARD: personal, because the app keeps\n   each borrower's address.\n2. provisional: no card pages.\n")
+	got := map[string]string{}
+	for _, f := range checkProvisional(root, &manifest.Manifest{}) {
+		got[f.pos] = f.msg
+	}
+	for pos, want := range map[string]string{
+		"design-docs/access-matrix.md:3":  "confirmed: a cell | no |. Ask",
+		"design-docs/access-matrix.md:5":  "confirmed: the brief's single row \"Register or retire an asset `asset.edit`\" is split, because one row is one request. Ask",
+		"design-docs/access-matrix.md:7":  "confirmed: `asset.labels`, `category.add`, `location.add`, `fault.list` and `fault.resolve` are added. Ask",
+		"design-docs/access-matrix.md:10": "confirmed: a paragraph that wraps. Ask",
+		"app.yaml:1":                      "confirmed: the loans are read by their borrower and administrators. Ask",
+		"app.yaml:4":                      "confirmed: one line. Ask",
+		"internal/web/x.go:3":             "confirmed: a moderator may delete a suggestion. Ask",
+		"internal/web/x.go:7":             "confirmed: trailing. Ask",
+		"internal/web/templates/x.html:1": "confirmed: the page is public. Ask",
+		"design-docs/_index.md:1":         "confirmed: personal, because the app keeps each borrower's address. Do not deploy",
+		"design-docs/_index.md:3":         "confirmed: no card pages. Ask",
+	} {
+		if !strings.Contains(got[pos], want) {
+			t.Errorf("%s: %q\nwant %q", pos, got[pos], want)
+		}
+	}
+	count := got["design-docs/_index.md"]
+	if !strings.Contains(count, "11 provisional decisions remain unconfirmed: 2 in the decisions log (design-docs/_index.md), 2 in app.yaml, 4 in the access matrix and 3 elsewhere. One is hard to undo") {
+		t.Errorf("the count: %q", count)
 	}
 }
