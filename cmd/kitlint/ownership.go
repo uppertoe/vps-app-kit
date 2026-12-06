@@ -98,10 +98,12 @@ func tableRefRe(table string) *regexp.Regexp {
 	return regexp.MustCompile("(?i)\\b(from|join|into|update)\\s+[\"`\\[]?" + regexp.QuoteMeta(table) + "\\b")
 }
 
-// proofMethods are the calls that show a function works through the
-// ownership package even where it holds the policy in a field or an
-// Unrestricted value in a variable.
-var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "Scope": true, "Grant": true, "CreateFor": true}
+// proofMethods are the calls that tie a statement to the ownership
+// package's proof for one table, when one of their arguments names that
+// table: a policy's Visible, Check and Create calls, and a grant's or
+// scope's Where, WhereAs, Owner and Record.
+var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true,
+	"Grant": true, "Where": true, "WhereAs": true, "Owner": true, "Record": true}
 
 // aliasRe matches SQL that gives a table another name, such as
 // FROM requests r or JOIN requests AS r, and captures the name.
@@ -177,6 +179,7 @@ func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
 		refs[r.Table] = tableRefRe(r.Table)
 	}
 	var out []finding
+	unrestricted := map[string]map[string]string{}
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -194,18 +197,82 @@ func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		out = append(out, lintOwnershipFile(path, rel, refs, readableByAll(m))...)
+		dir := filepath.Dir(path)
+		if _, ok := unrestricted[dir]; !ok {
+			unrestricted[dir] = unrestrictedVars(dir)
+		}
+		out = append(out, lintOwnershipFile(path, rel, refs, readableByAll(m), unrestricted[dir])...)
 		return nil
 	})
 	return out
 }
 
+// unrestrictedVars maps each package-level variable in the Go package in
+// dir that holds ownership.Unrestricted to the table it names, so that a
+// statement that takes its condition from that variable's Scope is tied to
+// the table, wherever in the package the variable is declared.
+func unrestrictedVars(dir string) map[string]string {
+	out := map[string]string{}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	for _, p := range files {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, v := range vs.Values {
+					call, ok := v.(*ast.CallExpr)
+					if !ok || i >= len(vs.Names) || len(call.Args) == 0 {
+						continue
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Unrestricted" {
+						continue
+					}
+					if table, ok := stringArg(call.Args[0]); ok {
+						out[vs.Names[i].Name] = table
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// stringArg returns the value of a string literal.
+func stringArg(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	return s, err == nil
+}
+
 // lintOwnershipFile warns about the file's SQL that reaches a declared table
-// without a grant or a scope. A statement that only reads a table in
-// openToAll is left alone, because a helper that reads such a table, such as
-// the names of the categories, cannot show anyone more than its read mode
-// already allows them.
-func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToAll map[string]bool) []finding {
+// without a grant or a scope. Each statement is judged by the table it
+// reaches, the same way wherever it appears. A statement on a table is
+// covered when its function takes an ownership.Grant or ownership.Scope, or
+// when the function ties itself to that same table: a Where, WhereAs,
+// Owner, Record, Check or Create call naming the table. A scope that reads
+// every record, the Scope of an ownership.Unrestricted variable declared
+// for the table or a policy's Visible, covers a statement that only reads
+// it. A call about another table, or a mere mention of the ownership
+// package such as ownership.ErrNotFound, covers nothing.
+//
+// A statement that only reads a table in openToAll is left alone, because a
+// helper that reads such a table, such as the names of the categories,
+// cannot show anyone more than its read mode already allows them.
+func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToAll map[string]bool, unrestricted map[string]string) []finding {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 	if err != nil || f.Name.Name == "ownership" {
@@ -239,7 +306,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 		if !ok || fn.Body == nil {
 			continue
 		}
-		proven := false
+		proven := false // a Grant or Scope parameter covers every table
 		for _, p := range fn.Type.Params.List {
 			t := p.Type
 			if st, ok := t.(*ast.StarExpr); ok {
@@ -249,23 +316,69 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 				proven = true
 			}
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.SelectorExpr:
-				if _, ok := isOwn(x); ok {
-					proven = true
-				}
+		// The tables the function ties itself to. A scope that reads every
+		// record, from an Unrestricted variable or a policy's Visible, ties
+		// the function to its table for reading only: it is no proof that
+		// the person may add or change a record there.
+		named, readNamed := map[string]bool{}, map[string]bool{}
+		readScopes := map[string]bool{} // local variables holding such a scope
+		isReadScope := func(e ast.Expr) bool {
+			switch x := e.(type) {
+			case *ast.Ident:
+				return readScopes[x.Name]
 			case *ast.CallExpr:
-				if name, ok := isOwn(x.Fun); ok && name == "Unrestricted" {
-					add(x, "ownership.Unrestricted is called inside a function, so its reason is missing from the generated records page; declare it as a package-level variable")
+				sel, ok := x.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return false
 				}
-				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && proofMethods[sel.Sel.Name] {
-					proven = true
+				if sel.Sel.Name == "Visible" {
+					return true
 				}
-				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Record" && len(x.Args) == 2 {
-					if name, ok := isOwn(x.Args[1]); ok && name == "Edit" {
-						add(x, "Record(..., ownership.Edit) gives the key alone, so the write cannot see whether the record has changed hands since the check; build the statement's WHERE clause with Grant.Where and pass the result to ownership.Changed")
+				id, ok := sel.X.(*ast.Ident)
+				return ok && sel.Sel.Name == "Scope" && unrestricted[id.Name] != ""
+			}
+			return false
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && len(as.Lhs) >= 1 && isReadScope(as.Rhs[0]) {
+				if id, ok := as.Lhs[0].(*ast.Ident); ok {
+					readScopes[id.Name] = true
+				}
+			}
+			return true
+		})
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			x, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if name, ok := isOwn(x.Fun); ok && name == "Unrestricted" {
+				add(x, "ownership.Unrestricted is called inside a function, so its reason is missing from the generated records page; declare it as a package-level variable")
+			}
+			sel, ok := x.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if sel.Sel.Name == "Record" && len(x.Args) == 2 {
+				if name, ok := isOwn(x.Args[1]); ok && name == "Edit" {
+					add(x, "Record(..., ownership.Edit) gives the key alone, so the write cannot see whether the record has changed hands since the check; build the statement's WHERE clause with Grant.Where and pass the result to ownership.Changed")
+				}
+			}
+			if proofMethods[sel.Sel.Name] {
+				readOnly := sel.Sel.Name == "Visible" || isReadScope(sel.X)
+				for _, a := range x.Args {
+					if table, ok := stringArg(a); ok {
+						if readOnly {
+							readNamed[table] = true
+						} else {
+							named[table] = true
+						}
 					}
+				}
+			}
+			if isReadScope(x) {
+				if id, ok := sel.X.(*ast.Ident); ok && unrestricted[id.Name] != "" {
+					readNamed[unrestricted[id.Name]] = true
 				}
 			}
 			return true
@@ -285,11 +398,11 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 			}
 			readOnly := !writeVerbRe.MatchString(s)
 			for table, re := range refs {
-				if readOnly && openToAll[table] {
+				if named[table] || (readOnly && (readNamed[table] || openToAll[table])) {
 					continue
 				}
 				if re.MatchString(s) {
-					add(lit, fmt.Sprintf("this SQL reaches %s, which app.yaml declares under records, in %s, which takes no ownership.Grant or ownership.Scope; take one, so that a handler cannot call it without checking first", table, fn.Name.Name))
+					add(lit, fmt.Sprintf("this SQL reaches %s, which app.yaml declares under records, in %s, which takes no ownership.Grant or ownership.Scope and takes no condition for %s; take one, so that a handler cannot call it without checking first", table, fn.Name.Name, table))
 				}
 			}
 			return true

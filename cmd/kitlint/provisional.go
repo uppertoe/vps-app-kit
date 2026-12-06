@@ -117,6 +117,9 @@ const maxContinuation = 20
 // marker, the end of the comment, or the start of anything else.
 func continuation(ext, before, first string, rest []string) string {
 	lead := strings.TrimSpace(before)
+	// tail is what comes just before the marker, such as the "#" of a
+	// comment after a YAML value.
+	tail := strings.TrimSpace(strings.TrimSuffix(lead, "provisional:"))
 	var prefix, closer string
 	switch {
 	case strings.Contains(lead, "<!--"):
@@ -125,11 +128,11 @@ func continuation(ext, before, first string, rest []string) string {
 		closer = "*/"
 	case strings.HasPrefix(lead, "|"):
 		return "" // a table cell ends with its row
-	case strings.HasPrefix(lead, "//") || strings.HasSuffix(lead, "//"):
+	case strings.HasPrefix(lead, "//") || strings.HasSuffix(tail, "//"):
 		prefix = "//"
-	case strings.HasPrefix(lead, "#") && ext != ".md":
-		prefix = "#"
-	case strings.HasPrefix(lead, "--"):
+	case (strings.HasPrefix(lead, "#") || strings.HasSuffix(tail, " #")) && ext != ".md":
+		prefix = "#" // a comment line, or a comment after a YAML value
+	case strings.HasPrefix(lead, "--") || strings.HasSuffix(tail, " --"):
 		prefix = "--"
 	case ext == ".md":
 	default:
