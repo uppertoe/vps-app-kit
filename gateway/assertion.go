@@ -174,7 +174,8 @@ type Assertion struct {
 //
 // This table is the hook for later claims. Once the gateway signs a tenant
 // claim (kit #48 reads the tenant from Remote-Tenant), add the row
-// {"tenant", "Remote-Tenant"} here, and delete Remote-Tenant in StripHeaders.
+// {"tenant", HeaderTenant} here. StripHeaders already deletes Remote-Tenant
+// on public and webhook routes.
 // A claim absent from the assertion binds its header to empty, so a gateway
 // that does not yet sign the tenant admits only requests with no tenant
 // header, and one that signs it is checked like Remote-User.

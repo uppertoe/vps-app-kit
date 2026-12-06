@@ -95,11 +95,13 @@ func TestHasRole(t *testing.T) {
 
 func TestStripHeaders(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
-		r.Header.Set(h, "x")
+	all := []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"}
+	for _, h := range all {
+		r.Header.Add(h, "x")
+		r.Header.Add(h, "y")
 	}
 	StripHeaders(r)
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
+	for _, h := range all {
 		if r.Header.Get(h) != "" {
 			t.Errorf("%s survived", h)
 		}
