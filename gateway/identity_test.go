@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -195,10 +197,33 @@ func TestTenantFrom(t *testing.T) {
 }
 
 func TestTenantKeySeparatesTenants(t *testing.T) {
-	a := Identity{Tenant: "a"}.TenantKey("list", "x")
-	b := Identity{Tenant: "b"}.TenantKey("list", "x")
-	none := Identity{}.TenantKey("list", "x")
+	key := func(id Identity) string {
+		k, err := id.TenantKey("list", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	a, b, none := key(Identity{Tenant: "a"}), key(Identity{Tenant: "b"}), key(Identity{})
 	if a == b || a == none || b == none {
 		t.Fatalf("keys collide: %q %q %q", a, b, none)
+	}
+	// Once the app declares tenancy, an identity with no tenant gets no key,
+	// so no two such identities can share a cache entry. The record is set
+	// once for the process, so this half runs in a child process.
+	if os.Getenv("GATEWAY_TENANCY_CHILD") == "1" {
+		RequireTenancy()
+		if k, err := (Identity{Email: "a@example.org"}).TenantKey("list"); err != ErrNoTenantKey || k != "" {
+			t.Fatalf("no tenant under tenancy: %q, %v; want ErrNoTenantKey", k, err)
+		}
+		if _, err := (Identity{Tenant: "a"}).TenantKey("list"); err != nil {
+			t.Fatalf("a tenant under tenancy: %v", err)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTenantKeySeparatesTenants$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), "GATEWAY_TENANCY_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestTenantKeySeparatesTenants") {
+		t.Fatalf("with tenancy required: %v\n%s", err, out)
 	}
 }

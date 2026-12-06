@@ -463,7 +463,9 @@ job adds a record for a named person with `s.own.CreateFor(everyone, owner)`,
 which refuses a tenanted table, because nothing outside a request names a
 tenant the gateway gave.
 
-Key every cache with `id.TenantKey(...)`. The access matrix needs a column
+Key every cache with `id.TenantKey(...)`, which answers `ErrNoTenantKey`
+for an identity with no tenant, so such a request is answered without the
+cache rather than from a key every such identity would share. The access matrix needs a column
 headed Another tenant, whose cells all read `no`. testkit then:
 
 - seeds records in a second tenant and fails any response that carries

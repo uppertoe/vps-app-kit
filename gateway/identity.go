@@ -273,12 +273,24 @@ func TenantFrom(r *http.Request) (string, error) {
 	return t, nil
 }
 
+// ErrNoTenantKey means TenantKey was asked for a key for an identity with
+// no tenant in an app that declares tenancy. Every such identity would share
+// one key, so the cache must not be used for it.
+var ErrNoTenantKey = errors.New("gateway: the app declares tenancy, and the identity names no tenant to key the cache by")
+
 // TenantKey returns a key for a cache or any other store kept outside the
 // database, prefixed with the identity's tenant, so that one tenant's
 // cached answer is never served to another. The parts are joined with a
 // separator no tenant identifier can contain.
-func (id Identity) TenantKey(parts ...string) string {
-	return "tenant=" + id.Tenant + "\x1f" + strings.Join(parts, "\x1f")
+//
+// In an app that declares tenancy (TenancyRequired), an identity with no
+// tenant answers ErrNoTenantKey rather than a key every such identity would
+// share: answer the request without the cache.
+func (id Identity) TenantKey(parts ...string) (string, error) {
+	if id.Tenant == "" && TenancyRequired() {
+		return "", ErrNoTenantKey
+	}
+	return "tenant=" + id.Tenant + "\x1f" + strings.Join(parts, "\x1f"), nil
 }
 
 // IsCard reports whether a break-glass card's session made the request.
