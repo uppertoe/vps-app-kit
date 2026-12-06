@@ -1,0 +1,158 @@
+package testkit
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+)
+
+// Cell is one cell of the matrix.
+type Cell string
+
+const (
+	// Yes allows the action on anyone's record.
+	Yes Cell = "yes"
+	// No refuses the action.
+	No Cell = "no"
+	// Own allows the action on the person's own record and refuses it on
+	// anyone else's, with 404. On a list, the person sees only their own
+	// records.
+	Own Cell = "own"
+)
+
+// Row is one action in the matrix.
+type Row struct {
+	// ID is the action's id, the text in backticks in the first column.
+	ID string
+	// Text is the first column as written.
+	Text  string
+	Cells map[string]Cell
+	// Line is the row's line in the file.
+	Line int
+}
+
+// Matrix is a parsed access-matrix.md.
+type Matrix struct {
+	Rows []Row
+}
+
+// headers maps the plain words a column may carry to its identity.
+var headers = map[string]string{
+	"owner": Owner, "the owner": Owner,
+	"peer": Peer, "another person": Peer, "another user": Peer, "someone else": Peer,
+	"admin": Admin, "administrator": Admin, "an administrator": Admin,
+	"anonymous": Anonymous, "not signed in": Anonymous, "a visitor": Anonymous, "visitor": Anonymous,
+	"network": Network, "the network": Network, "organisation's network": Network, "on the network": Network,
+	"card": Card, "break-glass card": Card, "a break-glass card": Card,
+}
+
+var (
+	idRe   = regexp.MustCompile("`([a-z0-9][a-z0-9._-]*)`")
+	sepRe  = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$`)
+	tickRe = regexp.MustCompile("`([a-z]+)`")
+)
+
+func splitRow(line string) []string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "|")
+	line = strings.TrimSuffix(line, "|")
+	parts := strings.Split(line, "|")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// columns reads a header row, and returns the identity of each column after
+// the first, or nil when the row is not a matrix header.
+func columns(cells []string) []string {
+	if len(cells) != len(Keys)+1 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range cells[1:] {
+		k := ""
+		if m := tickRe.FindStringSubmatch(c); m != nil {
+			k = m[1]
+		} else {
+			k = headers[strings.ToLower(strings.Trim(c, "* "))]
+		}
+		valid := false
+		for _, key := range Keys {
+			valid = valid || key == k
+		}
+		if !valid || seen[k] {
+			return nil
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	return out
+}
+
+// ParseMatrix reads the matrix from Markdown. Every table whose header names
+// the six identities is part of the matrix; other tables and text are
+// ignored.
+func ParseMatrix(src string) (*Matrix, error) {
+	lines := strings.Split(src, "\n")
+	m := &Matrix{}
+	seen := map[string]int{}
+	var errs []error
+	bad := func(n int, format string, a ...any) {
+		errs = append(errs, fmt.Errorf("access-matrix.md:%d: "+format, append([]any{n}, a...)...))
+	}
+	for i := 0; i < len(lines); i++ {
+		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "|") || i+1 >= len(lines) || !sepRe.MatchString(strings.TrimSpace(lines[i+1])) {
+			continue
+		}
+		cols := columns(splitRow(lines[i]))
+		if cols == nil {
+			continue
+		}
+		for i += 2; i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "|"); i++ {
+			n := i + 1
+			cells := splitRow(lines[i])
+			if len(cells) != len(cols)+1 {
+				bad(n, "the row has %d cells; the header has %d", len(cells), len(cols)+1)
+				continue
+			}
+			ids := idRe.FindAllStringSubmatch(cells[0], -1)
+			if len(ids) != 1 {
+				bad(n, "the first cell must say what the action is and carry its id in backticks, such as `draft.read`")
+				continue
+			}
+			row := Row{ID: ids[0][1], Text: cells[0], Cells: map[string]Cell{}, Line: n}
+			if prev, ok := seen[row.ID]; ok {
+				bad(n, "the id `%s` is already used on line %d", row.ID, prev)
+				continue
+			}
+			seen[row.ID] = n
+			for j, c := range cells[1:] {
+				v := Cell(strings.ToLower(strings.Trim(c, "* ")))
+				if v != Yes && v != No && v != Own {
+					bad(n, "the %s cell of `%s` reads %q; write yes, no or own", cols[j], row.ID, c)
+					continue
+				}
+				row.Cells[cols[j]] = v
+			}
+			m.Rows = append(m.Rows, row)
+		}
+		i--
+	}
+	if len(m.Rows) == 0 && len(errs) == 0 {
+		errs = append(errs, errors.New("access-matrix.md holds no matrix: a table whose header names the action and the six identities (Owner, Another person, Administrator, Not signed in, Network, Break-glass card)"))
+	}
+	return m, errors.Join(errs...)
+}
+
+// LoadMatrix reads and parses the matrix file.
+func LoadMatrix(path string) (*Matrix, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMatrix(string(b))
+}

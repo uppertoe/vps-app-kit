@@ -1,7 +1,7 @@
 ---
 title: Data and connections
 summary: How an app keeps its database, which outside services it may call, how it accepts webhooks and sends email, and how it reads a group's members from the gateway.
-weight: 3
+weight: 4
 lastmod: 2026-12-05
 ---
 

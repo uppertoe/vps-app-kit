@@ -1,0 +1,50 @@
+# The mutation run for an app that declares records in app.yaml. It proves
+# that the app's access matrix would catch a missing ownership check: the
+# app's tests run once per declared table with package ownership's checks on
+# that table switched off (the ownership_mutate build tag), and each run must
+# fail the matrix.
+#
+# It runs the tests once per table, so an app runs it weekly and on each
+# release rather than on every push. An app calls it from its own
+# .github/workflows/mutation.yml, pinned to a full commit SHA of this repo:
+#
+#   on:
+#     schedule:
+#       - cron: "41 20 * * 0"
+#     release:
+#       types: [published]
+#     workflow_dispatch:
+#   permissions: {}
+#   jobs:
+#     mutation:
+#       uses: uppertoe/vps-app-kit/.github/workflows/app-mutation.yml@<sha>
+#       permissions:
+#         contents: read
+name: App mutation
+
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  # kitmutate runs at this version, as app-ci.yml's checks do. Raise it with
+  # each kit release; the release guard refuses a tag it does not match.
+  KIT_TOOLS: v0.10.0
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Use the toolchain go.mod names for every tool
+        run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
+      - name: The access matrix catches a missing check on every table (kitmutate)
+        run: go run "github.com/uppertoe/vps-app-kit/cmd/kitmutate@${KIT_TOOLS}" .

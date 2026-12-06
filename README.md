@@ -26,8 +26,11 @@ at its next update.
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
+| `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person. |
+| `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn. |
 
 ## Access levels
 
@@ -111,6 +114,106 @@ snippet, err := rt.Caddy(router.Site{Name: "myapp", Host: m.SiteHost(), Label: m
 
 The template wires all of this up already. Start there rather than here.
 
+## Records within a page
+
+An access level decides who may open a page. Within the page, a person should
+reach only the records the app means them to reach. Declare each table that
+holds people's records under `records` in `app.yaml`, with who may read and
+who may change its records:
+
+```yaml
+records:
+  - table: drafts
+    label: Drafts
+    owner: author_email     # the column holding the owner's address
+    read: private
+    change: private
+  - table: cases
+    label: Cases
+    owner: created_by
+    read: managed:admin     # the owner, and every holder of the admin role
+    change: managed:admin
+  - table: notes
+    label: Shared notes
+    read: public            # everyone who may open the page
+    change: public
+    reason: Everyone who uses the app shares the notes
+```
+
+The four rules are `private`, `managed:<role>`, `role:<role>` and `public`.
+`owner` may be left out only when neither rule is `private` or `managed`. A
+record shared with a group is a role that the gateway's administrator gives to
+that group.
+
+Build the policy once the migrations have run, and keep it beside the store:
+
+```go
+own, err := ownership.New(ctx, db, m) // refuses a table or column app.yaml names but the database lacks
+```
+
+A handler checks before it shows or changes one record, and answers
+`ownership.ErrNotFound` with 404, whether the record is absent or someone
+else's:
+
+```go
+g, err := s.own.Check(r.Context(), "drafts", r.PathValue("id"), ownership.Edit)
+if errors.Is(err, ownership.ErrNotFound) {
+	s.notFound(w, r)
+	return
+}
+err = s.store.DeleteDraft(r.Context(), g)
+```
+
+The store's function takes the `Grant`, so a handler cannot call it without
+checking first, and uses the key the grant carries:
+
+```go
+func (s *Store) DeleteDraft(ctx context.Context, g ownership.Grant) error {
+	id, err := g.Record("drafts", ownership.Edit)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
+	return err
+}
+```
+
+A list, count or export takes a `Scope` from `s.own.Visible(ctx, "drafts")`
+and adds its condition to the `WHERE` clause with `scope.Where("drafts")`. A
+new record takes a `Grant` from `s.own.Create(ctx, "drafts")`, whose
+`Owner("drafts")` is the address to store; never take the owner from the
+form. Work that reads across everyone's records, such as statistics, uses a
+package-level `ownership.Unrestricted("drafts", "reason")`, and the reason is
+printed on the generated records page (`-records`, written to
+`design-docs/records.md`).
+
+The person always comes from `gateway.From`. A break-glass card and a request
+admitted by a network name nobody, so they never pass `private` or `managed`,
+and reach a declared table only where a rule is `public` or names a card role.
+
+### The access matrix
+
+`design-docs/access-matrix.md`, published with the app's design docs, says
+for each action what six readers may do: the owner,
+another person with the same roles, an administrator, a visitor who is not
+signed in, a device on the organisation's network and a break-glass card.
+
+```markdown
+| Action | Owner | Another person | Administrator | Not signed in | Network | Break-glass card |
+|---|---|---|---|---|---|---|
+| See their drafts `draft.list` | own | own | own | no | no | no |
+| Open a draft `draft.read` | own | own | own | no | no | no |
+| Delete a draft `draft.delete` | own | own | own | no | no | no |
+```
+
+`own` allows the action on the reader's own record and refuses it on anyone
+else's with 404. The app's test registers one `testkit.Action` for each row
+with `testkit.OnRecord`, `testkit.List` or `testkit.Create`, and calls
+`testkit.Run`; the template shows the whole test. Run then tries another
+person's record, a record that does not exist (which must answer exactly as
+another person's does), forged owner fields, the same requests as htmx
+fragments, and searches every response for a record its reader may not see.
+
 ## Device cookies
 
 ```go
@@ -133,6 +236,29 @@ An app moving from Python passes `device.AcceptItsDangerous(oldName,
 oldSecret, salt)` to `New`. `Read` then accepts the older cookie once, writes
 the value in the kit's format and expires the older cookie. Remove the option
 and the old secret once the older cookie's lifetime has passed.
+
+## Upgrading from v0.9
+
+v0.10 adds the `ownership` and `testkit` packages, `records` in `app.yaml`,
+`kitmutate` and the reusable `app-mutation.yml` workflow. Nothing changes for
+an app that does not use them, and no app's CI turns red: `kitlint all` only
+warns about records within a page. An app adopts them in five steps.
+
+1. Declare each table that holds people's records under `records`, and agree
+   with the author who may read and who may change each one.
+2. Build the policy with `ownership.New` after the migrations, and change each
+   store function that reaches a declared table to take a `Grant` or a
+   `Scope`. An app that answered another person's record with 403 now answers
+   404, which changes its own tests.
+3. Write `design-docs/access-matrix.md` with the author, and a test that calls
+   `testkit.Run` with one action for each row.
+4. Add `-records` to `cmd/server` and `design-docs/records.md` to
+   `make generate`.
+5. Call `app-mutation.yml` from a weekly workflow, as its header shows.
+
+A break-glass card and a request admitted by a network no longer reach a
+record through a `private` or `managed` table, which is intended, but an app
+that relied on their seeing such records will behave differently.
 
 ## Upgrading from v0.8
 
@@ -182,6 +308,7 @@ repository. It runs the checks below.
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, govulncheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks | Every push and pull request |
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself | Every push and pull request |
 | `publish` | Pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
+| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix | Weekly and on each release, from the app's own `mutation.yml` |
 
 `kitlint all` covers the code and templates, the app's direct dependencies (each declared in `app.yaml`, the kit neither replaced nor older than the workflow's minimum), the compose file's §5 block,
 `.env.example`, the design-docs contract, the vendored files (downloaded again
@@ -189,7 +316,12 @@ and compared with the registry), migrations already on the base branch, the
 generated Caddy snippet and connections page, the Dockerfile, the
 workflows, and, for an app holding personal or health information, a privacy
 page in the design docs and a public `/privacy` route. A health app that has not recorded its safeguards gets a warning
-on every run, never a failure.
+on every run, never a failure. The checks on records within a page are warnings too: SQL that
+reaches a declared table from a function taking no `ownership.Grant` or
+`ownership.Scope`, an `Unrestricted` call inside a function, a migration that
+adds an owner-like column (`owner`, `created_by`, `user_id` or `*_email`) to an
+undeclared table, declared records without `design-docs/access-matrix.md`, and a stale
+`design-docs/records.md`.
 
 The workflow, not the app, decides which checker runs. Its `env` block names
 two versions: `KIT_TOOLS` is the release of `kitlint` and `kitgate` that every
@@ -215,9 +347,9 @@ heading "Security defaults".
 A release is a `vX.Y.Z` tag on `main`, with its notes published as a GitHub
 release of the same name. Four steps fall to the person releasing.
 
-1. In `.github/workflows/app-ci.yml`, set `KIT_TOOLS` to the version about to
-   be tagged, so every app's CI runs the `kitlint` and `kitgate` of that
-   release. Raise `MIN_KIT` to the same version only when every app must move
+1. In `.github/workflows/app-ci.yml` and `.github/workflows/app-mutation.yml`,
+   set `KIT_TOOLS` to the version about to be tagged, so every app's CI runs
+   the `kitlint`, `kitgate` and `kitmutate` of that release. Raise `MIN_KIT` to the same version only when every app must move
    to this release before its CI may pass again, for instance when the release
    changes a security default; otherwise leave it at the oldest kit that is
    still acceptable. `MIN_KIT` may lag `KIT_TOOLS` but never lead it. Merge
@@ -225,7 +357,7 @@ release of the same name. Four steps fall to the person releasing.
    both values are well formed.
 2. Run the guard against the tag you intend, before pushing it:
    `.github/scripts/release-guard.sh vX.Y.Z`. It passes when the tag equals
-   `KIT_TOOLS` and `MIN_KIT` is a release no newer than the tag, and otherwise
+   `KIT_TOOLS` in both workflows and `MIN_KIT` is a release no newer than the tag, and otherwise
    says which value to change.
 3. Tag the merged commit and publish the release, for example
    `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`, then

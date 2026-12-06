@@ -1,0 +1,103 @@
+---
+title: Records within a page
+summary: How an app declares whose records each person may read and change, how the kit makes a missing check fail to compile, and how the access matrix tests it.
+weight: 2
+lastmod: 2026-12-06
+---
+
+## What the kit decides, and what the app declares
+
+The access levels decide who may open a page. Within a page, a person who may
+open it must still reach only the records the app means them to reach. A
+trainee who opens the drafts page should see their own drafts and never
+another trainee's, even when they change the number in the address.
+
+The kit cannot know which records belong to whom, so the app declares it. Each
+table that holds people's records is listed once in the app's manifest, under
+`records`, with one rule for reading and one for changing. A rule takes one of
+four forms.
+
+| Rule | Who it admits |
+|---|---|
+| `private` | The person who added the record, and nobody else |
+| `managed:<role>` | The person who added the record, and every signed-in holder of the role |
+| `role:<role>` | Every holder of the role, on every record in the table |
+| `public` | Everyone who may open the page, with a published reason |
+
+A record shared with a group is a role that the gateway's administrator gives
+to that group. The decision about who belongs to the group therefore stays in
+the gateway, and the app makes no extra call for each request.
+
+## How a missing check becomes a compile error
+
+The app reaches a declared table only through the kit's `ownership` package.
+A handler asks the package about one record before showing or changing it,
+and receives a grant, which names the table, the action and the record's key
+as the database holds it. For a list, a count or an export, the handler asks
+for a scope, which is the condition that limits the query to the records the
+person may read. The app's store functions that read or change a declared
+table take a grant or a scope as a parameter. A handler that has not checked
+has neither, so the call does not compile.
+
+A record that does not exist and a record that belongs to someone else give
+the same answer, from the same single query, and the app answers both with the
+same "not found" page. A reader cannot learn from the answer whether a record
+exists.
+
+The person always comes from the gateway's identity, never from the request.
+A break-glass card and a device on the organisation's network name nobody, so
+they never pass a `private` or `managed` rule. They reach a declared table only
+where its rule is `public` or names one of the app's card roles.
+
+Some work genuinely reads across everyone's records, such as a statistics
+page or a weekly summary. The app does this through `Unrestricted`, which
+takes the table and a reason. The reasons are printed on the app's generated
+records page, beside the reasons for any table declared `public`, so a
+reviewer reads them in one place.
+
+## The access matrix
+
+Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
+published with its design docs, so that the clinician who owns the app can
+read and approve it. Each row is an action in plain words, such as "Delete a
+draft", and each column is one of six kinds of reader: the record's owner,
+another person with the same role, an administrator, a visitor who is not
+signed in, a device on the organisation's network, and a break-glass card.
+Each cell reads `yes`, `no` or `own`. `own` means that the action is allowed on
+the reader's own record and refused on anyone else's.
+
+The app's tests register one test for each row. The tests fail when a row has
+no test or a test has no row, so the matrix and the code cannot drift apart.
+For every action, the kit's `testkit` package then tries the requests an
+attacker would try, without the author writing them:
+
+- another person's record, which must be refused, and with 404 wherever the
+  matrix says `own`;
+- a record that does not exist, which must be answered exactly as another
+  person's record is;
+- form fields that name someone else as the owner, after which the stored
+  owner must still be the person signed in;
+- the same requests as htmx fragments, which are often built by different
+  code;
+- and a search of every response for a marker from any record its reader may
+  not see.
+
+## Proving that the matrix would notice
+
+A matrix that passes may still be too weak to notice a missing check. The
+mutation run answers that question. It builds the app's tests with the kit's
+checks on one declared table switched off, as though the author had forgotten
+them, and requires the matrix to fail. It repeats this for every declared
+table, so it runs the tests once for each table, and each app therefore runs
+it weekly and on each release rather than on every push. The switch exists only in a test build, and
+a program built with it refuses to start outside the tests.
+
+## What remains the author's
+
+The kit's checks within a page are warnings, never failures, because who may
+reach which records is the author's decision. kitlint warns about SQL that
+reaches a declared table from a function that takes no grant or scope, about a
+migration that adds an owner-like column to an undeclared table, and about an
+app that declares records without an access matrix. SQL assembled while the
+app runs can escape the warning, but the matrix's marker search still finds
+the record it exposes.

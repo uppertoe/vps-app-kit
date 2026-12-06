@@ -1,0 +1,42 @@
+# The kit's own mutation run: kitmutate against testkit's example app, which
+# must catch a missing check on each of its tables. It builds and runs the
+# example several times, so it runs weekly, on each release tag and on pull
+# requests that change the packages it proves, rather than on every push.
+name: Mutation
+
+on:
+  schedule:
+    - cron: "29 20 * * 0"
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - ownership/**
+      - testkit/**
+      - cmd/kitmutate/**
+      - .github/workflows/mutation.yml
+      - .github/workflows/app-mutation.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: go1.27.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The mutation build switches off one table and no other
+        run: go test -count=1 -tags ownership_mutate ./ownership/
+      - name: The example app's matrix catches a missing check on every table
+        env:
+          KIT_MUTATION_E2E: "1"
+        run: go test -count=1 -v -run 'TestMutationCatchesEachTable' ./cmd/kitmutate/

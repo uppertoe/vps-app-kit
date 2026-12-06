@@ -54,6 +54,17 @@ elif [ "$(printf '%s\n%s\n' "$min_kit" "$tag" | sort -V | tail -n 1)" != "$tag" 
   failed=1
 fi
 
+# The mutation workflow runs kitmutate at its own KIT_TOOLS, which must be
+# the same release.
+mutation="$(dirname "$workflow")/app-mutation.yml"
+if [ -f "$mutation" ]; then
+  mutation_tools="$(workflow="$mutation" value KIT_TOOLS)"
+  if [ "$mutation_tools" != "$tag" ]; then
+    echo "release guard: the tag is $tag but app-mutation.yml runs kitmutate at KIT_TOOLS $mutation_tools; set it to $tag and commit before tagging" >&2
+    failed=1
+  fi
+fi
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi

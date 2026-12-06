@@ -1,0 +1,19 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+records:
+  - table: drafts
+    label: Drafts
+    owner: author_email
+    read: private
+    change: private
+  - table: notes
+    label: Notes
+    owner: author_email
+    read: public
+    change: managed:admin
+    reason: Everyone who uses the app reads the notes
