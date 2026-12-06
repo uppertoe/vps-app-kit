@@ -81,6 +81,22 @@ func TestCompose(t *testing.T) {
 	}
 }
 
+// Files the host produces reach the app through an external named volume
+// that the platform creates, mounted read-only, which passes; a read-only
+// host path is refused all the same, with the recipe named.
+func TestHostFilesThroughAnExternalVolume(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "deploy/apps/demo/docker-compose.yml", goodCompose+
+		"    volumes:\n      - demo_data:/data\n      - evidence:/evidence:ro\nvolumes:\n  demo_data:\n  evidence:\n    name: demo-evidence\n    external: true\n")
+	if fs := checkCompose(root, demo()); len(fs) != 0 {
+		t.Fatalf("an external volume mounted read-only was flagged:\n%s", rules(fs))
+	}
+	write(t, root, "deploy/apps/demo/docker-compose.yml", goodCompose+"    volumes:\n      - /var/lib/vps-evidence/demo:/evidence:ro\n")
+	if got := rules(checkCompose(root, demo())); !strings.Contains(got, "mounts a host path") || !strings.Contains(got, "Reading files the host produces") {
+		t.Fatalf("a read-only host path:\n%s", got)
+	}
+}
+
 func TestEnvExample(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "deploy/apps/demo/.env.example", "PUBLIC_URL=https://x\nSMTP_PASS=CHANGE_ME\nAPI_KEY=\n#SECRET_TOKEN=CHANGE_ME\n")

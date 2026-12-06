@@ -133,14 +133,14 @@ func checkCompose(root string, m *manifest.Manifest) []finding {
 		for _, v := range listStrings(s["volumes"]) {
 			src, _, _ := strings.Cut(v, ":")
 			if strings.HasPrefix(src, "/") || strings.HasPrefix(src, "~") || strings.Contains(src, "docker.sock") {
-				bad(where + "volume " + src + " mounts a host path; use a named volume")
+				bad(where + "volume " + src + " mounts a host path; use a named volume, and for files the host produces, an external one the platform creates (\"Reading files the host produces\" in docs/RECIPES.md)")
 			}
 		}
 		if vs, ok := s["volumes"].([]any); ok {
 			for _, v := range vs {
 				if mv, ok := v.(map[string]any); ok {
 					if t, _ := mv["type"].(string); t == "bind" {
-						bad(where + "a bind mount of a host path is not allowed; use a named volume")
+						bad(where + "a bind mount of a host path is not allowed; use a named volume, and for files the host produces, an external one the platform creates (\"Reading files the host produces\" in docs/RECIPES.md)")
 					}
 				}
 			}
