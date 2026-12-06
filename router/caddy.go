@@ -12,9 +12,9 @@ import (
 // Site describes where the app is served, for the generated snippet.
 type Site struct {
 	// Name is the app's folder and service name under apps/ in the server
-	// repo, such as "fellows".
+	// repo, such as "events".
 	Name string
-	// Host is the site address, such as "enquiries.{$DOMAIN}".
+	// Host is the site address, such as "bookings.{$DOMAIN}".
 	Host string
 	// Port is the port the container listens on. Default 8080.
 	Port int

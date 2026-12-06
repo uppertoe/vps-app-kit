@@ -62,7 +62,7 @@ func newTestRouter() *Router {
 		w.Write([]byte("anon:" + r.Header.Get(gateway.HeaderEmail) + r.Header.Get(gateway.HeaderRoles)))
 	}
 	rt.HandleFunc("GET /{$}", access.Public("landing page"), echo)
-	rt.HandleFunc("POST /enquire", access.Public("enquiry form"), echo)
+	rt.HandleFunc("POST /book", access.Public("booking form"), echo)
 	rt.Handle("POST /hooks/github", access.Webhook("repository pushes"),
 		webhook.Handler(webhook.NewGitHub(hookKey), &memReplay{}, webhook.Options{}, func(w http.ResponseWriter, r *http.Request, _ []byte) { echo(w, r) }))
 	rt.HandleFunc("GET /home", access.Role("user"), echo)
@@ -86,7 +86,7 @@ var (
 )
 
 // Site is the test router's site, with the roles its routes name.
-var testSite = Site{Name: "fellows", Host: "enquiries.{$DOMAIN}", Label: "Fellowship enquiries",
+var testSite = Site{Name: "events", Host: "bookings.{$DOMAIN}", Label: "Event bookings",
 	Roles: []RoleDecl{{Name: "admin", Label: "Administrator"}, {Name: "reviewer", Label: "Reviewer"}}}
 
 func do(rt http.Handler, method, path string, id ident, extra map[string]string) *httptest.ResponseRecorder {
@@ -173,7 +173,7 @@ func TestUserOrNetworkCarriesUnnamedIdentity(t *testing.T) {
 
 func TestAnonymousRoutesNeverSeeIdentity(t *testing.T) {
 	rt := newTestRouter()
-	for _, p := range []struct{ method, path string }{{"GET", "/"}, {"POST", "/enquire"}, {"POST", "/hooks/github"}} {
+	for _, p := range []struct{ method, path string }{{"GET", "/"}, {"POST", "/book"}, {"POST", "/hooks/github"}} {
 		w := do(rt, p.method, p.path, admin, nil)
 		if body := w.Body.String(); body != "anon:" {
 			t.Errorf("%s %s: handler saw %q", p.method, p.path, body)
@@ -200,7 +200,7 @@ func TestCrossSiteWrites(t *testing.T) {
 	if w := do(rt, "POST", "/admin/7/note", admin, foreign); w.Code != 403 {
 		t.Errorf("gated write from a sibling: %d", w.Code)
 	}
-	if w := do(rt, "POST", "/enquire", anon, foreign); w.Code != 403 {
+	if w := do(rt, "POST", "/book", anon, foreign); w.Code != 403 {
 		t.Errorf("public write from a sibling: %d", w.Code)
 	}
 	if w := do(rt, "POST", "/hooks/github", anon, foreign); w.Code != 200 {
@@ -253,14 +253,14 @@ func TestCaddySnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"enquiries.{$DOMAIN} {",
+		"bookings.{$DOMAIN} {",
 		"path /admin /admin/*",
-		`# scaffold-app-label: "Fellowship enquiries"`,
+		`# scaffold-app-label: "Event bookings"`,
 		`# scaffold-roles: admin "Administrator" reviewer "Reviewer"`,
-		`import role "fellows" "admin" fellows:8080`,
-		`import role "fellows" "reviewer" fellows:8080`,
-		`import role "fellows" "user" fellows:8080`,
-		`import role_gate "fellows" "user"`,
+		`import role "events" "admin" events:8080`,
+		`import role "events" "reviewer" events:8080`,
+		`import role "events" "user" events:8080`,
+		`import role_gate "events" "user"`,
 		"import strip_public",
 		"# scaffold-lint: open-path -- /: landing page",
 		"# scaffold-lint: open-path -- /hooks/github: a signed webhook from repository pushes",
@@ -405,7 +405,7 @@ func TestAllPublicSiteCarriesPublicMarker(t *testing.T) {
 }
 
 func TestCaddyCardRoles(t *testing.T) {
-	site := Site{Name: "neverdrugs", Host: "neverdrugs.{$DOMAIN}", Label: "NeverDrugs",
+	site := Site{Name: "handbook", Host: "handbook.{$DOMAIN}", Label: "Handbook",
 		Roles: []RoleDecl{{Name: "curator", Label: "Curator"}, {Name: "emergency", Label: "Emergency card", Card: true}}}
 	rt := New(Options{PublicOrigin: origin})
 	h := func(http.ResponseWriter, *http.Request) {}
@@ -419,7 +419,7 @@ func TestCaddyCardRoles(t *testing.T) {
 	for _, want := range []string{
 		`# scaffold-roles: curator "Curator" emergency "Emergency card"`,
 		"# scaffold-card-roles: emergency",
-		`import role "neverdrugs" "emergency" neverdrugs:8080`,
+		`import role "handbook" "emergency" handbook:8080`,
 		"# GET /c/: card role emergency",
 	} {
 		if !strings.Contains(out, want) {
@@ -442,7 +442,7 @@ func TestCaddyCardRoles(t *testing.T) {
 }
 
 func TestCaddyCardPages(t *testing.T) {
-	site := Site{Name: "neverdrugs", Host: "neverdrugs.{$DOMAIN}", Label: "NeverDrugs",
+	site := Site{Name: "handbook", Host: "handbook.{$DOMAIN}", Label: "Handbook",
 		Roles: []RoleDecl{{Name: "emergency", Label: "Emergency card", Card: true}}}
 	h := func(http.ResponseWriter, *http.Request) {}
 	build := func() *Router {
@@ -453,12 +453,12 @@ func TestCaddyCardPages(t *testing.T) {
 		rt.HandleFunc("GET /about", access.Public("about the database"), h)
 		return rt
 	}
-	site.CardPages = []CardPage{{"/", "NeverDrugs home page"}, {"/c/fire-evacuation", "Fire evacuation"}}
+	site.CardPages = []CardPage{{"/", "Handbook home page"}, {"/c/fire-evacuation", "Fire evacuation"}}
 	out, err := build().Caddy(site)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `# scaffold-card-pages: / "NeverDrugs home page" /c/fire-evacuation "Fire evacuation"`; !strings.Contains(out, want) {
+	if want := `# scaffold-card-pages: / "Handbook home page" /c/fire-evacuation "Fire evacuation"`; !strings.Contains(out, want) {
 		t.Errorf("snippet lacks %q:\n%s", want, out)
 	}
 	for page, want := range map[string]string{

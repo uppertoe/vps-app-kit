@@ -91,7 +91,7 @@ as `# scaffold-card-pages:`.
 ```yaml
 card_pages:
   - path: /
-    label: NeverDrugs home page
+    label: Handbook home page
 ```
 
 An app's `cmd/server` passes `Card: r.Card` with each role it gives

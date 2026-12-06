@@ -3,7 +3,7 @@
 //
 // The router decides who may open a page. Within the page, a person who may
 // open it must still reach only the records the app means them to: their
-// own drafts, not another trainee's. Each table that holds people's records
+// own drafts, not another person's. Each table that holds people's records
 // is declared once in app.yaml under records, with a read mode and a change
 // mode (see manifest.Record), and the app reaches those records only through
 // three calls:

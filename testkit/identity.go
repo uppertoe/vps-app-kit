@@ -4,7 +4,7 @@
 // app's http.Handler in process, so the whole matrix runs in seconds.
 //
 // The app keeps its access matrix in design-docs/access-matrix.md, a
-// Markdown table published with its design docs, which the clinician who
+// Markdown table published with its design docs, which the person who
 // owns the app can read and approve. Actions run down the
 // side in plain words, each tagged with an id in backticks, and the six
 // fixture identities run across. A cell reads yes, no or own: own means

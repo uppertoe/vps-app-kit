@@ -67,7 +67,7 @@ the author to declare the class truthfully and to describe on the privacy page
 what the app holds, who sees it, where it is kept and for how long. An app
 that holds health information shows a warning until its author records that
 the server's health-information safeguards are in place, and the warning
-says that until then the app must not hold real patient data. The warning
+says that until then the app must not hold real health information. The warning
 never fails CI.
 
 ## The rest of the app's own work

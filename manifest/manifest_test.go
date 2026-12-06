@@ -8,15 +8,15 @@ import (
 )
 
 const good = `
-name: fellows
-title: Fellowship enquiries
-subdomain: enquiries
+name: events
+title: Event bookings
+subdomain: bookings
 data_class: health
 health_attestation: compliance/health-attestation.md
 outbound:
   - host: api.anthropic.com
-    purpose: Drafts a summary of each enquiry for staff
-    data: The enquiry text, without the applicant's contact details
+    purpose: Drafts a summary of each booking request for staff
+    data: The request text, without the person's contact details
 email:
   smtp_host: email-smtp.ap-southeast-2.amazonaws.com
   purpose: Replies to applicants
@@ -29,7 +29,7 @@ roles:
   - name: admin
     label: Administrator
 members:
-  - fellowship_coordinators
+  - event_coordinators
 `
 
 func TestParse(t *testing.T) {
@@ -37,11 +37,11 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Port != 8080 || m.SiteHost() != "enquiries.{$DOMAIN}" || len(m.Hosts()) != 1 || len(m.Roles) != 1 || m.Roles[0].Label != "Administrator" {
+	if m.Port != 8080 || m.SiteHost() != "bookings.{$DOMAIN}" || len(m.Hosts()) != 1 || len(m.Roles) != 1 || m.Roles[0].Label != "Administrator" {
 		t.Fatalf("%+v", m)
 	}
 	page := m.ConnectionsPage()
-	for _, want := range []string{"title: Connections", "`api.anthropic.com`", "`/hooks/github`", "email-smtp", "`fellowship_coordinators`"} {
+	for _, want := range []string{"title: Connections", "`api.anthropic.com`", "`/hooks/github`", "email-smtp", "`event_coordinators`"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
