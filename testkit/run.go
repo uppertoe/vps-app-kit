@@ -79,6 +79,11 @@ type Options struct {
 	CardRole string
 	// MissingID is a key that no record has. Default 987654321.
 	MissingID string
+	// Queries, when set, counts the statements the app's database runs, and
+	// Run fails a list whose number of queries grows with the number of
+	// records it shows (N+1). Open the database the Handler uses through
+	// it with sqlitex.OpenWith(path, queries.Wrap).
+	Queries *Queries
 }
 
 type markerInfo struct {
@@ -533,6 +538,40 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
 		r.partial(t, what, who, a.table, cell, a.list)
+		r.perRecord(t, what, a, who)
+	}
+}
+
+// moreRecords is how many records perRecord adds before it asks again.
+const moreRecords = 5
+
+// perRecord asks for the list, adds records its reader may see, and asks
+// again. The second answer shows more records, so a list that runs one
+// query per record runs more queries; a list built from a fixed number of
+// queries runs the same number, or fewer once the app's caches are warm.
+func (r *runner) perRecord(t *testing.T, what string, a Action, who Identity) {
+	t.Helper()
+	if r.o.Queries == nil {
+		return
+	}
+	count := func() int64 {
+		before := r.o.Queries.Count()
+		r.do(t, who, a.list(), a.table, false)
+		return r.o.Queries.Count() - before
+	}
+	first := count()
+	owner := who.Key
+	if !who.Named() {
+		owner = Owner
+	}
+	// A flagged record is one every reader of a flagged list may see, and
+	// the reader's own record shows whether it is flagged or not.
+	flagged := len(r.flags(a.table)) == 2
+	for range moreRecords {
+		r.seed(t, a.table, owner, flagged)
+	}
+	if second := count(); second > first {
+		t.Errorf("query count: %s ran %d queries, and %d once %d more records were added; build the list from a fixed number of queries, such as with a join or an IN list, rather than one query per record", what, first, second, moreRecords)
 	}
 }
 

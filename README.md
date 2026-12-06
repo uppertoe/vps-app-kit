@@ -442,6 +442,17 @@ testkit adds these cases to every row without the author writing them:
 - Every allowed GET is sent again with `HX-Request: true`, and that answer is
   searched for markers in the same way.
 
+#### Counting queries
+
+Run can also count the app's queries. Open the database the handler uses
+with `sqlitex.OpenWith(path, queries.Wrap)`, where `queries` is a
+`new(testkit.Queries)`, and pass the counter as `Options.Queries`. For each
+list a reader may see, Run then adds five records that reader may see and
+asks again. If the second answer ran more queries than the first, the list
+runs a query for each record (N+1), and the test fails with a message that
+starts `query count:`. kitmutate ignores those failures, because they are
+about speed rather than access.
+
 ## Device cookies
 
 ```go

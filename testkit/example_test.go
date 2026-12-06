@@ -109,10 +109,11 @@ func (s store) deleteNote(ctx context.Context, g ownership.Grant) error {
 
 var everyonesDrafts = ownership.Unrestricted("drafts", "Only the test of a broken list reads everyone's drafts")
 
-func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest) {
+func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest, *testkit.Queries) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "t.db")
-	db, err := sqlitex.Open(path)
+	queries := new(testkit.Queries)
+	db, err := sqlitex.OpenWith(path, queries.Wrap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +224,14 @@ func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest) {
 			failed(w, err)
 			return
 		}
+		if bug == "list-per-record" {
+			// One more query for each note, as a list that looks up
+			// something for every row would run.
+			for range list {
+				var n int
+				_ = db.QueryRowContext(r.Context(), `SELECT count(*) FROM notes`).Scan(&n)
+			}
+		}
 		fmt.Fprint(w, strings.Join(list, "\n"))
 	})
 	rt.HandleFunc("POST /notes/{id}/delete", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +246,7 @@ func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest) {
 		}
 		http.Redirect(w, r, "/notes", http.StatusSeeOther)
 	})
-	return rt, db, m
+	return rt, db, m, queries
 }
 
 func form(path string, v url.Values) *http.Request {
@@ -252,7 +261,7 @@ func get(path string) *http.Request {
 }
 
 func TestExampleApp(t *testing.T) {
-	h, db, m := app(t)
+	h, db, m, queries := app(t)
 	actions := map[string]testkit.Action{
 		"draft.list": testkit.List("drafts", func() *http.Request { return get("/drafts") }),
 		"draft.create": testkit.Create("drafts", func(marker string) *http.Request {
@@ -274,6 +283,7 @@ func TestExampleApp(t *testing.T) {
 		Origin:   origin,
 		Manifest: m,
 		DB:       db,
+		Queries:  queries,
 		Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
 			res, err := db.Exec(`INSERT INTO `+table+`(author_email, body) VALUES (?, ?)`, owner.Email, "Record "+marker)
 			if err != nil {
@@ -302,6 +312,7 @@ func TestMistakesAreCaught(t *testing.T) {
 		"delete-unchecked":    "was refused, but the record changed",
 		"action-extra":        "the Action `draft.export` has no row in access-matrix.md",
 		"row-missing":         "the row `note.delete` (access-matrix.md:10) has no test",
+		"list-per-record":     "query count: `note.list` by owner ran",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestExampleApp$", "-test.count=1")
@@ -310,7 +321,11 @@ func TestMistakesAreCaught(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the matrix passed an app with the mistake %s", name)
 			}
-			if !strings.Contains(string(out), "access matrix: ") || !strings.Contains(string(out), want) {
+			prefix := "access matrix: "
+			if strings.HasPrefix(want, "query count: ") {
+				prefix = "query count: "
+			}
+			if !strings.Contains(string(out), prefix) || !strings.Contains(string(out), want) {
 				t.Fatalf("the failure does not say %q:\n%s", want, out)
 			}
 		})
