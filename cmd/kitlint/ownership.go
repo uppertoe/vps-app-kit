@@ -61,7 +61,37 @@ func checkRecordsPage(root string) []finding {
 	return nil
 }
 
-var sqlVerbRe = regexp.MustCompile(`(?i)\b(select|insert|update|delete|replace)\b`)
+var (
+	sqlVerbRe   = regexp.MustCompile(`(?i)\b(select|insert|update|delete|replace)\b`)
+	writeVerbRe = regexp.MustCompile(`(?i)\b(insert|update|delete|replace|upsert|create|drop|alter)\b`)
+)
+
+// readableByAll lists the declared tables whose every record everyone who
+// may open the page may read: read: public, and a child table that leaves
+// reading to such a parent or declares read: public itself.
+func readableByAll(m *manifest.Manifest) map[string]bool {
+	out := map[string]bool{}
+	var open func(r manifest.Record, depth int) bool
+	open = func(r manifest.Record, depth int) bool {
+		if depth > len(m.Records) {
+			return false // a loop, which manifest.Parse refuses
+		}
+		if !r.Inherited(r.Read) && strings.TrimSpace(r.Read) != manifest.ModePublic {
+			return false
+		}
+		if !r.IsChild() {
+			return true
+		}
+		p, ok := m.RecordFor(r.ChildOf)
+		return ok && open(p, depth+1)
+	}
+	for _, r := range m.Records {
+		if open(r, 0) {
+			out[r.Table] = true
+		}
+	}
+	return out
+}
 
 // tableRefRe matches SQL that reads or writes the table.
 func tableRefRe(table string) *regexp.Regexp {
@@ -164,13 +194,18 @@ func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		out = append(out, lintOwnershipFile(path, rel, refs)...)
+		out = append(out, lintOwnershipFile(path, rel, refs, readableByAll(m))...)
 		return nil
 	})
 	return out
 }
 
-func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []finding {
+// lintOwnershipFile warns about the file's SQL that reaches a declared table
+// without a grant or a scope. A statement that only reads a table in
+// openToAll is left alone, because a helper that reads such a table, such as
+// the names of the categories, cannot show anyone more than its read mode
+// already allows them.
+func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToAll map[string]bool) []finding {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 	if err != nil || f.Name.Name == "ownership" {
@@ -248,7 +283,11 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []findi
 			if err != nil || !sqlVerbRe.MatchString(s) {
 				return true
 			}
+			readOnly := !writeVerbRe.MatchString(s)
 			for table, re := range refs {
+				if readOnly && openToAll[table] {
+					continue
+				}
 				if re.MatchString(s) {
 					add(lit, fmt.Sprintf("this SQL reaches %s, which app.yaml declares under records, in %s, which takes no ownership.Grant or ownership.Scope; take one, so that a handler cannot call it without checking first", table, fn.Name.Name))
 				}

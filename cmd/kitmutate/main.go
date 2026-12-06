@@ -58,6 +58,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/uppertoe/vps-app-kit/manifest"
@@ -274,7 +275,7 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 		r.message = fmt.Sprintf("%d matrix failures with %s switched off, such as\n         %s", len(r.failures), m.what(), r.failures[0])
 	case testErr != nil:
 		r.outcome = missed
-		r.message = fmt.Sprintf("with %s switched off the tests failed, but not on the access matrix, so the run proves nothing; make the tests pass in the %s build first", m.what(), Tag)
+		r.message = outsideMatrix(m, out)
 	case len(report) == 0 && m.op != "":
 		r.outcome = unused
 		r.message = fmt.Sprintf("no test reached %s; that is right when the app has no page that does it, and otherwise the page needs its row in the access matrix", m.what())
@@ -291,6 +292,39 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 		r.message = fmt.Sprintf("with %s switched off, %s reached records %s would have refused, and the access matrix still passed. Check the rows for the pages that reach %s: each cell for those identities should say no or own, and a page without a row needs one", m.what(), strings.Join(r.widened, ", "), subj, m.table)
 	}
 	return r
+}
+
+// docsOutside is the kit's explanation of tests outside the matrix in the
+// mutation run.
+const docsOutside = "https://github.com/uppertoe/vps-app-kit#tests-outside-the-matrix-in-the-mutation-run"
+
+var failRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)`)
+
+// outsideMatrix explains a run whose tests failed without a matrix failure.
+// The usual cause is a test of the app's own that checks package
+// ownership's answers itself, such as a store test that expects a refusal:
+// with the check switched off it fails, as it should, but that proves
+// nothing about the matrix.
+func outsideMatrix(m mutation, out string) string {
+	var names []string
+	seen := map[string]bool{}
+	for _, mm := range failRe.FindAllStringSubmatch(out, -1) {
+		// A subtest's parent fails with it; name the parent once.
+		name, _, _ := strings.Cut(mm[1], "/")
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	which := "some tests"
+	if len(names) > 0 {
+		which = strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("with %s switched off, %s failed, but not on the access matrix, so the run proves nothing about the matrix. "+
+		"The likely cause is a test outside the matrix that checks package ownership's answers itself, such as a store test that expects a refusal or ErrNoGrant: "+
+		"with the check switched off it fails, as it should. Only the access matrix may exercise the ownership checks in the %s build. "+
+		"Call testkit.SkipInMutationRun(t) at the start of each such test, or give its file the build constraint //go:build !%s, then run kitmutate again. See %s",
+		m.what(), which, Tag, Tag, docsOutside)
 }
 
 func mutate(o options, w io.Writer) ([]result, error) {
