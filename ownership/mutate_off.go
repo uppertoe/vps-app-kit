@@ -2,8 +2,14 @@
 
 package ownership
 
-// disabled reports whether the mutation run has switched off the checks on
-// the table. Outside that build it never has.
-func disabled(string) bool { return false }
+import "github.com/uppertoe/vps-app-kit/gateway"
+
+// switchedOff reports whether the mutation run has switched off one of the
+// table's checks. Outside that build it never has.
+func switchedOff(string, string) bool { return false }
+
+// noteMutation records, in the mutation build, that a switched-off check was
+// reached. Outside that build it does nothing.
+func noteMutation(string, string, gateway.Identity, bool) {}
 
 func guardMutation() {}

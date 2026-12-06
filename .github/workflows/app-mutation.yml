@@ -20,10 +20,21 @@
 #       uses: uppertoe/vps-app-kit/.github/workflows/app-mutation.yml@<sha>
 #       permissions:
 #         contents: read
+#       # with:
+#       #   ops: true   # also one run per operation on each table
 name: App mutation
 
 on:
   workflow_call:
+    inputs:
+      ops:
+        description: >-
+          Also switch off each operation on each table in turn (read, list,
+          edit, create and role), so that a matrix which misses one page's
+          check is caught too. It runs the tests several times per table,
+          and needs a KIT_TOOLS release whose kitmutate has -ops.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -47,4 +58,6 @@ jobs:
       - name: Use the toolchain go.mod names for every tool
         run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
       - name: The access matrix catches a missing check on every table (kitmutate)
-        run: go run "github.com/uppertoe/vps-app-kit/cmd/kitmutate@${KIT_TOOLS}" .
+        env:
+          OPS: ${{ inputs.ops && '-ops' || '' }}
+        run: go run "github.com/uppertoe/vps-app-kit/cmd/kitmutate@${KIT_TOOLS}" ${OPS:+"$OPS"} .
