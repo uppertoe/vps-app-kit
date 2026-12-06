@@ -11,6 +11,12 @@
 #         attestations: write
 #       secrets:
 #         RENOVATE_DISPATCH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+#       # with:
+#       #   mutation-on-access-changes: true
+#
+# With mutation-on-access-changes, a pull request that changes the access
+# rules also runs kitmutate, so a matrix too weak to notice a missing check
+# fails the pull request rather than the next weekly mutation run.
 #
 # The token is optional. With it, each published image asks the fleet's
 # Renovate runner for a servers pass, so the servers that run the app pick
@@ -30,6 +36,14 @@ on:
         description: "No longer used"
         type: string
         default: ""
+      mutation-on-access-changes:
+        description: >-
+          Run kitmutate on a pull request that changes the access rules:
+          app.yaml, design-docs/access-matrix.md, anything under
+          internal/store/, or a Go line that names package ownership or
+          package access. The weekly mutation run still covers the rest.
+        type: boolean
+        default: false
     secrets:
       # Fine-grained token with Actions read/write on uppertoe/renovate-runner
       # only. It can start a Renovate run but cannot change the runner or read
@@ -132,6 +146,54 @@ jobs:
       - name: Access rules through the real gateway (kitgate)
         run: |
           go run "github.com/uppertoe/vps-app-kit/cmd/kitgate@${KIT_TOOLS}" -image app:ci
+
+  # kitmutate on a pull request that changes the access rules, when the
+  # caller asks for it. It runs the app's tests once per declared table, so
+  # it runs only when the rules change; the weekly mutation run covers the
+  # rest.
+  mutation:
+    needs: checks
+    if: inputs.mutation-on-access-changes && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the change is measured against the base commit
+          persist-credentials: false
+      - id: changed
+        name: Does the pull request change the access rules?
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base "$BASE_SHA" HEAD)"
+          rules='^(app\.yaml|design-docs/access-matrix\.md|internal/store/)'
+          # A changed or removed Go line that names package ownership or
+          # package access: a check, a grant, a scope or a route's guard.
+          code='^[-+].*\b(ownership|access)\.'
+          files="$(git diff --name-only "$base" HEAD | grep -E "$rules" || true)"
+          lines="$(git diff "$base" HEAD -- '*.go' | grep -v -E '^(\+\+\+|---) ' | grep -c -E "$code" || true)"
+          if [[ -n "$files" || "$lines" != 0 ]]; then
+            echo "The pull request changes the access rules, so kitmutate runs."
+            [[ -n "$files" ]] && echo "  ${files//$'\n'/$'\n'  }"
+            [[ "$lines" != 0 ]] && echo "  $lines changed Go lines name package ownership or package access"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The pull request leaves the access rules alone, so kitmutate waits for the weekly run."
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changed.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Use the toolchain go.mod names for every tool
+        if: steps.changed.outputs.run == 'true'
+        run: echo "GOTOOLCHAIN=$(go env GOVERSION)" >> "$GITHUB_ENV"
+      - name: The access matrix catches a missing check on every table (kitmutate)
+        if: steps.changed.outputs.run == 'true'
+        run: go run "github.com/uppertoe/vps-app-kit/cmd/kitmutate@${KIT_TOOLS}" .
 
   publish:
     needs: [checks, container]
