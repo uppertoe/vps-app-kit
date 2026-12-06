@@ -125,7 +125,16 @@ type Record struct {
 	// one, a visitor who is not signed in included, such as a suggestion
 	// box whose suggestions only moderators read; Reason says why. private
 	// and managed need a signed-in person. Default: the Change mode.
+	//
+	// Create alone may also be on_behalf:<role>: every holder of the role
+	// may add a record owned by a person they name, such as a loan an
+	// administrator records for a member, and RecordedBy names the column
+	// that keeps the address of the person who added it.
 	Create string `yaml:"create"`
+	// RecordedBy is the column that holds the address of the person who
+	// added the record, required with create: on_behalf:<role>, where the
+	// owner is someone else.
+	RecordedBy string `yaml:"recorded_by"`
 	// Reason is required when any mode is public or a read flag is
 	// declared, and is published on the records page.
 	Reason string `yaml:"reason"`
@@ -176,16 +185,20 @@ const (
 	ModePublic  = "public"
 	ModeRole    = "role"
 	ModeManaged = "managed"
+	// ModeOnBehalf is a create mode only: on_behalf:<role> lets every
+	// holder of the role add a record owned by a person they name.
+	ModeOnBehalf = "on_behalf"
 )
 
 // ParseMode splits a mode such as "managed:admin" into its kind and role.
-// ok is false for anything that is not one of the four modes.
+// ok is false for anything that is not one of the four modes, or
+// on_behalf:<role>, which is valid only as a create mode.
 func ParseMode(s string) (kind, role string, ok bool) {
 	kind, role, hasRole := strings.Cut(strings.TrimSpace(s), ":")
 	switch kind {
 	case ModePrivate, ModePublic:
 		return kind, "", !hasRole
-	case ModeRole, ModeManaged:
+	case ModeRole, ModeManaged, ModeOnBehalf:
 		return kind, role, hasRole && roleNameRe.MatchString(role)
 	}
 	return "", "", false
@@ -206,14 +219,21 @@ func (r Record) Inherited(mode string) bool {
 	return r.IsChild() && strings.TrimSpace(mode) == ""
 }
 
-// HasOwner reports whether either mode depends on who owns a record.
+// HasOwner reports whether either mode depends on who owns a record, or
+// the create mode adds records on someone else's behalf.
 func (r Record) HasOwner() bool {
 	for _, m := range []string{r.Read, r.Change} {
 		if k, _, _ := ParseMode(m); k == ModePrivate || k == ModeManaged {
 			return true
 		}
 	}
-	return false
+	return r.OnBehalf()
+}
+
+// OnBehalf reports whether the create mode is on_behalf:<role>.
+func (r Record) OnBehalf() bool {
+	k, _, _ := ParseMode(r.Create)
+	return k == ModeOnBehalf
 }
 
 // IDColumn is the primary key column, "id" unless the manifest names one.
@@ -459,11 +479,15 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			switch {
 			case !ok:
 				bad("%s: %s must be private, public, role:<name> or managed:<name>, not %q", where, f.name, f.mode)
+			case kind == ModeOnBehalf && f.name != "create":
+				bad("%s: %s may not be %s; on_behalf says who may add a record for someone else, so it belongs under create", where, f.name, f.mode)
+			case kind == ModeOnBehalf && (role == "user" || cardRole[role]):
+				bad("%s: create %s must name a role held by named people, other than user, because its holders add records in other people's names", where, f.mode)
 			case kind == ModePublic:
 				public = true
 			case kind == ModeManaged && (role == "user" || cardRole[role]):
 				bad("%s: %s %s must name a role held by people, other than user", where, f.name, f.mode)
-			case (kind == ModeRole || kind == ModeManaged) && role != "user" && !roles[role]:
+			case (kind == ModeRole || kind == ModeManaged || kind == ModeOnBehalf) && role != "user" && !roles[role]:
 				bad("%s: %s %s names a role that roles does not declare", where, f.name, f.mode)
 			}
 		}
@@ -473,6 +497,16 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			}
 		} else if r.Owner != "" && !SQLiteName.MatchString(r.Owner) {
 			bad("%s: owner %q must be a lower-case SQLite name", where, r.Owner)
+		}
+		switch {
+		case r.OnBehalf() && r.IsChild():
+			bad("%s: a child table cannot take create: %s; its records are added under the %s record they belong to", where, r.Create, r.ChildOf)
+		case r.OnBehalf() && !SQLiteName.MatchString(r.RecordedBy):
+			bad("%s: create: %s needs recorded_by, the column that keeps the address of the person who added each record", where, r.Create)
+		case r.OnBehalf() && (r.RecordedBy == r.IDColumn() || r.RecordedBy == r.Owner || r.RecordedBy == r.ReadFlag):
+			bad("%s: recorded_by must name its own column, not the id, the owner or the read flag", where)
+		case !r.OnBehalf() && r.RecordedBy != "":
+			bad("%s: recorded_by goes with create: on_behalf:<role>; remove it, or declare who may add records for someone else", where)
 		}
 		if r.ReadFlag != "" {
 			kind, _, _ := ParseMode(r.Read)

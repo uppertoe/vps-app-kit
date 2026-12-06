@@ -189,7 +189,9 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 			return k
 		}
 		rk, ck, nk := kind(r.Read), kind(r.Change), kind(r.CreateMode())
-		roles := func(k string) bool { return k == manifest.ModeRole || k == manifest.ModeManaged }
+		roles := func(k string) bool {
+			return k == manifest.ModeRole || k == manifest.ModeManaged || k == manifest.ModeOnBehalf
+		}
 		for _, op := range Ops {
 			has := false
 			switch op {

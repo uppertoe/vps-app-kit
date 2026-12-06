@@ -24,10 +24,11 @@ const (
 	onList
 	onCreate
 	onCreateUnder
+	onCreateOnBehalf
 )
 
 // Action builds the request for one row of the matrix. Make one with
-// OnRecord, List, Create or CreateUnder.
+// OnRecord, List, Create, CreateUnder or CreateOnBehalf.
 type Action struct {
 	kind   kind
 	table  string
@@ -35,6 +36,8 @@ type Action struct {
 	list   func() *http.Request
 	create func(marker string) *http.Request
 	under  func(parentKey, marker string) *http.Request
+	// onBehalf builds a CreateOnBehalf request naming address.
+	onBehalf func(address, marker string) *http.Request
 	// state is the state the row's records are seeded in, or "".
 	state string
 }
@@ -94,7 +97,9 @@ type Options struct {
 	DB *sql.DB
 	// Seed adds one record to table owned by owner, with marker in a field
 	// that the app shows, and returns its key as text. owner.Context gives
-	// a context to add it through the app's own store.
+	// a context to add it through the app's own store. owner holds, beside
+	// their own roles, every role that the table's modes name, so a table
+	// only administrators change is seeded through owner.Context as well.
 	Seed func(t *testing.T, table string, owner Identity, marker string) string
 	// SeedUnder adds one record to a child table under the parent record
 	// whose key is parentKey, added by owner, with marker in a field that
@@ -186,6 +191,8 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			t.Fatalf("access matrix: the Action `%s` adds to %s, a child of %s; make it with testkit.CreateUnder", id, a.table, rec.ChildOf)
 		case a.kind == onCreateUnder && !rec.IsChild():
 			t.Fatalf("access matrix: the Action `%s` is a CreateUnder on %s, which app.yaml does not declare as a child table; make it with testkit.Create", id, a.table)
+		case a.kind == onCreateOnBehalf && !rec.OnBehalf():
+			t.Fatalf("access matrix: the Action `%s` is a CreateOnBehalf on %s, whose create mode in app.yaml is not on_behalf:<role>", id, a.table)
 		case a.state != "" && o.State == nil:
 			t.Fatalf("access matrix: the Action `%s` seeds its records in the state %q, so Options needs State", id, a.state)
 		}
@@ -203,7 +210,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			case !flagCell(c):
 			case rec.ReadFlag == "":
 				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, but %s declares no read_flag in app.yaml", key, row.ID, row.Line, c, a.table)
-			case a.kind == onCreate || a.kind == onCreateUnder:
+			case a.kind == onCreate || a.kind == onCreateUnder || a.kind == onCreateOnBehalf:
 				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, which applies to existing records; a new record is yes or no", key, row.ID, row.Line, c)
 			}
 		}
@@ -237,6 +244,8 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 						r.onCreate(t, row.ID, a, who, cell)
 					case onCreateUnder:
 						r.onCreateUnder(t, row.ID, a, who, cell)
+					case onCreateOnBehalf:
+						r.onCreateOnBehalf(t, row.ID, a, who, cell)
 					}
 				})
 			}
@@ -353,7 +362,7 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 		key, marker = r.seedUnder(t, table, parentKey, owner)
 	} else {
 		marker = r.newMarker()
-		key = r.o.Seed(t, table, r.ids[owner], marker)
+		key = r.o.Seed(t, table, r.seeder(table, owner), marker)
 		if rec.ReadFlag != "" {
 			v := 0
 			if flagged {
@@ -371,7 +380,7 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 		r.seedChildren(t, table, key, owner, except)
 	}
 	if state != "" {
-		r.o.State(t, table, key, r.ids[owner], state)
+		r.o.State(t, table, key, r.seeder(table, owner), state)
 	}
 	return key, marker
 }
@@ -382,7 +391,7 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, marker string) {
 	t.Helper()
 	marker = r.newMarker()
-	key = r.o.SeedUnder(t, table, parentKey, r.ids[owner], marker)
+	key = r.o.SeedUnder(t, table, parentKey, r.seeder(table, owner), marker)
 	rec, _ := r.o.Manifest.RecordFor(table)
 	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey]}
 	r.markers[marker] = m
@@ -453,6 +462,9 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 		names := forgedFields
 		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Owner != "" {
 			names = append([]string{rec.Owner}, names...)
+		}
+		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.RecordedBy != "" {
+			names = append([]string{rec.RecordedBy}, names...)
 		}
 		forged := map[string]string{}
 		for _, n := range names {
@@ -753,6 +765,8 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
+	default:
+		r.recordedBy(t, what, a.table, marker, who.Email)
 	}
 }
 

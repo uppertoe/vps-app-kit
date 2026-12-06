@@ -102,6 +102,9 @@ type table struct {
 	// parent is the table a child table's records belong to, and
 	// parentCol the column holding the parent's key; both "" otherwise.
 	parent, parentCol string
+	// recordedBy is the column that keeps who added a record, for a table
+	// whose create mode is on_behalf:<role>, or "".
+	recordedBy string
 }
 
 // inherit is the rule of a child table's mode that app.yaml leaves to the
@@ -147,12 +150,13 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			continue
 		}
 		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: read, change: change, flag: r.ReadFlag, create: create,
-			parent: r.ChildOf, parentCol: r.Parent}
+			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy}
 		// The names are quoted into SQL. manifest.Parse has checked them;
 		// a manifest built in code has not, so check them again here.
 		if !manifest.SQLiteName.MatchString(t.name) || !manifest.SQLiteName.MatchString(t.id) ||
 			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) ||
 			(t.flag != "" && !manifest.SQLiteName.MatchString(t.flag)) ||
+			(t.recordedBy != "" && !manifest.SQLiteName.MatchString(t.recordedBy)) ||
 			(t.parent != "" && (!manifest.SQLiteName.MatchString(t.parent) || !manifest.SQLiteName.MatchString(t.parentCol) || t.parent == t.name)) {
 			errs = append(errs, fmt.Errorf("ownership: records names %q with a table or column that is not a plain lower-case SQLite name", r.Table))
 			continue
@@ -166,6 +170,9 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		}
 		if t.parentCol != "" {
 			cols = append(cols, t.parentCol)
+		}
+		if t.recordedBy != "" {
+			cols = append(cols, t.recordedBy)
 		}
 		if err := columnsExist(ctx, db, t.name, cols); err != nil {
 			errs = append(errs, err)
@@ -289,7 +296,7 @@ func (p *Policy) reach(r rule, id gateway.Identity) reach {
 	switch r.kind {
 	case manifest.ModePublic:
 		return all
-	case manifest.ModeRole:
+	case manifest.ModeRole, manifest.ModeOnBehalf:
 		if p.holds(id, r.role) {
 			return all
 		}
@@ -541,18 +548,18 @@ func (p *Policy) create(ctx context.Context, t table) (Grant, error) {
 	switch t.create.kind {
 	case manifest.ModePublic:
 		ok = true
-	case manifest.ModeRole:
+	case manifest.ModeRole, manifest.ModeOnBehalf:
 		ok = p.holds(who, t.create.role)
 	case manifest.ModePrivate, manifest.ModeManaged:
 		ok = who.Named()
 	}
 	used := ok || switchedOff(t.name, opCreate) ||
-		(switchedOff(t.name, opRole) && t.create.kind == manifest.ModeRole && who.Named())
+		(switchedOff(t.name, opRole) && (t.create.kind == manifest.ModeRole || t.create.kind == manifest.ModeOnBehalf) && who.Named())
 	noteMutation(t.name, opCreate, who, used && !ok)
 	if !used {
 		return Grant{}, ErrNotFound
 	}
-	return Grant{table: t.name, action: create, owner: who.Email}, nil
+	return Grant{table: t.name, action: create, owner: who.Email, by: who.Email}, nil
 }
 
 // CreateUnder decides whether the person may add a record to a child table
@@ -640,6 +647,10 @@ type Grant struct {
 	// under is the Grant to change the parent record, for a Grant from
 	// CreateUnder.
 	under *Grant
+	// by is the address of the person who asked to add the record, for a
+	// Grant from Create, CreateUnder or CreateOnBehalf; "" from
+	// Unrestricted.
+	by string
 }
 
 // Record returns the key of the record the Grant allows, provided the Grant
@@ -878,7 +889,11 @@ func (e Everyone) Grant(id any, a Action) Grant {
 
 // CreateFor returns a Grant to add a record owned by owner, such as one a
 // webhook or a scheduled job adds for a named person. owner must be an
-// address the gateway gave, never one from a form. An empty owner, or one
+// address the gateway gave, never one from a form: a person who adds a
+// record in someone else's name, such as an administrator recording a loan
+// to a member, takes the Grant from Policy.CreateOnBehalf, under a table
+// whose create mode is on_behalf:<role>. kitlint warns when CreateFor is
+// given a value from the request. An empty owner, or one
 // with spaces or control characters, gives the zero Grant, which allows
 // nothing: a record added by nobody in particular, such as an anonymous
 // submission, comes from Create on a table whose create mode is public.

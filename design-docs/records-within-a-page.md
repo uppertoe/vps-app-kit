@@ -2,7 +2,7 @@
 title: Records within a page
 summary: How an app declares whose records each person may read and change, how the kit makes a missing check fail to compile, and how the access matrix tests it.
 weight: 2
-lastmod: 2026-12-06
+lastmod: 2026-12-07
 ---
 
 ## What the kit decides, and what the app declares
@@ -54,6 +54,20 @@ page or a weekly summary. The app does this through `Unrestricted`, which
 takes the table and a reason. The reasons are printed on the app's generated
 records page, beside the reasons for any table declared `public`, so a
 reviewer reads them in one place.
+
+## Records added for someone else
+
+Some records are added by one person and belong to another, such as a loan an
+administrator records for the member who borrows the item. This is the one
+place an owner comes from the form, so the app declares it on the table:
+`create: on_behalf:<role>` names the role whose holders may add records in
+other people's names, and `recorded_by` names the column that keeps who added
+each one. The kit refuses everyone else before it reads the address, accepts
+only a plain email address, and gives the store both addresses, so the app
+never takes either from the request. The access matrix's tests check that the
+record belongs to the person named, that it records who added it, and that an
+address in any other form is refused. kitlint warns when the app instead
+gives an owner from the request to `Unrestricted`, which records neither.
 
 ## The check and the change happen together
 

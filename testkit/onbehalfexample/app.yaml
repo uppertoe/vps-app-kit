@@ -1,0 +1,20 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+records:
+  - table: categories
+    label: Categories
+    read: public
+    change: role:admin
+    reason: Everyone sees the categories, and only administrators change them
+  - table: loans
+    label: Loans
+    owner: borrower_email
+    read: managed:admin
+    change: role:admin
+    create: on_behalf:admin
+    recorded_by: lent_by

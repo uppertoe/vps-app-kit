@@ -101,7 +101,7 @@ func tableRefRe(table string) *regexp.Regexp {
 // proofMethods are the calls that show a function works through the
 // ownership package even where it holds the policy in a field or an
 // Unrestricted value in a variable.
-var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "Scope": true, "Grant": true, "CreateFor": true}
+var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "Scope": true, "Grant": true, "CreateFor": true}
 
 // aliasRe matches SQL that gives a table another name, such as
 // FROM requests r or JOIN requests AS r, and captures the name.
