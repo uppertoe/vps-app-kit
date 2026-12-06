@@ -19,8 +19,10 @@ func TestMutationCatchesAMissingTenantCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := outcomes(res)
-	if got["requests tenant"] != caught {
-		t.Errorf("the tenant condition switched off was %v, want caught", got["requests tenant"])
+	for _, table := range []string{"requests", "resources", "notes"} {
+		if got[table+" tenant"] != caught {
+			t.Errorf("the tenant condition on %s switched off was %v, want caught", table, got[table+" tenant"])
+		}
 	}
 	for name, o := range got {
 		if o == missed {

@@ -364,7 +364,11 @@ func TestUnrestricted(t *testing.T) {
 	if _, err := everyone.Grant(2, Edit).Record("drafts", Edit); err != nil {
 		t.Error(err)
 	}
-	if o, err := everyone.CreateFor(" Someone@Example.org ").Owner("drafts"); err != nil || o != "someone@example.org" {
+	g, err := p.CreateFor(everyone, " Someone@Example.org ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, err := g.Owner("drafts"); err != nil || o != "someone@example.org" {
 		t.Errorf("CreateFor: %q %v", o, err)
 	}
 	if _, err := (Everyone{}).Grant(1, Read).Record("drafts", Read); !errors.Is(err, ErrNoGrant) {

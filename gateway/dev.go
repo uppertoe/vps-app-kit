@@ -34,7 +34,7 @@ func devIdentity(r *http.Request) (Identity, bool) {
 		return Identity{}, false
 	}
 	if tenant = strings.TrimSpace(tenant); tenant != "" {
-		if !TenantRe.MatchString(tenant) {
+		if !ValidTenant(tenant) {
 			return Identity{}, false
 		}
 		id.Tenant = tenant

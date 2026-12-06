@@ -63,6 +63,9 @@ func checkRecordsPage(root string) []finding {
 
 var sqlVerbRe = regexp.MustCompile(`(?i)\b(select|insert|update|delete|replace)\b`)
 
+// changeRe matches SQL that changes or deletes rows.
+var changeRe = regexp.MustCompile(`(?i)\b(update\s+["\x60\[]?[a-z_][a-z0-9_]*["\x60\]]?\s+set|delete\s+from)\b`)
+
 // tableRefRe matches SQL that reads or writes the table.
 func tableRefRe(table string) *regexp.Regexp {
 	return regexp.MustCompile("(?i)\\b(from|join|into|update)\\s+[\"`\\[]?" + regexp.QuoteMeta(table) + "\\b")
@@ -136,7 +139,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []findi
 		if !ok || fn.Body == nil {
 			continue
 		}
-		proven := false
+		proven, takesScope := false, false
 		for _, p := range fn.Type.Params.List {
 			t := p.Type
 			if st, ok := t.(*ast.StarExpr); ok {
@@ -144,7 +147,20 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []findi
 			}
 			if name, ok := isOwn(t); ok && (name == "Grant" || name == "Scope") {
 				proven = true
+				takesScope = takesScope || name == "Scope"
 			}
+		}
+		if takesScope {
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				if s, err := strconv.Unquote(lit.Value); err == nil && changeRe.MatchString(s) {
+					add(lit, fmt.Sprintf("%s takes an ownership.Scope and changes rows; a Scope is for reading, and admits records no grant may change, such as another person's under a role or a shared baseline row; change one record with a Grant from Check(..., ownership.Edit) and Grant.Where", fn.Name.Name))
+				}
+				return true
+			})
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch x := n.(type) {

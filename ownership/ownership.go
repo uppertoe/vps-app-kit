@@ -56,9 +56,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
@@ -101,8 +103,8 @@ var (
 	// ErrUndeclared means the table is not listed under records in
 	// app.yaml.
 	ErrUndeclared = errors.New("ownership: the table is not declared under records in app.yaml")
-	// ErrNoTenant means a Grant to add a record to a tenanted table names
-	// no tenant, so the record cannot be stored.
+	// ErrNoTenant means a Grant to add a record to a tenanted table would
+	// name no tenant, so the record cannot be stored.
 	ErrNoTenant = errors.New("ownership: the table keeps records apart for each tenant, and the grant names no tenant")
 )
 
@@ -130,14 +132,30 @@ type Policy struct {
 	cardRoles map[string]bool
 }
 
+// SettingTenant names the server setting that an app declaring tenancy
+// needs, set to "true", before New accepts its manifest. Set it only once
+// the server's gateway sends Remote-Tenant and its guard snippets delete
+// the copy a client sends: until then a client could name any tenant, so a
+// forgotten change on the server is a refused start rather than an open
+// one. Tests do not need it.
+const SettingTenant = "GATEWAY_SENDS_TENANT"
+
+// inTest reports whether the program is a test, which needs no setting.
+var inTest = testing.Testing
+
 // New builds the policy from app.yaml's records and checks it against the
-// database: every declared table and column must exist, and every table an
-// Unrestricted value names must be declared. Call it after the migrations
-// have run, so that a misspelt name stops the app at start-up.
+// database: every declared table and column must exist, every tenant column
+// must have TEXT affinity, and every table an Unrestricted value names must
+// be declared. Call it after the migrations have run, so that a misspelt
+// name stops the app at start-up. An app that declares tenancy also needs
+// the SettingTenant setting.
 func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error) {
 	guardMutation()
 	if db == nil || m == nil {
 		return nil, errors.New("ownership: New needs the database and the manifest")
+	}
+	if m.Tenanted() && !inTest() && os.Getenv(SettingTenant) != "true" {
+		return nil, fmt.Errorf("ownership: app.yaml declares tenancy, so the app starts only once the server confirms that its gateway sends Remote-Tenant and its guard snippets delete the copy a client sends; then set %s=true", SettingTenant)
 	}
 	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
 	for _, r := range m.Roles {
@@ -179,16 +197,14 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if t.tenant != "" {
 			cols = append(cols, t.tenant)
 		}
-		if err := columnsExist(ctx, db, t.name, cols); err != nil {
+		types, err := columnTypes(ctx, db, t.name, cols)
+		if err != nil {
 			errs = append(errs, err)
+		} else if t.tenant != "" && !textAffinity(types[t.tenant]) {
+			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the tenant, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store tenants such as 100 and 0100 as the same value", t.name, t.tenant, types[t.tenant]))
 		}
 		p.tables[t.name] = t
 		idColumns.Store(t.name, t.id)
-		if t.tenant != "" {
-			tenantColumns.Store(t.name, t.tenant)
-		} else {
-			tenantColumns.Delete(t.name)
-		}
 	}
 	for _, u := range unrestricted() {
 		if _, ok := p.tables[u.Table]; !ok {
@@ -201,33 +217,46 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	return p, nil
 }
 
-func columnsExist(ctx context.Context, db *sql.DB, tbl string, cols []string) error {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, tbl)
+// columnTypes checks that the table and every named column exist, and
+// returns each column's declared type.
+func columnTypes(ctx context.Context, db *sql.DB, tbl string, cols []string) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name, type FROM pragma_table_info(?)`, tbl)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	have := map[string]bool{}
+	have := map[string]string{}
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var n, typ string
+		if err := rows.Scan(&n, &typ); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
-		have[n] = true
+		have[n] = typ
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if len(have) == 0 {
-		return fmt.Errorf("ownership: records declares %s, but the database has no such table", tbl)
+		return nil, fmt.Errorf("ownership: records declares %s, but the database has no such table", tbl)
 	}
 	for _, c := range cols {
-		if !have[c] {
-			return fmt.Errorf("ownership: records declares %s.%s, but the table has no such column", tbl, c)
+		if _, ok := have[c]; !ok {
+			return nil, fmt.Errorf("ownership: records declares %s.%s, but the table has no such column", tbl, c)
 		}
 	}
-	return nil
+	return have, nil
+}
+
+// textAffinity reports whether a column declared with this type has TEXT
+// affinity, by SQLite's rules: a type containing INT has INTEGER affinity,
+// and otherwise one containing CHAR, CLOB or TEXT has TEXT affinity.
+func textAffinity(declared string) bool {
+	t := strings.ToUpper(declared)
+	if strings.Contains(t, "INT") {
+		return false
+	}
+	return strings.Contains(t, "CHAR") || strings.Contains(t, "CLOB") || strings.Contains(t, "TEXT")
 }
 
 func q(name string) string { return `"` + name + `"` }
@@ -408,7 +437,7 @@ func reachCondition(t table, read bool, r reach, who gateway.Identity, scoped bo
 	if tc == "" {
 		return cond, args
 	}
-	return tc + " AND (" + cond + ")", append(ta, args...)
+	return "(" + tc + " AND (" + cond + "))", append(ta, args...)
 }
 
 func (t table) rule(a Action) rule {
@@ -490,7 +519,7 @@ func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	if !used || !usedTenant {
 		return Grant{}, ErrNotFound
 	}
-	return Grant{table: t.name, action: create, owner: who.Email, tenant: who.Tenant}, nil
+	return Grant{table: t.name, action: create, owner: who.Email, tenant: who.Tenant, tenanted: t.tenant != ""}, nil
 }
 
 // Visible returns the Scope of the table's records the signed-in person may
@@ -517,9 +546,12 @@ type Grant struct {
 	id     any
 	action Action
 	owner  string
-	// tenant is the tenant a new record belongs to, for a Grant from
-	// Create.
-	tenant string
+	// tenant is the tenant a new record belongs to, and tenanted whether
+	// its table keeps records apart for each tenant, for a Grant to add a
+	// record. Both come from the policy, so the Grant itself says whether
+	// the store must write a tenant.
+	tenant   string
+	tenanted bool
 	// cond and args are the reach condition Check decided the grant
 	// under, which Where repeats inside the statement that uses it.
 	cond string
@@ -595,7 +627,7 @@ func Changed(res sql.Result, err error) error {
 }
 
 // Owner returns the address to store as a new record's owner, provided the
-// Grant came from Create (or Unrestricted's CreateFor) for this table. It
+// Grant came from Create (or Policy.CreateFor) for this table. It
 // is "" when the table's change mode is public or names a role and nobody
 // is named, such as for a break-glass card.
 func (g Grant) Owner(tableName string) (string, error) {
@@ -606,19 +638,15 @@ func (g Grant) Owner(tableName string) (string, error) {
 }
 
 // Tenant returns the tenant to store in a new record's tenant column,
-// provided the Grant came from Create for this table. It is the person's
-// tenant as the gateway named it, never one from the request, and "" for a
-// table without tenancy, whose store writes no tenant.
-//
-// On a tenanted table a Grant with no tenant, such as one from
-// Unrestricted's CreateFor, answers ErrNoTenant: a record stored without
-// its tenant would belong to no tenant, or, on a table with a baseline,
-// would be read by every tenant.
+// provided the Grant came from Create or Policy.CreateFor for this table. It
+// is the person's tenant as the gateway named it, never one from the
+// request, and "" for a table without tenancy, whose store writes no
+// tenant. Store it with the owner in the same INSERT.
 func (g Grant) Tenant(tableName string) (string, error) {
 	if g.table == "" || g.table != tableName || g.action != create {
 		return "", ErrNoGrant
 	}
-	if _, tenanted := tenantColumns.Load(g.table); tenanted && g.tenant == "" {
+	if g.tenanted && g.tenant == "" {
 		return "", ErrNoTenant
 	}
 	return g.tenant, nil
@@ -626,6 +654,13 @@ func (g Grant) Tenant(tableName string) (string, error) {
 
 // Scope is the part of a table a person may read. The zero Scope allows
 // nothing.
+//
+// A Scope is for reading only: a list, a count or an export. Never build an
+// UPDATE or DELETE from it. Its condition admits the records a person may
+// read, which include another person's under a role and, on a table with a
+// baseline, the shared baseline rows that no grant may change. Change one
+// record with a Grant from Check(..., Edit) and Grant.Where. kitlint warns
+// about a function that takes a Scope and changes rows.
 type Scope struct {
 	table string
 	cond  string
@@ -664,8 +699,6 @@ var (
 	// idColumns maps each declared table to its key column, recorded by
 	// New, so that a Grant from Unrestricted can build its Where.
 	idColumns sync.Map
-	// tenantColumns maps each tenanted table to its tenant column.
-	tenantColumns sync.Map
 )
 
 // Unrestricted returns the right to reach every record in the table, for
@@ -721,16 +754,30 @@ func (e Everyone) Grant(id any, a Action) Grant {
 	return Grant{table: e.table, id: id, action: a}
 }
 
-// CreateFor returns a Grant to add a record owned by owner, such as one a
-// webhook or a scheduled job adds for a named person. owner must be an
-// address the gateway gave, never one from a form. An empty owner, or one
-// with spaces or control characters, gives the zero Grant, which allows
-// nothing: a record added by nobody in particular, such as an anonymous
-// submission, comes from Create on a table whose create mode is public.
-func (e Everyone) CreateFor(owner string) Grant {
-	owner = strings.ToLower(strings.TrimSpace(owner))
-	if e.table == "" || owner == "" || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
-		return Grant{}
+// CreateFor returns a Grant to add a record owned by owner, from the right
+// to reach every record in the table, such as one a webhook or a scheduled
+// job adds for a named person. owner must be an address the gateway gave,
+// never one from a form. An empty owner, or one with spaces or control
+// characters, answers ErrNoGrant: a record added by nobody in particular,
+// such as an anonymous submission, comes from Create on a table whose
+// create mode is public.
+//
+// It is a method of the policy, so that the Grant carries the table's
+// tenancy itself. On a table that keeps records apart for each tenant it
+// answers ErrNoTenant, because nothing outside a request names a tenant the
+// gateway gave, and a record stored without one would belong to no tenant,
+// or, on a table with a baseline, would be read by every tenant.
+func (p *Policy) CreateFor(e Everyone, owner string) (Grant, error) {
+	t, err := p.table(e.table)
+	if err != nil {
+		return Grant{}, err
 	}
-	return Grant{table: e.table, action: create, owner: owner}
+	if t.tenant != "" {
+		return Grant{}, ErrNoTenant
+	}
+	owner = strings.ToLower(strings.TrimSpace(owner))
+	if owner == "" || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return Grant{}, ErrNoGrant
+	}
+	return Grant{table: t.name, action: create, owner: owner}, nil
 }

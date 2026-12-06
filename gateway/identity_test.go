@@ -129,6 +129,9 @@ func FuzzFromRequest(f *testing.F) {
 		r.Header.Set(HeaderEmail, email)
 		r.Header.Set(HeaderRoles, roles)
 		r.Header.Set(HeaderTenant, tenant)
+		if tn, err := TenantFrom(r); err == nil && tn != "" && !ValidTenant(tn) {
+			t.Fatalf("accepted tenant %q", tn)
+		}
 		id, err := FromRequest(r)
 		if err != nil {
 			return
@@ -144,13 +147,13 @@ func FuzzFromRequest(f *testing.F) {
 		if id.Email != "" && id.Domain() == "" {
 			t.Fatalf("accepted address %q without a domain", id.Email)
 		}
-		if id.Tenant != "" && !TenantRe.MatchString(id.Tenant) {
-			t.Fatalf("accepted tenant %q", id.Tenant)
+		if id.Tenant != "" {
+			t.Fatalf("FromRequest read the tenant %q", id.Tenant)
 		}
 	})
 }
 
-func TestTenantHeader(t *testing.T) {
+func TestTenantFrom(t *testing.T) {
 	req := func(tenants ...string) *http.Request {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, "a@example.org")
@@ -160,27 +163,31 @@ func TestTenantHeader(t *testing.T) {
 		}
 		return r
 	}
-	if id, err := FromRequest(req()); err != nil || id.Tenant != "" {
-		t.Fatalf("no tenant: %+v, %v", id, err)
+	if tn, err := TenantFrom(req()); err != nil || tn != "" {
+		t.Fatalf("no tenant: %q, %v", tn, err)
 	}
-	if id, err := FromRequest(req("ws-7f3a")); err != nil || id.Tenant != "ws-7f3a" {
-		t.Fatalf("one tenant: %+v, %v", id, err)
+	if tn, err := TenantFrom(req("ws-7f3a")); err != nil || tn != "ws-7f3a" {
+		t.Fatalf("one tenant: %q, %v", tn, err)
 	}
-	if _, err := FromRequest(req("a", "b")); err != ErrRepeatedHeader {
+	if _, err := TenantFrom(req("a", "b")); err != ErrRepeatedHeader {
 		t.Fatalf("two tenants: %v, want ErrRepeatedHeader", err)
 	}
-	for _, bad := range []string{"Tenant-A", "a b", "a/b", strings.Repeat("a", 65), "-a"} {
-		if _, err := FromRequest(req(bad)); err != ErrBadTenant {
+	// Anything SQLite could read as a number is refused, so that no column
+	// affinity can make two tenants equal.
+	for _, bad := range []string{"100", "0100", "1e2", "0x64", "-1", "inf", "infinity", "nan", "Tenant-A", "a b", "a/b", strings.Repeat("a", 65), "-a", "_a"} {
+		if _, err := TenantFrom(req(bad)); err != ErrBadTenant {
 			t.Errorf("%q: %v, want ErrBadTenant", bad, err)
 		}
 	}
-	// A tenant alone names nobody and holds no role.
-	r := httptest.NewRequest("GET", "/", nil)
-	r.Header.Set(HeaderTenant, "ws-7f3a")
-	if _, err := FromRequest(r); err != ErrNoIdentity {
-		t.Fatalf("tenant alone: %v, want ErrNoIdentity", err)
+	// FromRequest never reads the tenant, so an app without tenancy is
+	// unaffected by the header, even a malformed or repeated one.
+	for _, v := range [][]string{{"ws-7f3a"}, {"100"}, {"a", "b"}} {
+		id, err := FromRequest(req(v...))
+		if err != nil || id.Tenant != "" {
+			t.Fatalf("FromRequest with Remote-Tenant %q: %+v, %v", v, id, err)
+		}
 	}
-	r = req("ws-7f3a")
+	r := req("ws-7f3a")
 	StripHeaders(r)
 	if r.Header.Get(HeaderTenant) != "" {
 		t.Fatal("StripHeaders left Remote-Tenant")

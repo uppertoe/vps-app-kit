@@ -160,3 +160,48 @@ func TestKeyOnlyChange(t *testing.T) {
 		t.Fatalf("want one warning, on the key-only change at line 13, got:\n%s", got)
 	}
 }
+
+const scopeChangeGo = `package store
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/uppertoe/vps-app-kit/ownership"
+)
+
+type Store struct{ db *sql.DB }
+
+func (s *Store) ListDrafts(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.QueryContext(ctx, "SELECT id FROM drafts WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) ClearDrafts(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.ExecContext(ctx, "DELETE FROM drafts WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) CloseDrafts(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.ExecContext(ctx, "UPDATE drafts SET closed = 1 WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) EditDraft(ctx context.Context, g ownership.Grant) error {
+	cond, args, _ := g.Where("drafts", ownership.Edit)
+	return ownership.Changed(s.db.ExecContext(ctx, "UPDATE drafts SET body = '' WHERE "+cond, args...))
+}
+`
+
+func TestScopeFeedsAChange(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/store/drafts.go", scopeChangeGo)
+	fs := checkOwnershipCode(root, recordsManifest())
+	got := rules(fs)
+	if len(fs) != 2 || !strings.Contains(got, "ClearDrafts takes an ownership.Scope") || !strings.Contains(got, "CloseDrafts takes an ownership.Scope") {
+		t.Fatalf("want two warnings, on the DELETE and the UPDATE built from a Scope, got:\n%s", got)
+	}
+}

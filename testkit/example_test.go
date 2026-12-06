@@ -163,7 +163,7 @@ func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest, *testkit.Quer
 			return
 		}
 		if bug == "create-forged-owner" && r.FormValue("author_email") != "" {
-			g = everyonesDrafts.CreateFor(r.FormValue("author_email"))
+			g, _ = own.CreateFor(everyonesDrafts, r.FormValue("author_email"))
 		}
 		if err := st.addDraft(r.Context(), g, r.FormValue("body")); err != nil {
 			failed(w, err)

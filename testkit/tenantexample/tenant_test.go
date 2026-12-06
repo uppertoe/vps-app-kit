@@ -1,11 +1,14 @@
-// Package tenantexample is a small app that keeps its requests apart for
-// each workspace, so its matrix carries a column for the administrator in
-// another tenant. It is a package of its own because Unrestricted's
+// Package tenantexample is a small app that keeps its requests, its
+// resources and its notes apart for each workspace, so its matrix carries a
+// column for the administrator in another tenant. The resources hold a
+// shared baseline every workspace reads, and the notes a read flag that
+// shares a note within its workspace only. It is a package of its own because Unrestricted's
 // registry belongs to the program.
 package tenantexample_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,7 +53,9 @@ func TestTenantMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(`CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE resources (id INTEGER PRIMARY KEY, workspace TEXT, body TEXT NOT NULL);
+		CREATE TABLE notes (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, shared INTEGER, body TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	m, err := manifest.Load("app.yaml")
@@ -72,7 +77,63 @@ func TestTenantMatrix(t *testing.T) {
 		id, _ := gateway.From(r.Context())
 		return id.HasRole("admin")
 	}
-	rt := router.New(router.Options{PublicOrigin: origin})
+	rt := router.New(router.Options{PublicOrigin: origin, Tenancy: true})
+	list := func(table string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			sc, err := own.Visible(r.Context(), table)
+			if err != nil {
+				failed(w, err)
+				return
+			}
+			cond, args, _ := sc.Where(table)
+			rows, err := db.QueryContext(r.Context(), `SELECT body FROM `+table+` WHERE `+cond+` ORDER BY id`, args...)
+			if err != nil {
+				failed(w, err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var b string
+				_ = rows.Scan(&b)
+				fmt.Fprintln(w, b)
+			}
+		}
+	}
+	rt.HandleFunc("GET /resources", access.Role("user"), list("resources"))
+	rt.HandleFunc("GET /notes", access.Role("user"), list("notes"))
+	rt.HandleFunc("GET /notes/{id}", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
+		g, err := own.Check(r.Context(), "notes", r.PathValue("id"), ownership.Read)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		cond, args, _ := g.Where("notes", ownership.Read)
+		var b string
+		if err := db.QueryRowContext(r.Context(), `SELECT body FROM notes WHERE `+cond, args...).Scan(&b); err != nil {
+			failed(w, ownership.ErrNotFound)
+			return
+		}
+		fmt.Fprint(w, b)
+	})
+	rt.HandleFunc("POST /resources/{id}/rename", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
+		g, err := own.Check(r.Context(), "resources", r.PathValue("id"), ownership.Edit)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		cond, args, _ := g.Where("resources", ownership.Edit)
+		if bug == "scope-changes-baseline" {
+			// The mistake: a change built from the reader's Scope, which
+			// admits the shared baseline.
+			sc, _ := own.Visible(r.Context(), "resources")
+			cond, args, _ = sc.Where("resources")
+		}
+		if _, err := db.ExecContext(r.Context(), `UPDATE resources SET body = body || ' (renamed)' WHERE `+cond, args...); err != nil {
+			failed(w, err)
+			return
+		}
+		http.Redirect(w, r, "/resources", http.StatusSeeOther)
+	})
 	rt.HandleFunc("GET /requests", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 		sc, err := own.Visible(r.Context(), "requests")
 		if bug == "admin-lists-every-tenant" && isAdmin(r) {
@@ -152,7 +213,16 @@ func TestTenantMatrix(t *testing.T) {
 		Manifest: m,
 		DB:       db,
 		Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
-			res, err := db.Exec(`INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Request "+marker)
+			var res sql.Result
+			var err error
+			switch table {
+			case "requests":
+				res, err = db.Exec(`INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Request "+marker)
+			case "resources":
+				res, err = db.Exec(`INSERT INTO resources(workspace, body) VALUES (?, ?)`, owner.Tenant, "Resource "+marker)
+			case "notes":
+				res, err = db.Exec(`INSERT INTO notes(author_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Note "+marker)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,6 +236,10 @@ func TestTenantMatrix(t *testing.T) {
 		"request.add": testkit.Create("requests", func(marker string) *http.Request {
 			return post("/requests", url.Values{"body": {"Request " + marker}})
 		}),
+		"resource.list":   testkit.List("resources", func() *http.Request { return get("/resources") }),
+		"resource.rename": testkit.OnRecord("resources", func(key string) *http.Request { return post("/resources/"+key+"/rename", url.Values{}) }),
+		"note.list":       testkit.List("notes", func() *http.Request { return get("/notes") }),
+		"note.read":       testkit.OnRecord("notes", func(key string) *http.Request { return get("/notes/" + key) }),
 	})
 }
 
@@ -181,6 +255,7 @@ func TestTenantMistakesAreCaught(t *testing.T) {
 		"admin-lists-every-tenant": "`request.list` by admin answered 200 with a record of outsider's in requests",
 		"admin-reads-every-tenant": "`request.read` by outsider on owner's record was allowed",
 		"tenant-from-form":         "saved the record in the tenant \"tenant-a\" instead of \"tenant-b\"",
+		"scope-changes-baseline":   "changed a shared baseline record in resources",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestTenantMatrix$", "-test.count=1")

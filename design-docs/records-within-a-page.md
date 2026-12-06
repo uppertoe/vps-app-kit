@@ -111,11 +111,24 @@ The tenant comes only from the sign-in gateway, in the `Remote-Tenant` header
 that the gateway sets and the guard snippets delete from the client's
 request, and later from the signed identity. It never comes from a form, a
 query or a cookie the app sets. A person whose request carries no tenant
-reaches no tenant's records.
+reaches no tenant's records. The router reads the header only for an app
+that declares tenancy, so every other app is unaffected by it. An app that
+declares tenancy refuses to start until the server confirms, with the
+setting `GATEWAY_SENDS_TENANT=true`, that its gateway sends the header and
+its guard snippets delete the client's copy.
+
+A tenant identifier begins with a letter, and the tenant column must be
+declared `TEXT`. With numeric affinity, SQLite would store `100`, `0100` and
+`1e2` as one number, and three tenants would share their records, so the kit
+refuses to start with any other column type. A record added by a webhook or a
+job, outside any request, cannot be placed in a tenant, so the kit refuses it
+on a tenanted table.
 
 A table may also declare `baseline: true`. Its rows with no tenant are then a
 shared baseline that every tenant reads under the table's read rule and none
-can change, such as the resources a booking app starts with. Keys for a cache
+can change, such as the resources a booking app starts with. A scope for a
+list includes the baseline, so it is for reading only, and a change is always
+built from one record's grant. Keys for a cache
 or any other store outside the database are built with the identity's
 `TenantKey`, so one tenant's cached answer is never served to another.
 
@@ -147,6 +160,9 @@ attacker would try, without the author writing them:
   code;
 - form fields that name another tenant, after which the stored tenant must
   still be the person's own;
+- a shared baseline row in every baseline table, which no request may change;
+- records stored under tenants that look like numbers, which must come back
+  exactly as written and appear to nobody;
 - and a search of every response for a marker from any record its reader may
   not see, including every record of another tenant.
 

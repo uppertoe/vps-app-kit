@@ -14,3 +14,18 @@ records:
     tenant: workspace
     read: managed:admin
     change: managed:admin
+  - table: resources
+    label: Resources
+    tenant: workspace
+    baseline: true
+    read: public
+    change: role:admin
+    reason: Everyone in a workspace sees the resources they may book
+  - table: notes
+    label: Notes
+    owner: author_email
+    tenant: workspace
+    read: private
+    change: private
+    read_flag: shared
+    reason: An author may share a note with the rest of the workspace

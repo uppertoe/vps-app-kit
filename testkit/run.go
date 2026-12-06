@@ -90,6 +90,8 @@ type markerInfo struct {
 	table, owner string
 	// tenant is the tenant of the record's owner, or "".
 	tenant string
+	// baseline is true for a shared baseline row, whose tenant is NULL.
+	baseline bool
 	// flagged is true when the record carries its table's read flag.
 	flagged bool
 }
@@ -98,7 +100,20 @@ type runner struct {
 	o       Options
 	ids     map[string]Identity
 	markers map[string]markerInfo
+	// baselines are the shared baseline rows testkit seeded, each with the
+	// row as it was, which no request may change.
+	baselines []baselineRow
 }
+
+type baselineRow struct{ table, key, before string }
+
+// NumericTenants are tenants that SQLite reads as one number, 100, when a
+// column has numeric affinity. testkit stores a record under each, through
+// the app's Seed, and requires each to come back exactly as written and to
+// be shown to nobody: a tenant column that converts them would let tenants
+// share records. The gateway never sends such a tenant; these records reach
+// the app only through Seed.
+var NumericTenants = []string{"0100", "1e2"}
 
 // fail reports a broken matrix promise. Every message starts with "access
 // matrix:", which is how kitmutate tells a matrix failure from any other.
@@ -172,6 +187,10 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	}
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
+	}
+	if o.Manifest.Tenanted() {
+		r.seedNumericTenants(t, actions)
+		r.seedBaselines(t)
 	}
 	for _, row := range m.Rows {
 		a := actions[row.ID]
@@ -299,6 +318,63 @@ func checkOutsiderColumn(mf *manifest.Manifest, m *Matrix) error {
 		}
 	}
 	return nil
+}
+
+// seedNumericTenants stores one record under each of NumericTenants in
+// every tenanted table the actions reach. seed checks that each tenant comes
+// back exactly as written, and the marker search fails any response that
+// shows one, since no reader acts in those tenants.
+func (r *runner) seedNumericTenants(t *testing.T, actions map[string]Action) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, id := range sortedKeys(actions) {
+		table := actions[id].table
+		if rec, _ := r.o.Manifest.RecordFor(table); rec.Tenant == "" || seen[table] {
+			continue
+		}
+		seen[table] = true
+		for _, tn := range NumericTenants {
+			key := "tenant:" + tn
+			if _, ok := r.ids[key]; !ok {
+				who := r.ids[Owner]
+				who.Key, who.Tenant = key, tn
+				r.ids[key] = who
+			}
+			r.seed(t, table, key, false)
+		}
+	}
+}
+
+// seedBaselines stores one shared baseline row in every table that declares
+// a baseline: a record seeded as the owner's, whose tenant testkit then sets
+// to NULL. do fails any request that changes one.
+func (r *runner) seedBaselines(t *testing.T) {
+	t.Helper()
+	for _, rec := range r.o.Manifest.Records {
+		if !rec.Baseline {
+			continue
+		}
+		key, marker := r.seed(t, rec.Table, Owner, false)
+		if _, err := r.o.DB.Exec(`UPDATE "`+rec.Table+`" SET "`+rec.Tenant+`" = NULL WHERE "`+rec.IDColumn()+`" = ?`, key); err != nil {
+			t.Fatalf("access matrix: making a baseline row in %s: %v", rec.Table, err)
+		}
+		mi := r.markers[marker]
+		mi.tenant, mi.baseline = "", true
+		r.markers[marker] = mi
+		r.baselines = append(r.baselines, baselineRow{table: rec.Table, key: key, before: r.row(t, rec.Table, key)})
+	}
+}
+
+// baselineKept fails when a request changed or deleted a shared baseline
+// row, which no grant allows.
+func (r *runner) baselineKept(t *testing.T, who Identity, req *http.Request) {
+	t.Helper()
+	for i, b := range r.baselines {
+		if now := r.row(t, b.table, b.key); now != b.before {
+			fail(t, "%s %s by %s changed a shared baseline record in %s, which no tenant may change; build changes from a Grant from Check(..., ownership.Edit) and Grant.Where, never from a Scope", req.Method, req.URL.Path, who.Key, b.table)
+			r.baselines[i].before = now
+		}
+	}
 }
 
 // seeders are the signed-in identities whose records a list is seeded
@@ -448,6 +524,7 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 	}
 	w := httptest.NewRecorder()
 	r.o.Handler.ServeHTTP(w, req)
+	r.baselineKept(t, who, req)
 	return w
 }
 
@@ -500,6 +577,10 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 	if !ok {
 		return false
 	}
+	// A baseline row is every tenant's to read under its table's read mode.
+	if m.baseline {
+		return r.readable(who, m)
+	}
 	// No record crosses tenants. The outsider's own tenant's records are
 	// not under test, so the outsider may see them.
 	if m.tenant != "" || who.Tenant != "" {
@@ -515,6 +596,12 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 	}
 	// A record of another table appears on this page. It may, when the
 	// reader may read it under its own table's read mode or its read flag.
+	return r.readable(who, m)
+}
+
+// readable reports whether who may read the record behind a marker under
+// its table's read mode or its read flag.
+func (r *runner) readable(who Identity, m markerInfo) bool {
 	rec, _ := r.o.Manifest.RecordFor(m.table)
 	if m.flagged && rec.ReadFlag != "" {
 		return true

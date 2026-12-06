@@ -525,3 +525,38 @@ func TestCaddyRoleDeclarations(t *testing.T) {
 		}
 	}
 }
+
+// The router reads Remote-Tenant only for an app that declares tenancy.
+func TestTenancyOption(t *testing.T) {
+	send := func(tenancy bool, tenants ...string) (int, string) {
+		rt := New(Options{PublicOrigin: origin, Tenancy: tenancy})
+		var got gateway.Identity
+		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
+			got, _ = gateway.From(r.Context())
+		})
+		r := httptest.NewRequest("GET", "/home", nil)
+		r.Header.Set(gateway.HeaderEmail, "u@example.net")
+		r.Header.Set(gateway.HeaderRoles, "user")
+		for _, v := range tenants {
+			r.Header.Add(gateway.HeaderTenant, v)
+		}
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, r)
+		return w.Code, got.Tenant
+	}
+	if code, tn := send(true, "ws-a"); code != 200 || tn != "ws-a" {
+		t.Errorf("with tenancy: %d, %q; want 200 and ws-a", code, tn)
+	}
+	for _, bad := range [][]string{{"100"}, {"ws-a", "ws-b"}} {
+		if code, _ := send(true, bad...); code != 401 {
+			t.Errorf("with tenancy, Remote-Tenant %q: %d, want 401", bad, code)
+		}
+	}
+	// Without tenancy the header is never read: a malformed or repeated one
+	// changes nothing, and the identity names no tenant.
+	for _, v := range [][]string{{"ws-a"}, {"100"}, {"ws-a", "ws-b"}} {
+		if code, tn := send(false, v...); code != 200 || tn != "" {
+			t.Errorf("without tenancy, Remote-Tenant %q: %d, %q; want 200 and no tenant", v, code, tn)
+		}
+	}
+}

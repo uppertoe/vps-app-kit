@@ -12,8 +12,9 @@
 //	Remote-Roles   a comma-separated set: the roles the person holds in this
 //	               app, such as "user" or "admin"
 //	Remote-Tenant  the tenant the person acts in, such as a workspace, when
-//	               the gateway assigns one; read only by an app whose
-//	               app.yaml declares tenancy (see package ownership)
+//	               the gateway assigns one; read only through TenantFrom,
+//	               which the router calls only for an app whose app.yaml
+//	               declares tenancy (see package ownership)
 //
 // The gateway's admin pages decide who holds each role: a domain group, a
 // list, named people, a break-glass card, a network or guests. A role given
@@ -62,8 +63,20 @@ const (
 var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // TenantRe is the shape of a tenant identifier: an opaque lower-case name
-// the gateway assigns, never one a person types.
-var TenantRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+// the gateway assigns, never one a person types. It begins with a letter,
+// so that no identifier can be read as a number: a column with numeric
+// affinity would store "100", "0100" and "1e2" as the same value. ValidTenant
+// also refuses the words SQLite may read as a number.
+var TenantRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// ValidTenant reports whether s is a tenant identifier.
+func ValidTenant(s string) bool {
+	switch s {
+	case "inf", "infinity", "nan":
+		return false
+	}
+	return TenantRe.MatchString(s)
+}
 
 // Identity is who the gateway says is making the request.
 type Identity struct {
@@ -105,24 +118,11 @@ const cardPrefix = "breakglass:"
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
+//
+// It never reads Remote-Tenant, so an app that declares no tenancy is
+// unaffected by it; the router reads the tenant with TenantFrom only for an
+// app that does.
 func FromRequest(r *http.Request) (Identity, error) {
-	id, err := fromRequest(r)
-	if err != nil {
-		return Identity{}, err
-	}
-	if len(r.Header.Values(HeaderTenant)) > 1 {
-		return Identity{}, ErrRepeatedHeader
-	}
-	if t := strings.TrimSpace(r.Header.Get(HeaderTenant)); t != "" {
-		if !TenantRe.MatchString(t) {
-			return Identity{}, ErrBadTenant
-		}
-		id.Tenant = t
-	}
-	return id, nil
-}
-
-func fromRequest(r *http.Request) (Identity, error) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
 		if len(r.Header.Values(h)) > 1 {
 			return Identity{}, ErrRepeatedHeader
@@ -240,6 +240,21 @@ func (id Identity) AtDomain(domains ...string) bool {
 		}
 	}
 	return false
+}
+
+// TenantFrom reads the tenant the gateway named in Remote-Tenant, or "" when
+// it named none. It refuses a repeated header and a value that is not a
+// tenant identifier. Call it only for an app that declares tenancy, on a
+// gated route, after FromRequest has admitted the request.
+func TenantFrom(r *http.Request) (string, error) {
+	if len(r.Header.Values(HeaderTenant)) > 1 {
+		return "", ErrRepeatedHeader
+	}
+	t := strings.TrimSpace(r.Header.Get(HeaderTenant))
+	if t != "" && !ValidTenant(t) {
+		return "", ErrBadTenant
+	}
+	return t, nil
 }
 
 // TenantKey returns a key for a cache or any other store kept outside the

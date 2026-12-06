@@ -186,8 +186,22 @@ func TestTenantCreate(t *testing.T) {
 	}
 	resetRegistry(t)
 	every := Unrestricted("requests", "The test of a record added without a tenant")
-	if _, err := every.CreateFor("owner@example.org").Tenant("requests"); !errors.Is(err, ErrNoTenant) {
+	g2, err := p.CreateFor(every, "owner@example.org")
+	if !errors.Is(err, ErrNoTenant) {
 		t.Fatalf("CreateFor on a tenanted table: %v, want ErrNoTenant", err)
+	}
+	// The refused grant allows nothing, so a store cannot insert a record
+	// with no tenant from it.
+	if _, err := g2.Owner("requests"); !errors.Is(err, ErrNoGrant) {
+		t.Fatalf("Owner on the refused grant: %v, want ErrNoGrant", err)
+	}
+	if _, err := g2.Tenant("requests"); !errors.Is(err, ErrNoGrant) {
+		t.Fatalf("Tenant on the refused grant: %v, want ErrNoGrant", err)
+	}
+	// A grant whose tenancy is known but whose tenant is missing is refused
+	// by Tenant, whatever made it.
+	if _, err := (Grant{table: "requests", action: create, owner: "a@example.org", tenanted: true}).Tenant("requests"); !errors.Is(err, ErrNoTenant) {
+		t.Fatalf("a tenanted grant without a tenant: %v, want ErrNoTenant", err)
 	}
 }
 
@@ -291,5 +305,130 @@ func TestTenantPage(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)
 		}
+	}
+}
+
+// With numeric affinity SQLite stores "100", "0100" and "1e2" as the same
+// value, so three tenants would share their records. New refuses a tenant
+// column without TEXT affinity.
+func TestTenantColumnNeedsTextAffinity(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// The probe: the collision is real.
+	if _, err := db.Exec(`CREATE TABLE probe (w NUMERIC); INSERT INTO probe VALUES ('100'), ('0100'), ('1e2')`); err != nil {
+		t.Fatal(err)
+	}
+	var distinct int
+	if err := db.QueryRow(`SELECT count(DISTINCT w) FROM probe`).Scan(&distinct); err != nil || distinct != 1 {
+		t.Fatalf("the probe found %d distinct values (%v); the test no longer shows the collision", distinct, err)
+	}
+	m, err := manifest.Parse([]byte(`name: demo
+title: Demo
+subdomain: demo
+data_class: personal
+tenancy: {label: Workspace}
+records:
+  - {table: items, label: Items, owner: author_email, tenant: workspace, read: private, change: private}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ, ok := range map[string]bool{
+		"TEXT": true, "VARCHAR(64)": true, "CHARACTER(20)": true, "CLOB": true, "text": true,
+		"INTEGER": false, "NUMERIC": false, "": false, "REAL": false, "BLOB": false, "BIGINT": false,
+		"POINT": false, "TINT": false, "CHARINT": false,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			if _, err := db.Exec(`DROP TABLE IF EXISTS items; CREATE TABLE items (id INTEGER PRIMARY KEY, author_email TEXT, workspace ` + typ + `, body TEXT)`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := New(context.Background(), db, m)
+			switch {
+			case ok && err != nil:
+				t.Fatalf("a %q column was refused: %v", typ, err)
+			case !ok && (err == nil || !strings.Contains(err.Error(), "must be declared TEXT")):
+				t.Fatalf("a %q column: %v, want a refusal", typ, err)
+			}
+		})
+	}
+}
+
+// The condition is one parenthesised expression, so a statement that
+// negates or combines it cannot separate the tenant clause from the rest.
+func TestTenantConditionIsParenthesised(t *testing.T) {
+	p, db := tenantSetup(t)
+	var total int
+	if err := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []gateway.Identity{ownerA, peerA, adminA, adminB, ownerB} {
+		sc, err := p.Visible(as(who), "requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cond, args, _ := sc.Where("requests")
+		if !strings.HasPrefix(cond, "(") || !strings.HasSuffix(cond, ")") {
+			t.Fatalf("the condition %q is not parenthesised", cond)
+		}
+		var in, out int
+		if err := db.QueryRow(`SELECT count(*) FROM requests WHERE `+cond, args...).Scan(&in); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT count(*) FROM requests WHERE NOT `+cond, args...).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		if in+out != total {
+			t.Errorf("%s: %d rows match the condition and %d its negation, of %d", who.Email, in, out, total)
+		}
+	}
+}
+
+// An app that declares tenancy starts only with the setting that confirms
+// the server's gateway sends and strips Remote-Tenant.
+func TestTenancyNeedsTheSetting(t *testing.T) {
+	saved := inTest
+	inTest = func() bool { return false }
+	t.Cleanup(func() { inTest = saved })
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(tenantSchema); err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Parse([]byte(tenantManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"", "1", "yes", "TRUE"} {
+		t.Setenv(SettingTenant, v)
+		if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), SettingTenant+"=true") {
+			t.Fatalf("%s=%q: %v, want a refusal naming the setting", SettingTenant, v, err)
+		}
+	}
+	t.Setenv(SettingTenant, "true")
+	if _, err := New(context.Background(), db, m); err != nil {
+		t.Fatalf("with the setting: %v", err)
+	}
+	// An app without tenancy needs nothing.
+	t.Setenv(SettingTenant, "")
+	plain, err := manifest.Parse([]byte(testManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdb, err := sqlitex.Open(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pdb.Close() })
+	if _, err := pdb.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(context.Background(), pdb, plain); err != nil {
+		t.Fatalf("an app without tenancy: %v", err)
 	}
 }

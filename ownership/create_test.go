@@ -133,14 +133,29 @@ func TestCreateModeManifest(t *testing.T) {
 }
 
 func TestCreateForNeedsAnOwner(t *testing.T) {
+	p, _ := setup(t)
 	resetRegistry(t)
 	e := Unrestricted("drafts", "Test")
 	for _, bad := range []string{"", "  ", "a b@example.org", "x\n@example.org", "x\x00@example.org"} {
-		if _, err := e.CreateFor(bad).Owner("drafts"); !errors.Is(err, ErrNoGrant) {
+		g, err := p.CreateFor(e, bad)
+		if !errors.Is(err, ErrNoGrant) {
+			t.Errorf("CreateFor(%q): %v, want ErrNoGrant", bad, err)
+		}
+		if _, err := g.Owner("drafts"); !errors.Is(err, ErrNoGrant) {
 			t.Errorf("CreateFor(%q) gave a usable grant", bad)
 		}
 	}
-	if o, err := e.CreateFor(" Owner@Example.org ").Owner("drafts"); err != nil || o != "owner@example.org" {
+	g, err := p.CreateFor(e, " Owner@Example.org ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, err := g.Owner("drafts"); err != nil || o != "owner@example.org" {
 		t.Errorf("CreateFor of a real address: %q, %v", o, err)
+	}
+	if tn, err := g.Tenant("drafts"); err != nil || tn != "" {
+		t.Errorf("Tenant on a table without tenancy: %q, %v", tn, err)
+	}
+	if _, err := p.CreateFor(Unrestricted("undeclared", "Test"), "a@example.org"); !errors.Is(err, ErrUndeclared) {
+		t.Errorf("CreateFor on an undeclared table: %v, want ErrUndeclared", err)
 	}
 }

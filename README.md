@@ -391,8 +391,8 @@ an empty owner for a signed-in reader.
 
 The handler still takes its `Grant` from `s.own.Create(ctx, "suggestions")`,
 as for any other record, and the store's function takes the grant. Do not
-use `Unrestricted` for this: `Everyone.CreateFor` needs an address the
-gateway gave, and an empty one gives a `Grant` that allows nothing.
+use `Unrestricted` for this: `s.own.CreateFor(everyone, owner)` needs an
+address the gateway gave, and an empty one is refused.
 
 A public form needs a limit on how often it can be sent. `secure.Limiter`
 counts attempts per key in memory, and `secure.AddrKey` keys a visitor's
@@ -442,23 +442,46 @@ records:
 
 `Check`, `Visible`, `Create` and `Grant.Where` then confine every statement
 to the tenant in `gateway.From(ctx).Tenant`, which comes only from the
-gateway's `Remote-Tenant` header. Store a new record's tenant from the grant,
-beside its owner:
+gateway's `Remote-Tenant` header. The router reads that header only when
+`router.Options.Tenancy` is true, so set it from `m.Tenanted()`; an app
+without tenancy never reads it. Declare each tenant column `TEXT`:
+`ownership.New` refuses any other affinity, because SQLite would store
+tenants such as `100` and `0100` as one number. Store a new record's tenant
+from the grant, beside its owner:
 
 ```go
 g, err := s.own.Create(ctx, "requests")
 owner, _ := g.Owner("requests")
-tenant, err := g.Tenant("requests") // the person's tenant; ErrNoTenant from CreateFor
+tenant, err := g.Tenant("requests") // the person's tenant, never the form's
 _, err = db.ExecContext(ctx, `INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner, tenant, body)
 ```
 
+A `Scope` is for reading only. Never build an `UPDATE` or `DELETE` from one:
+it admits rows no grant may change, such as the shared baseline, and kitlint
+warns about a function that takes a `Scope` and changes rows. A webhook or a
+job adds a record for a named person with `s.own.CreateFor(everyone, owner)`,
+which refuses a tenanted table, because nothing outside a request names a
+tenant the gateway gave.
+
 Key every cache with `id.TenantKey(...)`. The access matrix needs a column
-headed Another tenant, whose cells all read `no`; testkit then seeds records
-in a second tenant, forges tenant fields into every form, and fails any
-response that carries another tenant's record. kitmutate's `-ops` adds a
-`tenant` run that switches off only the tenant condition. A tenant's records
-must not be enabled on a server until the gateway sets `Remote-Tenant` and the
-guard snippets delete the client's copy.
+headed Another tenant, whose cells all read `no`. testkit then:
+
+- seeds records in a second tenant and fails any response that carries
+  another tenant's record;
+- forges tenant fields into every form and checks the stored tenant;
+- seeds one baseline row in every baseline table and fails any request that
+  changes it;
+- stores records under the tenants `0100` and `1e2` through `Seed`, which
+  must come back exactly as written and be shown to nobody.
+
+`Seed` must handle every baseline table. kitmutate's `-ops` adds a `tenant`
+run that switches off only the tenant condition.
+
+An app that declares tenancy refuses to start unless the server sets
+`GATEWAY_SENDS_TENANT=true` (tests need no setting). Set it only once the
+server's gateway sends `Remote-Tenant` and its guard snippets delete the copy
+a client sends, so that a forgotten change on the server is a refused start
+rather than an open one.
 
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
