@@ -25,6 +25,7 @@ app should be built some other way.
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
 | `serve` | JSON logs to stdout, a request log with no personal data, the `/readyz` readiness probe, the `X-Release` header, graceful shutdown and the `-healthcheck` probe. |
 | `release` | Names the build the app is running, from `RELEASE_ID`, a link-time flag or the git commit. |
+| `lifecycle` | Tracks the app from starting through ready, active and draining to stopped, and starts background work only once the app is active. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
@@ -157,10 +158,10 @@ platform's 512 MB benchmark will set the final figures.
 healthcheck uses it. `/readyz` answers 200 only when the app can serve now,
 and a deploy waits for it before sending traffic to a new container. The
 server answers `/readyz` itself, before the router, so no access level stands
-in its way and the router's load shedding never holds it back. The generated Caddy snippet forwards it only if the app registers
-a route that covers it, such as `/`. Either probe's body is only `ok`, `ready`
-or `not ready`; the reason the app is not ready goes to the log, once, when
-readiness changes.
+in its way and the router's load shedding never holds it back. The generated
+Caddy snippet forwards it only if the app registers a route that covers it,
+such as `/`. Either probe's body is only `ok`, `ready` or `not ready`; the
+reason the app is not ready goes to the log, once, when readiness changes.
 
 Pass the app's own checks to `serve.RunWith` as `Ready`: the database
 answers, `sqlitex.Applied` finds every migration has run, required settings
@@ -181,6 +182,30 @@ closes its listener and gives requests already running until
 `ShutdownTimeout` (eight seconds) to finish. Docker waits ten seconds before
 it kills a container, so raise `stop_grace_period` in the compose file before
 raising either.
+
+## Lifecycle
+
+An app moves through five stages: starting, ready, active, draining and
+stopped. It is ready once `Started` is called after its start-up checks, and
+active once the first request other than a probe arrives, or 30 seconds
+after it became ready if nobody visits. Background work registered with
+`OnActive` starts only then, so a candidate container in a blue/green deploy
+that fails its smoke test is removed without having run a job. When the
+container is asked to stop, the app drains: readiness fails and background
+work is told to stop.
+
+```go
+lc := lifecycle.New(lifecycle.Options{Log: log})
+lc.Check("database", db.PingContext)
+lc.OnActive("reminders", reminders.Run)
+// migrations and start-up checks, then:
+lc.Started()
+serve.RunWith(ctx, serve.Options{Addr: addr, Handler: lc.Track(rt), Log: log,
+	Ready: lc.Ready, OnDrain: lc.Drain, AfterShutdown: lc.Wait})
+```
+
+Two versions can both be active for a few seconds while the old one drains,
+so work that must run in one place at a time also takes the singleton lease.
 
 ## Records within a page
 
