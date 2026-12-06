@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/router"
@@ -150,13 +151,39 @@ CREATE TABLE loans (id INTEGER PRIMARY KEY, borrower_email TEXT NOT NULL, lent_b
 			return
 		}
 		item := r.FormValue("item")
-		if bug == "recorded-by-from-form" {
+		if bug == "owner-as-typed" {
+			by, _ := g.RecordedBy("loans")
+			_, err = db.ExecContext(r.Context(), `INSERT INTO loans(borrower_email, lent_by, item) VALUES (?, ?, ?)`, named, by, item)
+		} else if bug == "recorded-by-from-form" {
 			borrower, _ := g.Owner("loans")
 			_, err = db.ExecContext(r.Context(), `INSERT INTO loans(borrower_email, lent_by, item) VALUES (?, ?, ?)`, borrower, r.FormValue("lent_by"), item)
 		} else {
 			_, err = lend(r.Context(), g, item)
 		}
 		if err != nil {
+			failed(w, err)
+			return
+		}
+		http.Redirect(w, r, "/loans", http.StatusSeeOther)
+	})
+	// Changing a loan changes its item, and never who recorded it.
+	rt.HandleFunc("POST /loans/{id}/edit", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
+		g, err := own.Check(r.Context(), "loans", r.PathValue("id"), ownership.Edit)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		cond, args, err := g.Where("loans", ownership.Edit)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		set, vals := `item = ?`, []any{r.FormValue("item")}
+		if bug == "recorded-by-changed-on-edit" {
+			who, _ := gateway.From(r.Context())
+			set, vals = `item = ?, lent_by = ?`, append(vals, who.Email)
+		}
+		if err := ownership.Changed(db.ExecContext(r.Context(), `UPDATE loans SET `+set+` WHERE `+cond, append(vals, args...)...)); err != nil {
 			failed(w, err)
 			return
 		}
@@ -201,6 +228,9 @@ CREATE TABLE loans (id INTEGER PRIMARY KEY, borrower_email TEXT NOT NULL, lent_b
 			return post("/categories", url.Values{"name": {"Category " + marker}})
 		}),
 		"loan.list": testkit.List("loans", func() *http.Request { return get("/loans") }),
+		"loan.edit": testkit.OnRecord("loans", func(key string) *http.Request {
+			return post("/loans/"+key+"/edit", url.Values{"item": {"Changed"}})
+		}),
 		"loan.create": testkit.CreateOnBehalf("loans", func(address, marker string) *http.Request {
 			return post("/loans", url.Values{"borrower_email": {address}, "item": {"Loan " + marker}})
 		}),
@@ -216,9 +246,11 @@ func TestOnBehalfMistakesAreCaught(t *testing.T) {
 		t.Skip("runs the test binary once per mistake")
 	}
 	for name, want := range map[string]string{
-		"owner-from-form":       "`loan.create` by owner in the name of peer was allowed",
-		"owner-is-the-admin":    "saved the owner \"admin@example.org\" instead of \"owner@example.org\", the person named",
-		"recorded-by-from-form": "in loans.lent_by instead of \"admin@example.org\"",
+		"owner-from-form":             "`loan.create` by owner in the name of peer was allowed",
+		"owner-is-the-admin":          "saved the owner \"admin@example.org\" instead of \"owner@example.org\", the person named",
+		"recorded-by-from-form":       "in loans.lent_by instead of \"admin@example.org\"",
+		"owner-as-typed":              "saved the owner \"  OWNER@EXAMPLE.ORG \" instead of \"owner@example.org\"",
+		"recorded-by-changed-on-edit": "`loan.edit` by admin on owner's record changed loans.lent_by from \"owner@example.org\" to \"admin@example.org\"",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestOnBehalf$", "-test.count=1")

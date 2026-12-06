@@ -23,7 +23,8 @@ var ErrNotAnAddress = errors.New("ownership: the person named is not a plain ema
 // item. The table must declare create: on_behalf:<role> and recorded_by in
 // app.yaml.
 //
-// Only a signed-in holder of the role passes; everyone else receives
+// Only a signed-in holder of the role passes, never a break-glass card or
+// a request admitted by the network; everyone else receives
 // ErrNotFound, before the address is looked at, so a refusal says nothing
 // about the address. A holder of the role who names something other than a
 // bare email address, such as "Name <a@example.org>", receives
@@ -32,6 +33,8 @@ var ErrNotAnAddress = errors.New("ownership: the person named is not a plain ema
 // they sign in.
 //
 // named usually comes from the form, which is the one place an owner may.
+// Pass it unchanged: testkit names the address in capitals with spaces
+// around it, and expects the record to belong to the address in lower case.
 // The store stores Owner as the owner and RecordedBy in the recorded_by
 // column, and never takes either from the request. Check the address against
 // the app's own list of people first, where it keeps one.
@@ -44,7 +47,7 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 		return Grant{}, fmt.Errorf("ownership: %s does not declare create: on_behalf:<role> in app.yaml, so nobody may add its records for someone else", t.name)
 	}
 	who := identity(ctx)
-	ok := p.holds(who, t.create.role)
+	ok := who.Named() && p.holds(who, t.create.role)
 	used := ok || switchedOff(t.name, opCreate) || (switchedOff(t.name, opRole) && who.Named())
 	noteMutation(t.name, opCreate, who, used && !ok)
 	if !used {
@@ -54,19 +57,43 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 	if !valid {
 		return Grant{}, ErrNotAnAddress
 	}
-	return Grant{table: t.name, action: create, owner: owner, by: who.Email}, nil
+	return createGrant(t.name, owner, who.Email, nil), nil
 }
 
 // plainAddress accepts a bare email address, such as a@example.org, and
-// gives it trimmed and in lower case.
+// gives it trimmed and in lower case. It matches the gateway's own test for
+// an address that arrives from a form: printable ASCII only, so no
+// look-alike letters, invisible characters or encoded words, and a dotted
+// domain of letters, digits and hyphens, so no IP literal, bare host such as
+// localhost, or wildcard.
 func plainAddress(v string) (string, bool) {
 	v = strings.ToLower(strings.TrimSpace(v))
-	if v == "" || len(v) > 254 {
+	if v == "" || len(v) > 254 || strings.Contains(v, "=?") {
 		return "", false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x21 || v[i] > 0x7e {
+			return "", false
+		}
 	}
 	a, err := mail.ParseAddress(v)
 	if err != nil || a.Name != "" || a.Address != v {
 		return "", false
+	}
+	domain := v[strings.LastIndexByte(v, '@')+1:]
+	if !strings.Contains(domain, ".") {
+		return "", false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return "", false
+			}
+		}
 	}
 	return v, true
 }

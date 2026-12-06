@@ -16,8 +16,9 @@ import (
 // request.
 //
 // The row's cells are yes or no. Each reader names someone other than
-// themselves, and where the cell allows it, testkit checks that the record
-// belongs to the person named and that its recorded_by column holds the
+// themselves, with the address in capitals and spaces around it, and where
+// the cell allows it, testkit checks that the record belongs to the person
+// named, in lower case, and that its recorded_by column holds the
 // reader's address. It then names something that is not a plain address,
 // and checks that the app refuses it and saves nothing.
 func CreateOnBehalf(table string, build func(address, marker string) *http.Request) Action {
@@ -37,7 +38,9 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	address := r.ids[named].Email
 	marker := r.newMarker()
 	what := fmt.Sprintf("`%s` by %s in the name of %s", id, who.Key, named)
-	w := r.do(t, who, a.onBehalf(address, marker), a.table, true)
+	// The address is sent as a person might type it, in capitals with
+	// spaces around it; the record must belong to it in lower case.
+	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
 	if !r.expect(t, what, w, cell, cell) {
 		return
 	}
@@ -111,4 +114,41 @@ func (r *runner) columnByMarker(t *testing.T, table, col, marker string) (string
 		t.Fatalf("access matrix: reading %s.%s: %v", table, col, err)
 	}
 	return v.String, true
+}
+
+// recordedByOf returns the table's recorded_by column for the record whose
+// key is key, or "" when the table declares none.
+func (r *runner) recordedByOf(t *testing.T, table, key string) string {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	if rec.RecordedBy == "" {
+		return ""
+	}
+	var v sql.NullString
+	err := r.o.DB.QueryRow(`SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&v)
+	if err != nil && err != sql.ErrNoRows {
+		t.Fatalf("access matrix: reading %s.%s: %v", table, rec.RecordedBy, err)
+	}
+	return v.String
+}
+
+// recordedByKept fails when an allowed write changed who the record says
+// added it. A store never writes recorded_by in an UPDATE.
+func (r *runner) recordedByKept(t *testing.T, what, table, key, was string) {
+	t.Helper()
+	rec, _ := r.o.Manifest.RecordFor(table)
+	if rec.RecordedBy == "" {
+		return
+	}
+	var v sql.NullString
+	err := r.o.DB.QueryRow(`SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return // deleted
+	}
+	if err != nil {
+		t.Fatalf("access matrix: reading %s.%s: %v", table, rec.RecordedBy, err)
+	}
+	if v.String != was {
+		fail(t, "%s changed %s.%s from %q to %q; who added a record is set once, when it is added, and an UPDATE never writes it", what, table, rec.RecordedBy, was, v.String)
+	}
 }

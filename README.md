@@ -564,10 +564,14 @@ case errors.Is(err, ownership.ErrNotAnAddress):
 }
 ```
 
-`CreateOnBehalf` refuses everyone who does not hold the role with
+`CreateOnBehalf` refuses everyone but a signed-in holder of the role with
 `ErrNotFound`, before it reads the address, so a refusal says nothing about
-the address. It accepts only a bare address, such as `a@example.org`, and
-answers `ErrNotAnAddress` for anything else, including `Name <a@example.org>`.
+the address. A break-glass card and the network never pass. It accepts only
+a bare address in printable ASCII with a dotted domain of letters, digits and
+hyphens, such as `a@example.org`, as the gateway does, and answers
+`ErrNotAnAddress` for anything else: `Name <a@example.org>`, look-alike
+letters from other alphabets, invisible characters, encoded words, an IP
+literal, a bare host such as `localhost`, or a wildcard.
 It trims the address and keeps it in lower case, as the gateway sends
 addresses, so that the member reaches the record when they sign in. Where
 the app keeps its own list of people, such as the members of a club, check
@@ -595,7 +599,15 @@ func (s *Store) Lend(ctx context.Context, g ownership.Grant, item string) (int64
 }
 ```
 
-`Create` on the same table makes the holder of the role the owner. The
+The `recorded_by` column is written once, when the record is added. A store
+function that changes the record never writes it in an `UPDATE`, and testkit
+fails any allowed change that alters it, including one that takes a forged
+`recorded_by` field from the form.
+
+`Create` on the same table makes the holder of the role the owner. A grant
+from `Unrestricted`'s `CreateFor` on such a table, as a scheduled job might
+take, gives `RecordedBy` as `""`, because nobody in particular asked for the
+record. The
 generated records page says who may add the records and names the
 `recorded_by` column.
 
@@ -606,7 +618,9 @@ people's names, without recording who did. kitlint warns when `CreateFor` or
 `CreateUnderFor` is given a value from the request.
 
 In the access matrix, the row is a `testkit.CreateOnBehalf` action, whose
-request names the address it is given, and its cells are `yes` or `no`:
+request names the address it is given, and its cells are `yes` or `no`.
+testkit sends the address in capitals with spaces around it, so pass the form
+value to `CreateOnBehalf` unchanged:
 
 ```go
 "loan.create": testkit.CreateOnBehalf("loans", func(address, marker string) *http.Request {
@@ -718,8 +732,10 @@ store. The record still belongs to that identity's address.
   cell speaks of the parent's owner. The stored record must name the parent
   from the request's path.
 - For a create on someone else's behalf, the reader names another person,
-  and the stored record must belong to that person and name the reader in
-  its `recorded_by` column. testkit then names `Owner <owner@example.org>`,
+  in capitals with spaces around the address, and the stored record must
+  belong to that person, in lower case, and name the reader in its
+  `recorded_by` column. Every allowed change must leave `recorded_by` as it
+  was. testkit then names `Owner <owner@example.org>`,
   which the app must refuse without storing anything.
 
 A response below 400 counts as allowed. A refusal must be 401, 403 or 404;

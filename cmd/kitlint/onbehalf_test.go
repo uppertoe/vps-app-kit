@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -68,5 +69,102 @@ func TestOwnerFromRequest(t *testing.T) {
 	}
 	if len(fs) != 3 {
 		t.Errorf("%d warnings, want 3: %v", len(fs), fs)
+	}
+}
+
+// Each shape of an owner from the request that the check follows, one
+// function each, and the shapes it must leave alone.
+const shapesGo = `package web
+
+import (
+	"net/http"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/ownership"
+)
+
+type Server struct {
+	loans ownership.Everyone
+	other ownership.Everyone
+}
+
+func NewServer() *Server {
+	s := &Server{other: ownership.Unrestricted("loans", "A field set in a literal")}
+	s.loans = ownership.Unrestricted("loans", "A field set by assignment")
+	return s
+}
+
+// HANDED: a helper that is handed the request.
+func (s *Server) handed(w http.ResponseWriter, r *http.Request) {
+	email := borrowerFrom(r)
+	s.loans.CreateFor(email)
+}
+
+// ROOT: a field of a variable set from the request.
+func (s *Server) rooted(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Email string }
+	in.Email = r.FormValue("email")
+	s.other.CreateFor(in.Email)
+}
+
+// RANGE: a value a range over the request yields.
+func (s *Server) ranged(w http.ResponseWriter, r *http.Request) {
+	for _, e := range r.Form["email"] {
+		s.loans.CreateFor(e)
+	}
+}
+
+// LOCAL: a local variable holding an Unrestricted value.
+func (s *Server) local(w http.ResponseWriter, r *http.Request) {
+	every := ownership.Unrestricted("loans", "Inside a function")
+	every.CreateFor(r.PostFormValue("email"))
+}
+
+// LITERAL: a handler held by a package-level variable.
+var lend = func(w http.ResponseWriter, req *http.Request) {
+	onLoan.CreateFor(req.FormValue("email"))
+}
+
+// The gateway's identity is not the sender's words: no warning.
+func (s *Server) fromGateway(w http.ResponseWriter, r *http.Request) {
+	who, _ := gateway.From(r.Context())
+	s.loans.CreateFor(who.Email)
+}
+
+func borrowerFrom(r *http.Request) string { return r.FormValue("email") }
+`
+
+func TestOwnerFromRequestShapes(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/web/lend.go", lendGo)
+	write(t, root, "internal/web/shapes.go", shapesGo)
+	src := strings.Split(shapesGo, "\n")
+	lineOf := func(marker string) string {
+		for i, l := range src {
+			if strings.Contains(l, "// "+marker+":") {
+				for j := i + 1; j < len(src); j++ {
+					if strings.Contains(src[j], "CreateFor(") {
+						return fmt.Sprintf("internal/web/shapes.go:%d:", j+1)
+					}
+				}
+			}
+		}
+		t.Fatalf("no %s in the fixture", marker)
+		return ""
+	}
+	var got []string
+	for _, f := range checkOwnerFromRequest(root, recordsManifest()) {
+		if strings.HasPrefix(f.pos, "internal/web/shapes.go") {
+			got = append(got, f.pos)
+		}
+	}
+	all := strings.Join(got, " ")
+	for _, shape := range []string{"HANDED", "ROOT", "RANGE", "LOCAL", "LITERAL"} {
+		if !strings.Contains(all, lineOf(shape)) {
+			t.Errorf("%s: no warning at %s; got %v", shape, lineOf(shape), got)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("%d warnings, want 5 (the gateway's identity is not from the request): %v", len(got), got)
 	}
 }

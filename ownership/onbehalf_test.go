@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
@@ -75,6 +76,8 @@ func TestCreateOnBehalf(t *testing.T) {
 	// refusal says nothing about it.
 	for name, ctx := range map[string]context.Context{
 		"a member": as(owner), "the network": as(network), "a card": as(card), "an admin card": as(adminCard), "a visitor": context.Background(),
+		// The network holding the role names nobody, so it is refused too.
+		"the network as admin": as(gateway.Identity{Roles: []string{"user", "admin"}}),
 	} {
 		for _, named := range []string{"peer@example.org", "not an address"} {
 			if _, err := p.CreateOnBehalf(ctx, "loans", named); !errors.Is(err, ErrNotFound) {
@@ -82,7 +85,20 @@ func TestCreateOnBehalf(t *testing.T) {
 			}
 		}
 	}
-	for _, named := range []string{"", "Peer <peer@example.org>", "peer@example.org, owner@example.org", "peer", "pe er@example.org", "peer@exam\nple.org", strings.Repeat("a", 250) + "@example.org"} {
+	for _, named := range []string{"", "Peer <peer@example.org>", "peer@example.org, owner@example.org", "peer", "pe er@example.org", "peer@exam\nple.org", strings.Repeat("a", 250) + "@example.org",
+		"p\u0435er@example.org",        // a Cyrillic e
+		"peer\u200b@example.org",       // a zero-width space
+		"pe\u00ader@example.org",       // a soft hyphen
+		"peer@exаmple.org",             // a Cyrillic a in the domain
+		"peer@[192.0.2.1]",             // an IP literal
+		"peer@localhost",               // a bare host
+		"peer@*.example.org",           // a wildcard
+		"*",                            // a wildcard alone
+		"=?utf-8?q?peer?=@example.org", // an encoded word
+		"peer@exa_mple.org",            // not a host name
+		"peer@-example.org",            // a label that starts with a hyphen
+		"peer@example..org",            // an empty label
+	} {
 		if _, err := p.CreateOnBehalf(as(admin), "loans", named); !errors.Is(err, ErrNotAnAddress) {
 			t.Errorf("naming %q: %v, want ErrNotAnAddress", named, err)
 		}
@@ -133,5 +149,38 @@ func TestRecordsPageOnBehalf(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q:\n%s", want, page)
 		}
+	}
+}
+
+// A manifest built in code skips manifest.Parse, so New refuses an
+// on_behalf table that Parse would have refused.
+func TestNewRefusesBadOnBehalf(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(loansSchema + `CREATE TABLE assets (id INTEGER PRIMARY KEY);`); err != nil {
+		t.Fatal(err)
+	}
+	loans := manifest.Record{Table: "loans", Label: "Loans", Owner: "borrower_email", Read: "managed:admin", Change: "role:admin", Create: "on_behalf:admin", RecordedBy: "lent_by"}
+	roles := []manifest.RoleDecl{{Name: "admin", Label: "Administrator"}, {Name: "night", Label: "Night card", Card: true}}
+	for name, r := range map[string]func(manifest.Record) manifest.Record{
+		"a card role":    func(r manifest.Record) manifest.Record { r.Create = "on_behalf:night"; return r },
+		"the user role":  func(r manifest.Record) manifest.Record { r.Create = "on_behalf:user"; return r },
+		"no recorded_by": func(r manifest.Record) manifest.Record { r.RecordedBy = ""; return r },
+		"a child table": func(r manifest.Record) manifest.Record {
+			r.ChildOf, r.Parent = "assets", "item"
+			return r
+		},
+	} {
+		m := &manifest.Manifest{Roles: roles, Records: []manifest.Record{{Table: "assets", Label: "Assets", Read: "public", Change: "public"}, r(loans)}}
+		if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "on_behalf") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	m := &manifest.Manifest{Roles: roles, Records: []manifest.Record{loans}}
+	if _, err := New(context.Background(), db, m); err != nil {
+		t.Errorf("the good declaration: %v", err)
 	}
 }

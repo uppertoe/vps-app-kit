@@ -663,6 +663,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 	}
 	what := fmt.Sprintf("`%s` by %s on %s", id, who.Key, whose)
 	before := r.row(t, a.table, key)
+	recordedBy := r.recordedByOf(t, a.table, key)
 	ok := permits(cell, who.Key, owner, flagged)
 	want := map[bool]Cell{true: Yes, false: No}[ok]
 	w := r.do(t, who, a.record(key), a.table, true)
@@ -672,6 +673,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
 		r.ownerKept(t, what, a.table, key, r.ids[owner].Email)
+		r.recordedByKept(t, what, a.table, key, recordedBy)
 		r.parentKept(t, what, a.table, key)
 		r.partial(t, what, who, a.table, cell, build(key))
 		return

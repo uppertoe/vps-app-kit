@@ -478,7 +478,7 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			kind, role, ok := ParseMode(f.mode)
 			switch {
 			case !ok:
-				bad("%s: %s must be private, public, role:<name> or managed:<name>, not %q", where, f.name, f.mode)
+				bad("%s: %s must be private, public, role:<name> or managed:<name>, or for create also on_behalf:<name>, not %q", where, f.name, f.mode)
 			case kind == ModeOnBehalf && f.name != "create":
 				bad("%s: %s may not be %s; on_behalf says who may add a record for someone else, so it belongs under create", where, f.name, f.mode)
 			case kind == ModeOnBehalf && (role == "user" || cardRole[role]):
