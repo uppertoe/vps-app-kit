@@ -159,6 +159,11 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []findi
 				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && proofMethods[sel.Sel.Name] {
 					proven = true
 				}
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Record" && len(x.Args) == 2 {
+					if name, ok := isOwn(x.Args[1]); ok && name == "Edit" {
+						add(x, "Record(..., ownership.Edit) gives the key alone, so the write cannot see whether the record has changed hands since the check; build the statement's WHERE clause with Grant.Where and pass the result to ownership.Changed")
+					}
+				}
 			}
 			return true
 		})

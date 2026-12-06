@@ -17,6 +17,15 @@
 // handler cannot call them without having checked first: the missing check
 // is a compile error, not a lint finding.
 //
+// A store function that changes a record builds its WHERE clause with
+// Grant.Where, which repeats the check's rule inside the statement, so a
+// record that changes hands between the check and the write is not
+// changed; ownership.Changed then answers ErrNotFound.
+//
+// This is a safeguard in the application, not row-level security in the
+// database: SQLite enforces nothing about owners, and a query that bypasses
+// this package reaches every row.
+//
 // The person always comes from gateway.From, never from the request. A
 // break-glass card and a request admitted by a network name nobody, so they
 // can never satisfy private or managed, and reach owned records only where a
@@ -133,6 +142,7 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			errs = append(errs, err)
 		}
 		p.tables[t.name] = t
+		idColumns.Store(t.name, t.id)
 	}
 	for _, u := range unrestricted() {
 		if _, ok := p.tables[u.Table]; !ok {
@@ -286,7 +296,7 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	if err != nil {
 		return Grant{}, err
 	}
-	return Grant{table: t.name, id: key, action: a}, nil
+	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: cond, args: args}, nil
 }
 
 // Create decides whether the signed-in person may add a record to the
@@ -336,19 +346,82 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 // Grant; the zero Grant allows nothing.
 type Grant struct {
 	table  string
+	idCol  string
 	id     any
 	action Action
 	owner  string
+	// cond and args are the reach condition Check decided the grant
+	// under, which Where repeats inside the statement that uses it.
+	cond string
+	args []any
 }
 
 // Record returns the key of the record the Grant allows, provided the Grant
-// is for this table and action. A store function calls it first and uses
-// the key it returns in its SQL.
+// is for this table and action. A store function that only reads may use the
+// key in its SQL. A function that changes the record uses Where instead,
+// which also repeats the ownership rule inside the statement.
 func (g Grant) Record(tableName string, need Action) (any, error) {
 	if g.table == "" || g.table != tableName || g.action != need || need == create {
 		return nil, ErrNoGrant
 	}
 	return g.id, nil
+}
+
+// Where returns the condition for the statement that reads or changes the
+// record the Grant allows, with its arguments, provided the Grant is for
+// this table and action. The condition names the record's key and repeats
+// the rule Check decided under, so the database applies both in the same
+// statement:
+//
+//	cond, args, err := g.Where("drafts", ownership.Edit)
+//	res, err := db.ExecContext(ctx, `UPDATE drafts SET body = ? WHERE `+cond, append([]any{body}, args...)...)
+//	err = ownership.Changed(res, err)
+//
+// A record whose owner changed after Check, or which was deleted, then
+// matches no row, and Changed answers ErrNotFound, as Check would have. Use
+// Where for every change. Record alone leaves a gap between the check and
+// the write in which the record can pass to someone else.
+//
+// The condition names the table's columns as "table"."column", so the
+// statement must not give the table another name.
+func (g Grant) Where(tableName string, need Action) (string, []any, error) {
+	if _, err := g.Record(tableName, need); err != nil {
+		return "", nil, err
+	}
+	idCol := g.idCol
+	if idCol == "" {
+		v, ok := idColumns.Load(g.table)
+		if !ok {
+			return "", nil, fmt.Errorf("ownership: %s is not declared in a policy; build the policy with ownership.New before using the grant", g.table)
+		}
+		idCol = v.(string)
+	}
+	cond := g.cond
+	if cond == "" {
+		cond = "1"
+	}
+	if disabled(g.table) {
+		cond = "1"
+	}
+	where := q(g.table) + "." + q(idCol) + " = ? AND (" + cond + ")"
+	return where, append([]any{g.id}, g.args...), nil
+}
+
+// Changed turns the result of a statement built with Grant.Where into the
+// answer for the handler: the statement's own error, or ErrNotFound when it
+// changed no row because the record had gone or passed to someone else.
+func Changed(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Owner returns the address to store as a new record's owner, provided the
@@ -399,6 +472,9 @@ type Reason struct {
 var (
 	regMu    sync.Mutex
 	registry []Reason
+	// idColumns maps each declared table to its key column, recorded by
+	// New, so that a Grant from Unrestricted can build its Where.
+	idColumns sync.Map
 )
 
 // Unrestricted returns the right to reach every record in the table, for

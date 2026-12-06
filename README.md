@@ -175,18 +175,35 @@ err = s.store.DeleteDraft(r.Context(), g)
 ```
 
 The store's function takes the `Grant`, so a handler cannot call it without
-checking first, and uses the key the grant carries:
+checking first. A function that changes the record builds its `WHERE` clause
+with `g.Where`, which names the record's key and repeats the rule `Check`
+decided under, so the database applies the check in the same statement as the
+change. If the record has been deleted or has passed to someone else since the
+check, the statement changes nothing, and `ownership.Changed` answers
+`ErrNotFound`, as the check itself would have:
 
 ```go
 func (s *Store) DeleteDraft(ctx context.Context, g ownership.Grant) error {
-	id, err := g.Record("drafts", ownership.Edit)
+	cond, args, err := g.Where("drafts", ownership.Edit)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
-	return err
+	return ownership.Changed(s.db.ExecContext(ctx, `DELETE FROM drafts WHERE `+cond, args...))
 }
 ```
+
+`g.Record` gives the key alone, which is enough for a read. kitlint warns
+about `Record(..., ownership.Edit)`, because a change made with the key alone
+cannot see whether the record has changed hands since the check.
+
+The `ownership` package is a safeguard in the application, not row-level
+security in the database. SQLite enforces nothing about owners: any query the
+app runs outside the package reaches every row, and the package's protection
+holds only while every store function that reaches a declared table takes a
+grant or a scope. The compile-time parameter, kitlint's warnings, the access
+matrix and the mutation run exist to keep that true. Records are owned by the
+person's email address as the gateway sends it; stable internal user IDs wait
+for the gateway's reserved `uid` claim.
 
 A list, count or export takes a `Scope` from `s.own.Visible(ctx, "drafts")`
 and adds its condition to the `WHERE` clause with `scope.Where("drafts")`. A
