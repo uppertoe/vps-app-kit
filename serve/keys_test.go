@@ -37,8 +37,14 @@ func TestReadyzIsUnreadyWhileTheKeySetDoesNotLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Add(10)
-	if code, body, _ := get(t, r.base+"/readyz"); code != 503 || body != "not ready\n" {
+	// The body says only "not ready": the file's path and the parse error
+	// go to the log alone.
+	code, body, _ := get(t, r.base+"/readyz")
+	if code != 503 || body != "not ready\n" || strings.Contains(body, path) || strings.Contains(body, "signing-keys") || strings.Contains(body, "did not load") {
 		t.Fatalf("readyz with a broken key set: %d %q", code, body)
+	}
+	if !strings.Contains(r.log.String(), path) {
+		t.Fatalf("the path is not in the log:\n%s", r.log.String())
 	}
 	if code, body, _ := get(t, r.base+"/"); code != 200 || body != "app\n" {
 		t.Fatalf("the app stopped answering: %d %q", code, body)

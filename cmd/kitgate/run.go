@@ -156,7 +156,8 @@ func (t *tester) up() error {
 const staleAfter = time.Hour
 
 // sweep removes the stacks of earlier runs whose process has ended and
-// whose containers are more than staleAfter old.
+// whose containers are more than staleAfter old. A stack kept with -keep is
+// never removed.
 func sweep() {
 	out, err := exec.Command("docker", "compose", "ls", "-a", "--format", "json").Output()
 	if err != nil {
@@ -167,7 +168,7 @@ func sweep() {
 		return
 	}
 	for _, s := range stacks {
-		if !stale(s.Name, os.Getpid(), alive, created) {
+		if !stale(s.Name, os.Getpid(), alive, created) || kept(s.Name) {
 			continue
 		}
 		fmt.Println("kitgate: removing the stack of an earlier run that ended without removing it:", s.Name)
@@ -188,6 +189,15 @@ func stale(name string, self int, alive func(int) bool, created func(string) (ti
 	}
 	at, ok := created(name)
 	return ok && time.Since(at) > staleAfter
+}
+
+// kept reports whether any container of project carries keepLabel, from a
+// run given -keep. A failure to ask reads as kept, so nothing is removed on
+// a guess.
+func kept(project string) bool {
+	out, err := exec.Command("docker", "ps", "-a", "-q", "--filter", "label=com.docker.compose.project="+project,
+		"--filter", "label="+keepLabel).Output()
+	return err != nil || strings.TrimSpace(string(out)) != ""
 }
 
 // alive reports whether a process with pid exists on this machine.

@@ -121,7 +121,7 @@ func main() {
 		}
 	}
 	if t.dir != "" && *keep {
-		fmt.Printf("kitgate: the stack is left running; remove it with docker compose -p %s down -v\n", project)
+		fmt.Printf("kitgate: the stack is left running, labelled so that later runs' sweeps leave it alone; remove it with docker compose -p %s down -v\n", project)
 	}
 	if t.dir != "" && !*keep {
 		_ = t.compose("down", "-v", "--remove-orphans")
@@ -934,12 +934,24 @@ func (t *tester) writeStack(snippet, service string) error {
 			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door,
 			authKeys, authSign, appKeys, appSign, t.totpSetup),
 	}
+	if *keep {
+		files["compose.yml"] = withKeepLabel(files["compose.yml"])
+	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// keepLabel marks every container of a stack kept with -keep, and the sweep
+// leaves any project that carries it alone.
+const keepLabel = "org.vps-app-kit.kitgate-keep=true"
+
+// withKeepLabel adds keepLabel to every service in the compose file.
+func withKeepLabel(compose string) string {
+	return strings.ReplaceAll(compose, "\n    image: ", "\n    labels: [\""+keepLabel+"\"]\n    image: ")
 }
 
 // withGateway names the gateway each site's guards ask, as the server's

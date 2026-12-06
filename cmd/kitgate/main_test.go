@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,5 +152,14 @@ func TestPickSubnetAvoidsTakenRanges(t *testing.T) {
 	}
 	if err := pickSubnet(nil); err != nil || !testRange.Contains(netip.MustParseAddr(insideAddr)) {
 		t.Fatalf("%v %s", err, insideAddr)
+	}
+}
+
+// A kept stack's every service carries the label the sweep looks for.
+func TestKeptStacksAreLabelled(t *testing.T) {
+	in := "services:\n  caddy:\n    image: caddy\n  auth:\n    image: auth\n  app:\n    image: app\n  inside-door:\n    image: socat\n"
+	out := withKeepLabel(in)
+	if n := strings.Count(out, "labels: [\""+keepLabel+"\"]"); n != 4 {
+		t.Fatalf("%d of 4 services labelled:\n%s", n, out)
 	}
 }
