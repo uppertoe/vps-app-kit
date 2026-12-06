@@ -1,0 +1,14 @@
+name: example
+title: Example
+subdomain: example
+data_class: none
+roles:
+  - name: admin
+    label: Administrator
+records:
+  - table: suggestions
+    label: Suggestions
+    read: role:admin
+    change: role:admin
+    create: public
+    reason: Anyone who opens the page may send a suggestion, signed in or not

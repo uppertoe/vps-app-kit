@@ -88,10 +88,23 @@ var tamperings = []struct {
 
 // tampered sends an admitted request again with each tampering, when the
 // matrix runs signed, and fails any that the app does not refuse with 401.
+// A route that admits visitors is left out.
 func (r *runner) tampered(t *testing.T, what string, who Identity, table string, build func() *http.Request) {
 	t.Helper()
 	s := r.o.Signer
 	if s == nil || who.Key == Anonymous {
+		return
+	}
+	// A route open to visitors carries no identity: the router deletes the
+	// identity headers and the assertion from every public request, so
+	// there is nothing to tamper with, and the route rightly admits each
+	// tampered request. Such a route is the one that admits a request with
+	// no identity at all; a gated route refuses it.
+	probe := build()
+	if isWrite(probe) && probe.Header.Get("Origin") == "" {
+		probe.Header.Set("Origin", r.o.Origin)
+	}
+	if allowed(r.send(probe).Code) {
 		return
 	}
 	for _, tm := range tamperings {
