@@ -97,7 +97,7 @@ func fail(t *testing.T, format string, a ...any) {
 }
 
 // Run checks the app against the matrix in matrixPath (usually
-// "../../access-matrix.md" from internal/web). Every row needs an Action
+// "../../design-docs/access-matrix.md" from internal/web). Every row needs an Action
 // under its id, and every Action a row.
 func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) {
 	t.Helper()

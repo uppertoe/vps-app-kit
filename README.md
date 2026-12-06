@@ -27,7 +27,7 @@ at its next update.
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `testkit` | Tests an app against its access matrix, `access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn. |
@@ -193,7 +193,8 @@ and reach a declared table only where a rule is `public` or names a card role.
 
 ### The access matrix
 
-`access-matrix.md` says, for each action, what six readers may do: the owner,
+`design-docs/access-matrix.md`, published with the app's design docs, says
+for each action what six readers may do: the owner,
 another person with the same roles, an administrator, a visitor who is not
 signed in, a device on the organisation's network and a break-glass card.
 
@@ -249,7 +250,7 @@ warns about records within a page. An app adopts them in five steps.
    store function that reaches a declared table to take a `Grant` or a
    `Scope`. An app that answered another person's record with 403 now answers
    404, which changes its own tests.
-3. Write `access-matrix.md` with the author, and a test that calls
+3. Write `design-docs/access-matrix.md` with the author, and a test that calls
    `testkit.Run` with one action for each row.
 4. Add `-records` to `cmd/server` and `design-docs/records.md` to
    `make generate`.
@@ -319,7 +320,7 @@ on every run, never a failure. The checks on records within a page are warnings 
 reaches a declared table from a function taking no `ownership.Grant` or
 `ownership.Scope`, an `Unrestricted` call inside a function, a migration that
 adds an owner-like column (`owner`, `created_by`, `user_id` or `*_email`) to an
-undeclared table, declared records without `access-matrix.md`, and a stale
+undeclared table, declared records without `design-docs/access-matrix.md`, and a stale
 `design-docs/records.md`.
 
 The workflow, not the app, decides which checker runs. Its `env` block names

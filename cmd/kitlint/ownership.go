@@ -30,9 +30,11 @@ const ownershipPkg = "github.com/uppertoe/vps-app-kit/ownership"
 func checkOwnership(root string, m *manifest.Manifest) []finding {
 	var out []finding
 	if len(m.Records) > 0 {
-		if _, err := os.Stat(filepath.Join(root, "access-matrix.md")); err != nil {
-			out = append(out, finding{"access-matrix.md", "ownership",
-				"app.yaml declares records, but there is no access-matrix.md saying who may read and change them; write it with the author, and test it with the kit's testkit package"})
+		_, inDocs := os.Stat(filepath.Join(root, "design-docs", "access-matrix.md"))
+		_, atRoot := os.Stat(filepath.Join(root, "access-matrix.md"))
+		if inDocs != nil && atRoot != nil {
+			out = append(out, finding{"design-docs/access-matrix.md", "ownership",
+				"app.yaml declares records, but there is no access matrix saying who may read and change them; write design-docs/access-matrix.md with the author, and test it with the kit's testkit package"})
 		}
 		out = append(out, checkRecordsPage(root)...)
 	}

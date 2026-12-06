@@ -109,7 +109,7 @@ func TestOwnershipNeedsAMatrix(t *testing.T) {
 	m := recordsManifest()
 	// Only the matrix warning is wanted here; the page check runs the app.
 	fs := checkOwnership(root, m)
-	if !strings.Contains(rules(fs), "no access-matrix.md") {
+	if !strings.Contains(rules(fs), "no access matrix") {
 		t.Fatalf("no warning for a missing matrix:\n%s", rules(fs))
 	}
 	if fs := checkOwnership(root, demo()); len(fs) != 0 {

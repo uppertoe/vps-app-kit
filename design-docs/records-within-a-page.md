@@ -57,8 +57,8 @@ reviewer reads them in one place.
 
 ## The access matrix
 
-Each app keeps an access matrix, `access-matrix.md`, in its repository and
-publishes it with its design docs, so that the clinician who owns the app can
+Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
+published with its design docs, so that the clinician who owns the app can
 read and approve it. Each row is an action in plain words, such as "Delete a
 draft", and each column is one of six kinds of reader: the record's owner,
 another person with the same role, an administrator, a visitor who is not
