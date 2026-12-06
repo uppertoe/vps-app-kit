@@ -300,7 +300,7 @@ func TestMistakesAreCaught(t *testing.T) {
 		"read-unchecked":      "`draft.read` by peer on owner's record was allowed",
 		"list-unscoped":       "`draft.list` by owner answered 200 with a record of peer's in drafts",
 		"create-forged-owner": "saved the owner \"peer@example.org\" instead of \"owner@example.org\"",
-		"forbidden":           "the matrix says own, so another person's record must answer 404",
+		"forbidden":           "the matrix says own, so a record the reader may not reach must answer 404",
 		"delete-unchecked":    "was refused, but the record changed",
 		"action-extra":        "the Action `draft.export` has no row in access-matrix.md",
 		"row-missing":         "the row `note.delete` (access-matrix.md:10) has no test",

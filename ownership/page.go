@@ -50,13 +50,17 @@ func Page(m *manifest.Manifest) string {
 	w("| Records | Who can read them | Who can change them |")
 	w("|---|---|---|")
 	for _, r := range m.Records {
-		w("| " + cell(r.Label) + " (`" + r.Table + "`) | " + who(r.Read) + " | " + who(r.Change) + " |")
+		read := who(r.Read)
+		if r.ReadFlag != "" {
+			read += ", and everyone who can open the page once the record's `" + r.ReadFlag + "` column is set"
+		}
+		w("| " + cell(r.Label) + " (`" + r.Table + "`) | " + read + " | " + who(r.Change) + " |")
 	}
 	w("")
 	w("A break-glass card and a device on the organisation's network name nobody, so they never reach records kept for one person.")
 	var reasons []string
 	for _, r := range m.Records {
-		if r.Read == manifest.ModePublic || r.Change == manifest.ModePublic {
+		if r.Read == manifest.ModePublic || r.Change == manifest.ModePublic || r.ReadFlag != "" {
 			reasons = append(reasons, "| "+cell(r.Label)+" | "+cell(r.Reason)+" |")
 		}
 	}

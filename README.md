@@ -149,6 +149,27 @@ The four rules are `private`, `managed:<role>`, `role:<role>` and `public`.
 record shared with a group is a role that the gateway's administrator gives to
 that group.
 
+When some records are shared one at a time, such as a recipe its author has
+shared or a suggestion a moderator has published, name the column that marks
+them in `read_flag`. A record whose column holds 1 may be read by everyone
+who may open the page, whatever `read` says. The change rule is unaffected, so
+a shared recipe stays the author's to change, and the reason is published on
+the records page:
+
+```yaml
+  - table: recipes
+    label: Recipes
+    owner: author_email
+    read: private
+    change: private
+    read_flag: shared       # 1 shares the record; 0, NULL or anything else does not
+    reason: A recipe its author has shared is open to everyone who uses the app
+```
+
+`Check` with `ownership.Read` and `Visible` include the flagged records, and
+`Check` with `ownership.Edit` never does. Do not reach for `Unrestricted` to
+show shared records.
+
 Build the policy once the migrations have run, and keep it beside the store:
 
 ```go
@@ -217,6 +238,19 @@ with `testkit.OnRecord`, `testkit.List` or `testkit.Create`, and calls
 person's record, a record that does not exist (which must answer exactly as
 another person's does), forged owner fields, the same requests as htmx
 fragments, and searches every response for a record its reader may not see.
+
+On a table with a `read_flag`, two more cells apply to reading. `flagged`
+allows the action on any flagged record and refuses it, with 404, on every
+unflagged one, the reader's own included. `own or flagged` allows it on the
+reader's own records and on anyone's flagged record. testkit sets the flag on
+the records it seeds, and tries every row, `yes`, `no` and `own` rows
+included, on a flagged and an unflagged record, so a flag that wrongly lets
+someone change or delete a record fails the matrix:
+
+```markdown
+| See the recipes `recipe.list` | own or flagged | own or flagged | own or flagged | no | flagged | flagged |
+| Delete a recipe `recipe.delete` | own | own | own | no | no | no |
+```
 
 ## Device cookies
 

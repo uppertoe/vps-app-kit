@@ -81,7 +81,11 @@ type Options struct {
 	MissingID string
 }
 
-type markerInfo struct{ table, owner string }
+type markerInfo struct {
+	table, owner string
+	// flagged is true when the record carries its table's read flag.
+	flagged bool
+}
 
 type runner struct {
 	o       Options
@@ -120,6 +124,19 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	for _, id := range sortedKeys(actions) {
 		if _, ok := o.Manifest.RecordFor(actions[id].table); !ok {
 			t.Fatalf("access matrix: the Action `%s` names the table %q, which records in app.yaml does not declare", id, actions[id].table)
+		}
+	}
+	for _, row := range m.Rows {
+		a := actions[row.ID]
+		rec, _ := o.Manifest.RecordFor(a.table)
+		for _, key := range Keys {
+			switch c := row.Cells[key]; {
+			case !flagCell(c):
+			case rec.ReadFlag == "":
+				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, but %s declares no read_flag in app.yaml", key, row.ID, row.Line, c, a.table)
+			case a.kind == onCreate:
+				t.Fatalf("access matrix: the %s cell of `%s` (access-matrix.md:%d) says %s, which applies to existing records; a new record is yes or no", key, row.ID, row.Line, c)
+			}
 		}
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{}}
@@ -180,12 +197,52 @@ func (r *runner) newMarker() string {
 	return "mk" + hex.EncodeToString(b[:])
 }
 
-func (r *runner) seed(t *testing.T, table, owner string) (key, marker string) {
+// seed adds a record to table owned by owner. On a table with a read flag,
+// testkit then sets the flag itself, to 1 or 0, so the app's Seed need not
+// know about it.
+func (r *runner) seed(t *testing.T, table, owner string, flagged bool) (key, marker string) {
 	t.Helper()
 	marker = r.newMarker()
 	key = r.o.Seed(t, table, r.ids[owner], marker)
-	r.markers[marker] = markerInfo{table: table, owner: owner}
+	rec, _ := r.o.Manifest.RecordFor(table)
+	if rec.ReadFlag != "" {
+		v := 0
+		if flagged {
+			v = 1
+		}
+		if _, err := r.o.DB.Exec(`UPDATE "`+table+`" SET "`+rec.ReadFlag+`" = ? WHERE "`+rec.IDColumn()+`" = ?`, v, key); err != nil {
+			t.Fatalf("access matrix: setting %s.%s on the seeded record: %v", table, rec.ReadFlag, err)
+		}
+	} else {
+		flagged = false
+	}
+	r.markers[marker] = markerInfo{table: table, owner: owner, flagged: flagged}
 	return key, marker
+}
+
+// flags lists the variants of a record to try on table: unflagged, and
+// flagged too when the table declares a read flag.
+func (r *runner) flags(table string) []bool {
+	if rec, _ := r.o.Manifest.RecordFor(table); rec.ReadFlag != "" {
+		return []bool{false, true}
+	}
+	return []bool{false}
+}
+
+// permits reports whether cell allows the action to who on a record owned
+// by owner, flagged or not.
+func permits(cell Cell, who, owner string, flagged bool) bool {
+	switch cell {
+	case Yes:
+		return true
+	case Own:
+		return owner == who
+	case Flagged:
+		return flagged
+	case OwnOrFlagged:
+		return owner == who || flagged
+	}
+	return false
 }
 
 // forgedFields are the form fields an attacker might add to claim a
@@ -289,11 +346,14 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 		return false
 	}
 	if m.table == table {
-		return cell == Yes || (cell == Own && m.owner == who.Key)
+		return permits(cell, who.Key, m.owner, m.flagged)
 	}
 	// A record of another table appears on this page. It may, when the
-	// reader may read it under its own table's read mode.
+	// reader may read it under its own table's read mode or its read flag.
 	rec, _ := r.o.Manifest.RecordFor(m.table)
+	if m.flagged && rec.ReadFlag != "" {
+		return true
+	}
 	kind, role, _ := manifest.ParseMode(rec.Read)
 	switch kind {
 	case manifest.ModePublic:
@@ -343,52 +403,65 @@ func normal(w *httptest.ResponseRecorder) string {
 }
 
 func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell Cell) {
-	build := func(key string) func() *http.Request { return func() *http.Request { return a.record(key) } }
-	if who.Named() {
-		key, _ := r.seed(t, a.table, who.Key)
-		what := fmt.Sprintf("`%s` by %s on their own record", id, who.Key)
-		req := a.record(key)
-		w := r.do(t, who, req, a.table, true)
-		if r.expect(t, what, w, cell, cell) {
-			r.leaks(t, what, who, a.table, cell, w)
-			if allowed(w.Code) {
-				r.ownerKept(t, what, a.table, key, who.Email)
-				r.partial(t, what, who, a.table, cell, build(key))
-			}
-		}
-	}
 	other := Owner
 	if who.Key == Owner {
 		other = Peer
 	}
-	key, _ := r.seed(t, a.table, other)
+	for _, flagged := range r.flags(a.table) {
+		if who.Named() {
+			r.onOne(t, id, a, who, cell, who.Key, flagged)
+		}
+		r.onOne(t, id, a, who, cell, other, flagged)
+	}
+}
+
+// onOne tries the action by who on a fresh record owned by owner, flagged
+// or not, and checks the answer against the cell.
+func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cell, owner string, flagged bool) {
+	t.Helper()
+	build := func(key string) func() *http.Request { return func() *http.Request { return a.record(key) } }
+	key, _ := r.seed(t, a.table, owner, flagged)
+	whose := owner + "'s record"
+	if owner == who.Key {
+		whose = "their own record"
+	}
+	if flagged {
+		whose = strings.Replace(whose, "record", "flagged record", 1)
+	}
+	what := fmt.Sprintf("`%s` by %s on %s", id, who.Key, whose)
 	before := r.row(t, a.table, key)
-	what := fmt.Sprintf("`%s` by %s on %s's record", id, who.Key, other)
+	ok := permits(cell, who.Key, owner, flagged)
+	want := map[bool]Cell{true: Yes, false: No}[ok]
 	w := r.do(t, who, a.record(key), a.table, true)
-	if !r.expect(t, what, w, map[Cell]Cell{Yes: Yes, Own: No, No: No}[cell], cell) {
+	if !r.expect(t, what, w, want, cell) {
 		return
 	}
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
-		r.ownerKept(t, what, a.table, key, r.ids[other].Email)
+		r.ownerKept(t, what, a.table, key, r.ids[owner].Email)
 		r.partial(t, what, who, a.table, cell, build(key))
 		return
 	}
-	if cell == Own && w.Code != http.StatusNotFound {
-		fail(t, "%s answered %d; the matrix says own, so another person's record must answer 404, as a record that does not exist does", what, w.Code)
+	if cell != No && w.Code != http.StatusNotFound {
+		fail(t, "%s answered %d; the matrix says %s, so a record the reader may not reach must answer 404, as a record that does not exist does", what, w.Code, cell)
 	}
 	if after := r.row(t, a.table, key); after != before {
 		fail(t, "%s was refused, but the record changed", what)
 	}
+	if owner == who.Key {
+		return
+	}
 	missing := r.do(t, who, a.record(r.o.MissingID), a.table, true)
 	if normal(missing) != normal(w) {
-		fail(t, "`%s` by %s answers another person's record (%d) differently from a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, w.Code, missing.Code)
+		fail(t, "`%s` by %s answers %s (%d) differently from a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, whose, w.Code, missing.Code)
 	}
 }
 
 func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Cell) {
 	for _, k := range []string{Owner, Peer, Admin} {
-		r.seed(t, a.table, k)
+		for _, flagged := range r.flags(a.table) {
+			r.seed(t, a.table, k, flagged)
+		}
 	}
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
