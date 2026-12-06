@@ -24,7 +24,7 @@ app should be built some other way.
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, for keying a rate limit where nobody is signed in. |
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
 | `serve` | JSON logs to stdout, a request log with no personal data, graceful shutdown and the `-healthcheck` probe. |
-| `sqlitex` | Opens SQLite with WAL and foreign keys, runs numbered migrations and refuses an edited one, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
+| `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, runs numbered migrations and refuses an edited one, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
