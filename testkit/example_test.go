@@ -71,12 +71,11 @@ func (s store) addDraft(ctx context.Context, g ownership.Grant, body string) err
 }
 
 func (s store) deleteDraft(ctx context.Context, g ownership.Grant) error {
-	id, err := g.Record("drafts", ownership.Edit)
+	cond, args, err := g.Where("drafts", ownership.Edit)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
-	return err
+	return ownership.Changed(s.db.ExecContext(ctx, `DELETE FROM drafts WHERE `+cond, args...))
 }
 
 func (s store) notes(ctx context.Context, sc ownership.Scope) ([]string, error) {
@@ -101,12 +100,11 @@ func (s store) notes(ctx context.Context, sc ownership.Scope) ([]string, error) 
 }
 
 func (s store) deleteNote(ctx context.Context, g ownership.Grant) error {
-	id, err := g.Record("notes", ownership.Edit)
+	cond, args, err := g.Where("notes", ownership.Edit)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, id)
-	return err
+	return ownership.Changed(s.db.ExecContext(ctx, `DELETE FROM notes WHERE `+cond, args...))
 }
 
 var everyonesDrafts = ownership.Unrestricted("drafts", "Only the test of a broken list reads everyone's drafts")

@@ -116,3 +116,47 @@ func TestOwnershipNeedsAMatrix(t *testing.T) {
 		t.Fatalf("an app without records was warned:\n%s", rules(fs))
 	}
 }
+
+const keyOnlyGo = `package store
+
+import (
+	"context"
+	"database/sql"
+
+	o "github.com/uppertoe/vps-app-kit/ownership"
+)
+
+type Store struct{ db *sql.DB }
+
+func (s *Store) Delete(ctx context.Context, g o.Grant) error {
+	id, err := g.Record("drafts", o.Edit)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "DELETE FROM drafts WHERE id = ?", id)
+	return err
+}
+
+func (s *Store) Show(ctx context.Context, g o.Grant) error {
+	_, err := g.Record("drafts", o.Read)
+	return err
+}
+
+func (s *Store) Edit(ctx context.Context, g o.Grant) error {
+	cond, args, err := g.Where("drafts", o.Edit)
+	if err != nil {
+		return err
+	}
+	return o.Changed(s.db.ExecContext(ctx, "UPDATE drafts SET body = '' WHERE "+cond, args...))
+}
+`
+
+func TestKeyOnlyChange(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/store/drafts.go", keyOnlyGo)
+	fs := checkOwnershipCode(root, recordsManifest())
+	got := rules(fs)
+	if len(fs) != 1 || !strings.Contains(got, "Grant.Where") || !strings.Contains(fs[0].pos, "drafts.go:13:") {
+		t.Fatalf("want one warning, on the key-only change at line 13, got:\n%s", got)
+	}
+}

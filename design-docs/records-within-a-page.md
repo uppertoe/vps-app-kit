@@ -55,6 +55,29 @@ takes the table and a reason. The reasons are printed on the app's generated
 records page, beside the reasons for any table declared `public`, so a
 reviewer reads them in one place.
 
+## The check and the change happen together
+
+A grant records the rule under which the check admitted the person, as well
+as the record's key. The store function that changes the record builds its
+condition from the grant, so the database tests the owner in the same
+statement that makes the change. If the record passes to someone else, or is
+deleted, between the check and the change, the statement changes nothing and
+the person sees the same "not found" page as for any record they cannot
+reach. The kit's tests prove this with many writers racing a transfer of the
+record: no change ever lands while someone else owns it.
+
+## What the package is, and what it is not
+
+The `ownership` package is a safeguard in the application. It is not
+row-level security in the database, because SQLite enforces nothing about
+who owns a row. A query that the app runs outside the package reaches every
+row. The package's protection therefore holds only while every store
+function that reaches a declared table takes a grant or a scope, and the
+compile-time parameter, kitlint's warnings, the access matrix and the
+mutation run exist to keep that true. A record's owner is the person's email
+address as the gateway sends it. Stable internal user IDs will replace the
+address once the gateway ships its reserved `uid` claim.
+
 ## The access matrix
 
 Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
