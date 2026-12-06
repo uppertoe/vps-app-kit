@@ -106,7 +106,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the image
-        run: docker build -t app:ci .
+        # The commit becomes the release ID the app sends in X-Release, if
+        # the Dockerfile passes the RELEASE_ID argument to the link step.
+        run: docker build --build-arg RELEASE_ID="$GITHUB_SHA" -t app:ci .
       - name: The image contains no dev sign-in stand-in
         run: |
           id="$(docker create app:ci)"
@@ -265,6 +267,9 @@ jobs:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          # The release ID the app sends in X-Release (package release).
+          build-args: |
+            RELEASE_ID=${{ github.sha }}
           labels: |
             ${{ steps.meta.outputs.labels }}
             ${{ steps.declaration.outputs.label }}
