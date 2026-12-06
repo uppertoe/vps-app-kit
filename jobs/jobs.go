@@ -1,0 +1,502 @@
+// Package jobs is a small job queue kept in the app's SQLite database. It
+// is the default way to do work outside a request: sending an email after a
+// form is saved, calling a slow outside service, rebuilding a summary.
+//
+// A job is a row in kit_jobs. Enqueue it in the same transaction as the
+// write that calls for it (EnqueueTx), and the job exists exactly when the
+// write does. Run starts a fixed number of workers, so background work
+// never takes more than its share of a small server.
+//
+//   - Retries: a handler that returns an error is run again later, after a
+//     growing delay, until its attempts are used up; the job is then
+//     marked failed and kept for inspection.
+//   - Crashes: a running job's worker renews its lock as it goes. If the
+//     process dies, the lock lapses and another worker runs the job again,
+//     so a handler must be safe to run twice.
+//   - Shutdown: a job interrupted because the app is stopping goes back to
+//     the queue without using an attempt.
+//   - Idempotency: a job enqueued with Key is created at most once per key
+//     while its row is kept (Options.Keep after it finishes).
+//   - Deploys: a worker claims only the kinds it has a handler for, so a
+//     job enqueued by a newer release waits for that release rather than
+//     failing in the old one. Claims are single statements, so the old and
+//     new containers can both run workers against one database.
+//
+// The payload and the error text are stored in the database. Keep the
+// payload to identifiers (a record's ID, not its contents), and never put
+// a secret or a person's details in either. The queue never logs a payload.
+package jobs
+
+import (
+	"context"
+	crand "crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Job is one claimed job, as a handler sees it.
+type Job struct {
+	ID      int64
+	Kind    string
+	Payload []byte
+	Key     string // the idempotency key, or ""
+	Attempt int    // 1 on the first run
+}
+
+// Handler does one job. It should stop promptly when ctx is done.
+type Handler func(ctx context.Context, j Job) error
+
+// Options configure a Queue.
+type Options struct {
+	// Workers is how many jobs run at once. Default 1, which suits a
+	// database with one writer.
+	Workers int
+	// Poll is how often an idle worker looks for due jobs enqueued by
+	// another process or scheduled for later. Default one second. A job
+	// enqueued by this process wakes a worker at once.
+	Poll time.Duration
+	// Lock is how long a running job is reserved for its worker without
+	// renewal. The worker renews at a third of it. If the process dies,
+	// the job runs again once the lock has lapsed. Default one minute.
+	Lock time.Duration
+	// MaxAttempts is how many times a job runs before it is marked failed,
+	// unless the job sets its own. Default 5.
+	MaxAttempts int
+	// Backoff gives the delay before the next attempt after attempt n
+	// failed. Default 10 s doubling to at most an hour, with jitter.
+	Backoff func(n int) time.Duration
+	// Keep is how long a finished job's row, and so its key, is kept.
+	// Default seven days.
+	Keep time.Duration
+	// Log receives failures. Default slog.Default().
+	Log *slog.Logger
+}
+
+// Queue is safe for concurrent use. Register every handler before Run.
+type Queue struct {
+	db       *sql.DB
+	o        Options
+	id       string
+	mu       sync.Mutex
+	handlers map[string]Handler
+	running  bool
+	wake     chan struct{}
+	now      func() time.Time
+}
+
+// MaxPayload is the largest payload Enqueue accepts.
+const MaxPayload = 64 << 10
+
+var (
+	kindRe = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+	// ErrInvalid is returned by Enqueue for a bad kind, key or payload.
+	ErrInvalid = errors.New("jobs: invalid job")
+)
+
+const schema = `CREATE TABLE IF NOT EXISTS kit_jobs (
+	id INTEGER PRIMARY KEY,
+	kind TEXT NOT NULL,
+	payload BLOB NOT NULL,
+	idem_key TEXT UNIQUE,
+	state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
+	attempts INTEGER NOT NULL DEFAULT 0,
+	max_attempts INTEGER NOT NULL,
+	run_at INTEGER NOT NULL,
+	locked_by TEXT,
+	locked_until INTEGER,
+	last_error TEXT,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS kit_jobs_due ON kit_jobs (state, run_at);`
+
+// New returns a queue on db, creating kit_jobs if needed.
+func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
+	if o.Workers <= 0 {
+		o.Workers = 1
+	}
+	if o.Poll <= 0 {
+		o.Poll = time.Second
+	}
+	if o.Lock <= 0 {
+		o.Lock = time.Minute
+	}
+	if o.MaxAttempts <= 0 {
+		o.MaxAttempts = 5
+	}
+	if o.Backoff == nil {
+		o.Backoff = DefaultBackoff
+	}
+	if o.Keep <= 0 {
+		o.Keep = 7 * 24 * time.Hour
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return nil, err
+	}
+	b := make([]byte, 6)
+	_, _ = crand.Read(b)
+	return &Queue{db: db, o: o, id: hex.EncodeToString(b), handlers: map[string]Handler{},
+		wake: make(chan struct{}, 1), now: time.Now}, nil
+}
+
+// DefaultBackoff waits 10 s after the first failure, doubling each time to
+// at most an hour, give or take a fifth so that retries spread out.
+func DefaultBackoff(n int) time.Duration {
+	d := 10 * time.Second
+	for i := 1; i < n && d < time.Hour; i++ {
+		d *= 2
+	}
+	d = min(d, time.Hour)
+	return d - d/5 + time.Duration(rand.Int64N(int64(2*d/5)+1))
+}
+
+// Handle registers the handler for kind. It panics after Run has started,
+// for a bad kind, or for a kind registered twice.
+func (q *Queue) Handle(kind string, h Handler) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch {
+	case q.running:
+		panic("jobs: Handle after Run")
+	case !kindRe.MatchString(kind):
+		panic("jobs: kind " + kind + " must be lower-case letters, digits, dots, dashes and underscores")
+	case q.handlers[kind] != nil:
+		panic("jobs: two handlers for " + kind)
+	}
+	q.handlers[kind] = h
+}
+
+type enqueue struct {
+	key         string
+	delay       time.Duration
+	maxAttempts int
+}
+
+// Option adjusts one Enqueue.
+type Option func(*enqueue)
+
+// Key makes the job idempotent: while a job with this key is kept, Enqueue
+// returns that job instead of creating another.
+func Key(k string) Option { return func(e *enqueue) { e.key = k } }
+
+// After delays the job's first run.
+func After(d time.Duration) Option { return func(e *enqueue) { e.delay = d } }
+
+// MaxAttempts overrides Options.MaxAttempts for this job.
+func MaxAttempts(n int) Option { return func(e *enqueue) { e.maxAttempts = n } }
+
+type execQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Enqueue adds a job. It returns the job's ID and whether it was created;
+// with a Key already in use, it returns the existing job and false.
+func (q *Queue) Enqueue(ctx context.Context, kind string, payload []byte, opts ...Option) (int64, bool, error) {
+	id, created, err := q.enqueue(ctx, q.db, kind, payload, opts)
+	if err == nil && created {
+		q.signal()
+	}
+	return id, created, err
+}
+
+// EnqueueTx adds a job inside tx, so it exists only if tx commits.
+func (q *Queue) EnqueueTx(ctx context.Context, tx *sql.Tx, kind string, payload []byte, opts ...Option) (int64, bool, error) {
+	id, created, err := q.enqueue(ctx, tx, kind, payload, opts)
+	if err == nil && created {
+		q.signal() // early; a worker that finds nothing yet waits for the next poll
+	}
+	return id, created, err
+}
+
+func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payload []byte, opts []Option) (int64, bool, error) {
+	e := enqueue{maxAttempts: q.o.MaxAttempts}
+	for _, o := range opts {
+		o(&e)
+	}
+	switch {
+	case !kindRe.MatchString(kind):
+		return 0, false, fmt.Errorf("%w: kind %q", ErrInvalid, kind)
+	case len(payload) > MaxPayload:
+		return 0, false, fmt.Errorf("%w: payload of %d bytes is over %d", ErrInvalid, len(payload), MaxPayload)
+	case len(e.key) > 200 || strings.ContainsAny(e.key, "\x00\r\n"):
+		return 0, false, fmt.Errorf("%w: key", ErrInvalid)
+	case e.maxAttempts < 1 || e.maxAttempts > 100:
+		return 0, false, fmt.Errorf("%w: max attempts %d", ErrInvalid, e.maxAttempts)
+	}
+	if payload == nil {
+		payload = []byte{}
+	}
+	var key any
+	if e.key != "" {
+		key = e.key
+	}
+	now := q.now().UnixMilli()
+	var id int64
+	err := db.QueryRowContext(ctx, `INSERT INTO kit_jobs
+		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)
+		ON CONFLICT (idem_key) DO NOTHING
+		RETURNING id`,
+		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now).Scan(&id)
+	if err == nil {
+		return id, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+	// The key is in use: return that job.
+	if err := db.QueryRowContext(ctx, `SELECT id FROM kit_jobs WHERE idem_key = ?`, e.key).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	return id, false, nil
+}
+
+func (q *Queue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run starts the workers and returns when ctx is done and every running
+// job has returned. A job whose handler returns after ctx is done goes back
+// to the queue without using an attempt.
+func (q *Queue) Run(ctx context.Context) error {
+	q.mu.Lock()
+	if q.running {
+		q.mu.Unlock()
+		return errors.New("jobs: Run called twice")
+	}
+	q.running = true
+	kinds := make([]string, 0, len(q.handlers))
+	for k := range q.handlers {
+		kinds = append(kinds, k)
+	}
+	q.mu.Unlock()
+	if len(kinds) == 0 {
+		<-ctx.Done()
+		return nil
+	}
+	var wg sync.WaitGroup
+	for n := range q.o.Workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q.work(ctx, fmt.Sprintf("%s/%d", q.id, n), kinds)
+		}()
+	}
+	q.prune(ctx)
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return nil
+		case <-t.C:
+			q.prune(ctx)
+		}
+	}
+}
+
+func (q *Queue) work(ctx context.Context, worker string, kinds []string) {
+	t := time.NewTicker(q.o.Poll)
+	defer t.Stop()
+	for ctx.Err() == nil {
+		j, ok, err := q.claim(ctx, worker, kinds)
+		if err != nil && ctx.Err() == nil {
+			q.o.Log.Warn("could not claim a job", "err", err)
+		}
+		if ok {
+			q.run(ctx, worker, j)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-q.wake:
+		case <-t.C:
+		}
+	}
+}
+
+// claim takes the next due job of a known kind: a queued one whose time
+// has come, or a running one whose worker's lock has lapsed.
+func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, bool, error) {
+	now := q.now().UnixMilli()
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",")
+	args := []any{worker, now + q.o.Lock.Milliseconds(), now}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	args = append(args, now, now)
+	var j Job
+	var key sql.NullString
+	var maxAttempts int
+	err := q.db.QueryRowContext(ctx, `UPDATE kit_jobs
+		SET state = 'running', attempts = attempts + 1, locked_by = ?, locked_until = ?, updated_at = ?
+		WHERE id = (SELECT id FROM kit_jobs
+			WHERE kind IN (`+marks+`)
+			AND ((state = 'queued' AND run_at <= ?) OR (state = 'running' AND locked_until <= ?))
+			ORDER BY run_at, id LIMIT 1)
+		RETURNING id, kind, payload, idem_key, attempts, max_attempts`, args...).
+		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, false, nil
+	}
+	if err != nil {
+		return Job{}, false, err
+	}
+	j.Key = key.String
+	if j.Attempt > maxAttempts {
+		// Reclaimed after its worker died during the final attempt.
+		q.finish(worker, j, "failed", 0, "the worker stopped during the final attempt")
+		q.o.Log.Error("job failed", "job", j.ID, "kind", j.Kind, "attempts", maxAttempts, "err", "the worker stopped during the final attempt")
+		return Job{}, false, nil
+	}
+	return j, true, nil
+}
+
+// run runs one claimed job, renewing its lock, and records the outcome.
+func (q *Queue) run(ctx context.Context, worker string, j Job) {
+	q.mu.Lock()
+	h := q.handlers[j.Kind]
+	q.mu.Unlock()
+	jctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		t := time.NewTicker(q.o.Lock / 3)
+		defer t.Stop()
+		for {
+			select {
+			case <-jctx.Done():
+				return
+			case <-t.C:
+			}
+			res, err := q.db.ExecContext(jctx, `UPDATE kit_jobs SET locked_until = ? WHERE id = ? AND locked_by = ?`,
+				q.now().Add(q.o.Lock).UnixMilli(), j.ID, worker)
+			if err != nil {
+				continue
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				q.o.Log.Warn("job lock lost; stopping it", "job", j.ID, "kind", j.Kind)
+				cancel()
+				return
+			}
+		}
+	}()
+	err := call(jctx, h, j)
+	cancel()
+	<-renewDone
+
+	switch {
+	case err == nil:
+		q.finish(worker, j, "done", 0, "")
+	case ctx.Err() != nil:
+		// Interrupted by shutdown: back to the queue, attempt unspent.
+		q.finish(worker, j, "queued", -1, "interrupted by shutdown")
+	default:
+		var maxAttempts int
+		if e := q.db.QueryRowContext(context.WithoutCancel(ctx), `SELECT max_attempts FROM kit_jobs WHERE id = ?`, j.ID).Scan(&maxAttempts); e != nil {
+			maxAttempts = j.Attempt + 1
+		}
+		msg := err.Error()
+		if j.Attempt >= maxAttempts {
+			q.finish(worker, j, "failed", 0, msg)
+			q.o.Log.Error("job failed", "job", j.ID, "kind", j.Kind, "attempts", j.Attempt, "err", msg)
+			return
+		}
+		delay := q.o.Backoff(j.Attempt)
+		q.finishRetry(worker, j, delay, msg)
+		q.o.Log.Warn("job will be retried", "job", j.ID, "kind", j.Kind, "attempt", j.Attempt, "in_ms", delay.Milliseconds(), "err", msg)
+	}
+}
+
+// call runs the handler, turning a panic into an error.
+func call(ctx context.Context, h Handler, j Job) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("jobs: handler panicked: %v", r)
+		}
+	}()
+	return h(ctx, j)
+}
+
+func trim(s string) string {
+	if len(s) > 500 {
+		return s[:500]
+	}
+	return s
+}
+
+// finish records a job's outcome, if this worker still holds it. It runs
+// even while the app is stopping.
+func (q *Queue) finish(worker string, j Job, state string, attemptDelta int, msg string) {
+	var last any
+	if msg != "" {
+		last = trim(msg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := q.now().UnixMilli()
+	_, err := q.db.ExecContext(ctx, `UPDATE kit_jobs
+		SET state = ?, attempts = attempts + ?, last_error = ?, locked_by = NULL, locked_until = NULL,
+			run_at = CASE WHEN ? = 'queued' THEN ? ELSE run_at END, updated_at = ?
+		WHERE id = ? AND locked_by = ?`,
+		state, attemptDelta, last, state, now, now, j.ID, worker)
+	if err != nil {
+		q.o.Log.Error("could not record a job's outcome; it will run again when its lock lapses", "job", j.ID, "kind", j.Kind, "err", err)
+	}
+}
+
+func (q *Queue) finishRetry(worker string, j Job, delay time.Duration, msg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := q.now().UnixMilli()
+	_, err := q.db.ExecContext(ctx, `UPDATE kit_jobs
+		SET state = 'queued', last_error = ?, locked_by = NULL, locked_until = NULL, run_at = ?, updated_at = ?
+		WHERE id = ? AND locked_by = ?`,
+		trim(msg), now+delay.Milliseconds(), now, j.ID, worker)
+	if err != nil {
+		q.o.Log.Error("could not record a job's outcome; it will run again when its lock lapses", "job", j.ID, "kind", j.Kind, "err", err)
+	}
+}
+
+// prune deletes finished jobs older than Keep.
+func (q *Queue) prune(ctx context.Context) {
+	cutoff := q.now().Add(-q.o.Keep).UnixMilli()
+	if _, err := q.db.ExecContext(ctx, `DELETE FROM kit_jobs WHERE state IN ('done', 'failed') AND updated_at < ?`, cutoff); err != nil && ctx.Err() == nil {
+		q.o.Log.Warn("could not prune finished jobs", "err", err)
+	}
+}
+
+// Counts returns how many jobs are in each state, for a status page or a
+// test.
+func (q *Queue) Counts(ctx context.Context) (map[string]int, error) {
+	rows, err := q.db.QueryContext(ctx, `SELECT state, count(*) FROM kit_jobs GROUP BY state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var s string
+		var n int
+		if err := rows.Scan(&s, &n); err != nil {
+			return nil, err
+		}
+		out[s] = n
+	}
+	return out, rows.Err()
+}
