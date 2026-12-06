@@ -41,7 +41,7 @@ type joined struct {
 }
 
 func TestRoundTripAndAttributes(t *testing.T) {
-	j := jarAt(t, "https://caffeine.example.org", t0)
+	j := jarAt(t, "https://timer.example.org", t0)
 	c := New[string](j, "coffee_id", 365*24*time.Hour)
 	w := httptest.NewRecorder()
 	if err := c.Write(w, "Ab3_xyz"); err != nil {
@@ -211,7 +211,7 @@ func legacyRequest(name, value string) *http.Request {
 }
 
 func TestItsDangerousIdentityMovesAcross(t *testing.T) {
-	j := jarAt(t, "https://caffeine.example.org", t0)
+	j := jarAt(t, "https://timer.example.org", t0)
 	c := New[string](j, "who", 365*24*time.Hour, AcceptItsDangerous("coffee_id", pySecret, "identity"))
 	w := httptest.NewRecorder()
 	got, ok := c.Read(w, legacyRequest("coffee_id", pyIdentity))
@@ -237,7 +237,7 @@ func TestItsDangerousIdentityMovesAcross(t *testing.T) {
 }
 
 func TestItsDangerousStructs(t *testing.T) {
-	j := jarAt(t, "https://caffeine.example.org", t0)
+	j := jarAt(t, "https://timer.example.org", t0)
 	c := New[joined](j, "joined", 8*24*time.Hour, AcceptItsDangerous("join", pySecret, "join"))
 	got, ok := c.Read(nil, legacyRequest("join", pyJoin))
 	if !ok || got.Orders["17:2026-11-19T08:00:00"] != "jn_abc" || got.Location == nil || *got.Location != "Level 3 tearoom" {
@@ -250,7 +250,7 @@ func TestItsDangerousStructs(t *testing.T) {
 }
 
 func TestItsDangerousRefusals(t *testing.T) {
-	j := jarAt(t, "https://caffeine.example.org", t0)
+	j := jarAt(t, "https://timer.example.org", t0)
 	wrongSalt := New[string](j, "who", time.Hour, AcceptItsDangerous("coffee_id", pySecret, "join"))
 	if _, ok := wrongSalt.Read(nil, legacyRequest("coffee_id", pyIdentity)); ok {
 		t.Error("a value signed with another salt was accepted")
@@ -274,7 +274,7 @@ func TestItsDangerousRefusals(t *testing.T) {
 }
 
 func TestKitCookieWinsOverLegacy(t *testing.T) {
-	j := jarAt(t, "https://caffeine.example.org", t0)
+	j := jarAt(t, "https://timer.example.org", t0)
 	c := New[string](j, "who", time.Hour, AcceptItsDangerous("coffee_id", pySecret, "identity"))
 	w := httptest.NewRecorder()
 	_ = c.Write(w, "newer")

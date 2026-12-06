@@ -53,7 +53,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
 	if m.HealthUnattested(root) {
 		warnings = append(warnings, finding{"app.yaml", "health",
-			"this app holds health information and " + m.HealthAttestation + " does not exist: it is a prototype and must not hold real patient data (see compliance/README.md)"})
+			"this app holds health information and " + m.HealthAttestation + " does not exist: until it exists, the app must not hold real health information (see compliance/README.md)"})
 	}
 	return findings, warnings, nil
 }

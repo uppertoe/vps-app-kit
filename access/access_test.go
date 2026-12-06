@@ -54,8 +54,8 @@ func TestCaddyLines(t *testing.T) {
 }
 
 func TestUserOrNetworkGuardsAsUser(t *testing.T) {
-	want := Role("user").CaddyLines("caffeine", "caffeine:8080", 0)
-	got := UserOrNetwork().CaddyLines("caffeine", "caffeine:8080", 0)
+	want := Role("user").CaddyLines("timer", "timer:8080", 0)
+	got := UserOrNetwork().CaddyLines("timer", "timer:8080", 0)
 	if len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("Caddy must guard UserOrNetwork exactly as Role(\"user\"): got %q, want %q", got, want)
 	}

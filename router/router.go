@@ -25,7 +25,7 @@ import (
 // Options configure a Router.
 type Options struct {
 	// PublicOrigin is the app's address as browsers see it, such as
-	// "https://enquiries.example.org". Writes from any other origin are
+	// "https://bookings.example.org". Writes from any other origin are
 	// refused. Required.
 	PublicOrigin string
 	// MaxBody caps every request body except a webhook's. Default 64 KiB.

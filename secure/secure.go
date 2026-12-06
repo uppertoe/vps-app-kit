@@ -87,7 +87,7 @@ func safeMethod(m string) bool {
 
 // SameOrigin refuses any state-changing request that the browser did not
 // send from the app's own pages. origin is the configured public origin, such
-// as "https://enquiries.example.org"; it is compared exactly, and the Host
+// as "https://bookings.example.org"; it is compared exactly, and the Host
 // header is never consulted. The shared sign-in cookie reaches every app on
 // the domain, so without this a form on a sibling app, or anywhere else,
 // could act as the signed-in user.

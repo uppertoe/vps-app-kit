@@ -9,8 +9,8 @@ lastmod: 2026-12-06
 
 The access levels decide who may open a page. Within a page, a person who may
 open it must still reach only the records the app means them to reach. A
-trainee who opens the drafts page should see their own drafts and never
-another trainee's, even when they change the number in the address.
+person who opens the drafts page should see their own drafts and never
+another person's, even when they change the number in the address.
 
 The kit cannot know which records belong to whom, so the app declares it. Each
 table that holds people's records is listed once in the app's manifest, under
@@ -81,7 +81,7 @@ address once the gateway ships its reserved `uid` claim.
 ## The access matrix
 
 Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
-published with its design docs, so that the clinician who owns the app can
+published with its design docs, so that the person who owns the app can
 read and approve it. Each row is an action in plain words, such as "Delete a
 draft", and each column is one of six kinds of reader: the record's owner,
 another person with the same role, an administrator, a visitor who is not
