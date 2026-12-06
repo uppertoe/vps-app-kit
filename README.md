@@ -10,6 +10,10 @@ An app depends on the kit through one line in `go.mod`, and Renovate proposes
 each new release. Authors do not edit the kit; a change here reaches every app
 at its next update.
 
+[Why this stack](design-docs/why-this-stack.md) explains why apps are
+written in Go with SQLite, htmx and HTML rendered on the server, and when an
+app should be built some other way.
+
 ## Packages
 
 | Package | What it does |

@@ -4,7 +4,7 @@ summary: The shared Go module and CI workflow behind every app made from the app
 status: live
 contact: Eamonn Upperton
 decided-by: Eamonn Upperton, for the department's data lab
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 The app kit is the part of the platform that every app made from the
@@ -58,4 +58,6 @@ calls, webhooks, email and the gateway's members list. [The checks in
 CI](the-checks-in-ci.md) covers kitlint, kitgate, the rest of the app
 workflow and how a kit release is cut. [What the author
 decides](what-the-author-decides.md) sets out what the kit cannot decide for
-an app.
+an app. [Why this stack](why-this-stack.md) explains why apps are
+written in Go with SQLite and htmx, and when an app should be built some
+other way.
