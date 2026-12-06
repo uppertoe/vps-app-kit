@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -118,13 +119,16 @@ func TestDevBuildAbsent(t *testing.T) {
 }
 
 func FuzzFromRequest(f *testing.F) {
-	f.Add("a@x.org", "user,admin")
-	f.Add("a@gmail.com@example.org", "admin")
-	f.Add("", "user")
-	f.Fuzz(func(t *testing.T, email, roles string) {
+	f.Add("a@x.org", "user,admin", "")
+	f.Add("a@gmail.com@example.org", "admin", "")
+	f.Add("", "user", "")
+	f.Add("a@x.org", "user", "tenant-a")
+	f.Add("a@x.org", "user", "Tenant A")
+	f.Fuzz(func(t *testing.T, email, roles, tenant string) {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, email)
 		r.Header.Set(HeaderRoles, roles)
+		r.Header.Set(HeaderTenant, tenant)
 		id, err := FromRequest(r)
 		if err != nil {
 			return
@@ -140,5 +144,54 @@ func FuzzFromRequest(f *testing.F) {
 		if id.Email != "" && id.Domain() == "" {
 			t.Fatalf("accepted address %q without a domain", id.Email)
 		}
+		if id.Tenant != "" && !TenantRe.MatchString(id.Tenant) {
+			t.Fatalf("accepted tenant %q", id.Tenant)
+		}
 	})
+}
+
+func TestTenantHeader(t *testing.T) {
+	req := func(tenants ...string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(HeaderEmail, "a@example.org")
+		r.Header.Set(HeaderRoles, "user")
+		for _, v := range tenants {
+			r.Header.Add(HeaderTenant, v)
+		}
+		return r
+	}
+	if id, err := FromRequest(req()); err != nil || id.Tenant != "" {
+		t.Fatalf("no tenant: %+v, %v", id, err)
+	}
+	if id, err := FromRequest(req("ws-7f3a")); err != nil || id.Tenant != "ws-7f3a" {
+		t.Fatalf("one tenant: %+v, %v", id, err)
+	}
+	if _, err := FromRequest(req("a", "b")); err != ErrRepeatedHeader {
+		t.Fatalf("two tenants: %v, want ErrRepeatedHeader", err)
+	}
+	for _, bad := range []string{"Tenant-A", "a b", "a/b", strings.Repeat("a", 65), "-a"} {
+		if _, err := FromRequest(req(bad)); err != ErrBadTenant {
+			t.Errorf("%q: %v, want ErrBadTenant", bad, err)
+		}
+	}
+	// A tenant alone names nobody and holds no role.
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set(HeaderTenant, "ws-7f3a")
+	if _, err := FromRequest(r); err != ErrNoIdentity {
+		t.Fatalf("tenant alone: %v, want ErrNoIdentity", err)
+	}
+	r = req("ws-7f3a")
+	StripHeaders(r)
+	if r.Header.Get(HeaderTenant) != "" {
+		t.Fatal("StripHeaders left Remote-Tenant")
+	}
+}
+
+func TestTenantKeySeparatesTenants(t *testing.T) {
+	a := Identity{Tenant: "a"}.TenantKey("list", "x")
+	b := Identity{Tenant: "b"}.TenantKey("list", "x")
+	none := Identity{}.TenantKey("list", "x")
+	if a == b || a == none || b == none {
+		t.Fatalf("keys collide: %q %q %q", a, b, none)
+	}
 }

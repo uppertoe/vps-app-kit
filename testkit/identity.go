@@ -43,10 +43,23 @@ const (
 	Network = "network"
 	// Card is a break-glass card's session.
 	Card = "card"
+	// Outsider is an administrator in another tenant, for an app whose
+	// app.yaml declares tenancy. Its column is required then and refused
+	// otherwise, and every cell in it reads no: nothing the outsider does
+	// reaches a record of the tenant the other identities share.
+	Outsider = "outsider"
+)
+
+// The tenants the fixture identities act in, for an app that declares
+// tenancy: every identity that is signed in acts in TenantA, except the
+// Outsider, who acts in TenantB.
+const (
+	TenantA = "tenant-a"
+	TenantB = "tenant-b"
 )
 
 // Keys lists the identities in the order the matrix's columns take.
-var Keys = []string{Owner, Peer, Admin, Anonymous, Network, Card}
+var Keys = []string{Owner, Peer, Admin, Anonymous, Network, Card, Outsider}
 
 // Identity is one fixture identity.
 type Identity struct {
@@ -59,6 +72,9 @@ type Identity struct {
 	Roles []string
 	// CardLabel is the break-glass card's label, for Card.
 	CardLabel string
+	// Tenant is the tenant the gateway names, or "" for none. Seed must
+	// store it in the record's tenant column.
+	Tenant string
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -80,12 +96,15 @@ func (i Identity) Sign(r *http.Request) {
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
 	}
+	if i.Tenant != "" {
+		r.Header.Set(gateway.HeaderTenant, i.Tenant)
+	}
 }
 
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...)}
+	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Tenant: i.Tenant}
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.

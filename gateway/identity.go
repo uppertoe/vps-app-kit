@@ -11,6 +11,9 @@
 //	Remote-Email   the signed-in address
 //	Remote-Roles   a comma-separated set: the roles the person holds in this
 //	               app, such as "user" or "admin"
+//	Remote-Tenant  the tenant the person acts in, such as a workspace, when
+//	               the gateway assigns one; read only by an app whose
+//	               app.yaml declares tenancy (see package ownership)
 //
 // The gateway's admin pages decide who holds each role: a domain group, a
 // list, named people, a break-glass card, a network or guests. A role given
@@ -46,6 +49,9 @@ const (
 	HeaderUser  = "Remote-User"
 	HeaderEmail = "Remote-Email"
 	HeaderRoles = "Remote-Roles"
+	// HeaderTenant names the tenant the person acts in. Only the gateway
+	// sets it, and the guard snippets delete any copy the client sent.
+	HeaderTenant = "Remote-Tenant"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
 	HeaderGroups = "Remote-Groups"
@@ -54,6 +60,10 @@ const (
 // RoleNameRe is the shape of a role name, as the gateway's manifest accepts
 // it.
 var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// TenantRe is the shape of a tenant identifier: an opaque lower-case name
+// the gateway assigns, never one a person types.
+var TenantRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // Identity is who the gateway says is making the request.
 type Identity struct {
@@ -71,6 +81,10 @@ type Identity struct {
 	// order sent. A request admitted by the gateway always holds at least
 	// one.
 	Roles []string
+	// Tenant is the tenant the gateway says the person acts in, such as a
+	// workspace, or "" when it names none. It comes only from the gateway;
+	// package ownership confines a tenanted table's records to it.
+	Tenant string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
@@ -82,6 +96,7 @@ var (
 	ErrRepeatedHeader = errors.New("gateway: identity header sent more than once")
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
+	ErrBadTenant      = errors.New("gateway: Remote-Tenant is not a tenant identifier")
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.
@@ -91,6 +106,23 @@ const cardPrefix = "breakglass:"
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
 func FromRequest(r *http.Request) (Identity, error) {
+	id, err := fromRequest(r)
+	if err != nil {
+		return Identity{}, err
+	}
+	if len(r.Header.Values(HeaderTenant)) > 1 {
+		return Identity{}, ErrRepeatedHeader
+	}
+	if t := strings.TrimSpace(r.Header.Get(HeaderTenant)); t != "" {
+		if !TenantRe.MatchString(t) {
+			return Identity{}, ErrBadTenant
+		}
+		id.Tenant = t
+	}
+	return id, nil
+}
+
+func fromRequest(r *http.Request) (Identity, error) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
 		if len(r.Header.Values(h)) > 1 {
 			return Identity{}, ErrRepeatedHeader
@@ -210,6 +242,14 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
+// TenantKey returns a key for a cache or any other store kept outside the
+// database, prefixed with the identity's tenant, so that one tenant's
+// cached answer is never served to another. The parts are joined with a
+// separator no tenant identifier can contain.
+func (id Identity) TenantKey(parts ...string) string {
+	return "tenant=" + id.Tenant + "\x1f" + strings.Join(parts, "\x1f")
+}
+
 // IsCard reports whether a break-glass card's session made the request.
 func (id Identity) IsCard() bool { return id.Card != "" }
 
@@ -263,7 +303,7 @@ func From(ctx context.Context) (Identity, bool) {
 // StripHeaders deletes every identity header from r. The router calls it on
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, "Remote-Name"} {
 		r.Header.Del(h)
 	}
 }

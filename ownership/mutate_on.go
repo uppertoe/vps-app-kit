@@ -16,6 +16,9 @@
 //	drafts:list    Visible: a list, a count or an export
 //	drafts:role    the role in a role: or managed: mode, which every
 //	               signed-in person then counts as holding
+//	drafts:tenant  the tenant condition, on every operation, so that a
+//	               person reaches every tenant's records as though they
+//	               were their own tenant's
 //
 // While a check is switched off, package ownership appends a line to the
 // file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
@@ -41,7 +44,7 @@ const (
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )
 
-var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true}
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opTenant: true}
 
 // target is the table and operation the run switches off. The environment
 // is read afresh each time, so a test can change it with t.Setenv.
@@ -56,7 +59,8 @@ func switchedOff(table, op string) bool {
 		return false
 	}
 	// Switching off every check on a table opens it to everyone, so the
-	// role check has nothing left to switch off.
+	// role check has nothing left to switch off. The tenant condition goes
+	// with the rest.
 	return to == op || (to == "" && op != opRole)
 }
 
@@ -68,7 +72,7 @@ var noted sync.Map
 // the run rather than excusing it.
 func noteMutation(table, op string, who gateway.Identity, widened bool) {
 	tt, to := target()
-	if tt == "" || tt != table || (to != "" && to != op && to != opRole) {
+	if tt == "" || tt != table || (to != "" && to != op && to != opRole && to != opTenant) {
 		return
 	}
 	path := os.Getenv(envReport)
@@ -118,6 +122,6 @@ func guardMutation() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
 	}
 	if _, op := target(); !mutationOps[op] {
-		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list or role", envDisable, op))
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role or tenant", envDisable, op))
 	}
 }

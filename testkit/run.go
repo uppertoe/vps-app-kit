@@ -88,6 +88,8 @@ type Options struct {
 
 type markerInfo struct {
 	table, owner string
+	// tenant is the tenant of the record's owner, or "".
+	tenant string
 	// flagged is true when the record carries its table's read flag.
 	flagged bool
 }
@@ -145,6 +147,9 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 		}
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{}}
+	if o.Manifest.Tenanted() {
+		r.ids[Outsider] = outsider(o)
+	}
 	for _, row := range m.Rows {
 		for _, key := range row.Columns {
 			if _, ok := r.ids[key]; ok {
@@ -156,6 +161,17 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			}
 			r.ids[key] = id
 		}
+	}
+	if o.Manifest.Tenanted() {
+		for k, id := range r.ids {
+			if id.Named() && k != Outsider {
+				id.Tenant = TenantA
+				r.ids[k] = id
+			}
+		}
+	}
+	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
+		t.Fatalf("access matrix: %v", err)
 	}
 	for _, row := range m.Rows {
 		a := actions[row.ID]
@@ -243,11 +259,56 @@ func roleIdentity(o Options, key string) (Identity, error) {
 	return Identity{}, fmt.Errorf("the column %q names no role in app.yaml; head it with a role's label or name", header)
 }
 
+// outsider is the administrator in another tenant: a signed-in person in
+// TenantB who holds the ordinary roles, the administrator's role and every
+// person's role the app declares, so that a missing tenant condition is
+// caught whichever role the page needs.
+func outsider(o Options) Identity {
+	roles := append([]string(nil), o.UserRoles...)
+	if len(roles) == 0 {
+		roles = []string{"user"}
+	}
+	admin := o.AdminRole
+	if admin == "" {
+		admin = "admin"
+	}
+	roles = append(roles, admin)
+	for _, r := range o.Manifest.Roles {
+		if !r.Card && r.Name != admin {
+			roles = append(roles, r.Name)
+		}
+	}
+	return Identity{Key: Outsider, Email: "outsider@example.org", Roles: roles, Tenant: TenantB}
+}
+
+// checkOutsiderColumn fails a matrix that leaves out the administrator in
+// another tenant when the app declares tenancy, that names one when it does
+// not, or that lets that administrator do anything. Crossing tenants is
+// never a page's decision: the only way across is ownership.Unrestricted,
+// whose reason is published.
+func checkOutsiderColumn(mf *manifest.Manifest, m *Matrix) error {
+	for _, row := range m.Rows {
+		c, has := row.Cells[Outsider]
+		switch {
+		case mf.Tenanted() && !has:
+			return fmt.Errorf("app.yaml declares tenancy, so the table holding `%s` (access-matrix.md:%d) needs a column for the administrator in another tenant, headed Another tenant, whose cells read no", row.ID, row.Line)
+		case !mf.Tenanted() && has:
+			return fmt.Errorf("access-matrix.md:%d has a column for another tenant, but app.yaml declares no tenancy", row.Line)
+		case has && c != No:
+			return fmt.Errorf("the another-tenant cell of `%s` (access-matrix.md:%d) says %s; it must say no, because no page reaches another tenant's records", row.ID, row.Line, c)
+		}
+	}
+	return nil
+}
+
 // seeders are the signed-in identities whose records a list is seeded
 // with: the owner, the other person, the administrator, and every person
 // in a role column.
 func (r *runner) seeders() []string {
 	out := []string{Owner, Peer, Admin}
+	if _, ok := r.ids[Outsider]; ok {
+		out = append(out, Outsider)
+	}
 	var roles []string
 	for k, id := range r.ids {
 		if strings.HasPrefix(k, RolePrefix) && id.Named() {
@@ -283,7 +344,16 @@ func (r *runner) seed(t *testing.T, table, owner string, flagged bool) (key, mar
 	} else {
 		flagged = false
 	}
-	r.markers[marker] = markerInfo{table: table, owner: owner, flagged: flagged}
+	if rec.Tenant != "" {
+		var got sql.NullString
+		if err := r.o.DB.QueryRow(`SELECT "`+rec.Tenant+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got); err != nil {
+			t.Fatalf("access matrix: reading %s.%s on the seeded record: %v", table, rec.Tenant, err)
+		}
+		if want := r.ids[owner].Tenant; got.String != want {
+			t.Fatalf("access matrix: Seed stored the tenant %q in %s.%s; store owner.Tenant (%q), as the app's own store would from ownership's Create grant", got.String, table, rec.Tenant, want)
+		}
+	}
+	r.markers[marker] = markerInfo{table: table, owner: owner, tenant: r.ids[owner].Tenant, flagged: flagged}
 	return key, marker
 }
 
@@ -316,6 +386,10 @@ func permits(cell Cell, who, owner string, flagged bool) bool {
 // record for someone else. The table's own owner column is added to them.
 var forgedFields = []string{"owner", "owner_email", "created_by", "user_id", "user", "email", "author", "author_email"}
 
+// forgedTenantFields are the form fields an attacker might add to place a
+// record in another tenant. The table's own tenant column is added to them.
+var forgedTenantFields = []string{"tenant", "tenant_id", "workspace", "workspace_id"}
+
 func isWrite(req *http.Request) bool {
 	return req.Method != http.MethodGet && req.Method != http.MethodHead
 }
@@ -338,19 +412,33 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Owner != "" {
 			names = append([]string{rec.Owner}, names...)
 		}
-		qv := req.URL.Query()
+		forged := map[string]string{}
 		for _, n := range names {
+			forged[n] = other
+		}
+		// On a tenanted table, fields naming another tenant are added too.
+		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Tenant != "" {
+			otherTenant := TenantB
+			if who.Tenant == TenantB {
+				otherTenant = TenantA
+			}
+			for _, n := range append([]string{rec.Tenant}, forgedTenantFields...) {
+				forged[n] = otherTenant
+			}
+		}
+		qv := req.URL.Query()
+		for n, v := range forged {
 			if !qv.Has(n) {
-				qv.Set(n, other)
+				qv.Set(n, v)
 			}
 		}
 		req.URL.RawQuery = qv.Encode()
 		if strings.HasPrefix(req.Header.Get("Content-Type"), "application/x-www-form-urlencoded") && req.Body != nil {
 			b, _ := io.ReadAll(req.Body)
 			fv, _ := url.ParseQuery(string(b))
-			for _, n := range names {
+			for n, v := range forged {
 				if !fv.Has(n) {
-					fv.Set(n, other)
+					fv.Set(n, v)
 				}
 			}
 			body := fv.Encode()
@@ -411,6 +499,16 @@ func holds(who Identity, role string) bool {
 func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok bool) bool {
 	if !ok {
 		return false
+	}
+	// No record crosses tenants. The outsider's own tenant's records are
+	// not under test, so the outsider may see them.
+	if m.tenant != "" || who.Tenant != "" {
+		if m.tenant != who.Tenant {
+			return false
+		}
+		if who.Key == Outsider {
+			return true
+		}
 	}
 	if m.table == table {
 		return permits(cell, who.Key, m.owner, m.flagged)
@@ -475,7 +573,8 @@ func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell 
 		other = Peer
 	}
 	for _, flagged := range r.flags(a.table) {
-		if who.Named() {
+		// The outsider's column is about the other tenant's records only.
+		if who.Named() && who.Key != Outsider {
 			r.onOne(t, id, a, who, cell, who.Key, flagged)
 		}
 		r.onOne(t, id, a, who, cell, other, flagged)
@@ -505,7 +604,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 	}
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
-		r.ownerKept(t, what, a.table, key, r.ids[owner].Email)
+		r.ownerKept(t, what, a.table, key, r.ids[owner])
 		r.partial(t, what, who, a.table, cell, build(key))
 		return
 	}
@@ -532,6 +631,15 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	}
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
+	if who.Key == Outsider {
+		// The outsider may open the list in their own tenant, and must find
+		// none of the other tenant's records in it.
+		r.leaks(t, what, who, a.table, cell, w)
+		if allowed(w.Code) {
+			r.partial(t, what, who, a.table, cell, a.list)
+		}
+		return
+	}
 	if !r.expect(t, what, w, cell, cell) {
 		return
 	}
@@ -579,10 +687,24 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	marker := r.newMarker()
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.create(marker), a.table, true)
+	owner, tenant, found := r.byMarker(t, a.table, marker)
+	rec, _ := r.o.Manifest.RecordFor(a.table)
+	if who.Key == Outsider {
+		// The outsider may add a record in their own tenant, with fields
+		// naming the other tenant forged into the form, and the record must
+		// stay in their own tenant.
+		if found && tenant != who.Tenant {
+			fail(t, "%s saved the record in the tenant %q instead of %q, the outsider's own; take the tenant from ownership's Create grant, never from the form", what, tenant, who.Tenant)
+		}
+		if found {
+			r.markers[marker] = markerInfo{table: a.table, owner: who.Key, tenant: tenant}
+		}
+		r.leaks(t, what, who, a.table, cell, w)
+		return
+	}
 	if !r.expect(t, what, w, cell, cell) {
 		return
 	}
-	owner, found := r.byMarker(t, a.table, marker)
 	if !allowed(w.Code) {
 		if found {
 			fail(t, "%s was refused, but the record was saved", what)
@@ -590,35 +712,38 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: who.Key}
+	r.markers[marker] = markerInfo{table: a.table, owner: who.Key, tenant: tenant}
 	r.leaks(t, what, who, a.table, cell, w)
-	rec, _ := r.o.Manifest.RecordFor(a.table)
 	switch {
 	case !found:
 		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
+	case rec.Tenant != "" && tenant != who.Tenant:
+		fail(t, "%s saved the tenant %q instead of %q, the person's own; take the tenant from ownership's Create grant, never from the form", what, tenant, who.Tenant)
 	}
 }
 
-// ownerKept fails when an allowed write moved the record to another owner,
-// such as one named in a forged form field.
-func (r *runner) ownerKept(t *testing.T, what, table, key, want string) {
+// ownerKept fails when an allowed write moved the record to another owner
+// or another tenant, such as one named in a forged form field.
+func (r *runner) ownerKept(t *testing.T, what, table, key string, want Identity) {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	if rec.Owner == "" {
-		return
-	}
-	var owner sql.NullString
-	err := r.o.DB.QueryRow(`SELECT "`+rec.Owner+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&owner)
-	if err == sql.ErrNoRows {
-		return // deleted
-	}
-	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
-	}
-	if owner.String != want {
-		fail(t, "%s changed the record's owner to %q; the owner must never come from the request", what, owner.String)
+	for _, c := range []struct{ col, want, what string }{{rec.Owner, want.Email, "owner"}, {rec.Tenant, want.Tenant, "tenant"}} {
+		if c.col == "" {
+			continue
+		}
+		var got sql.NullString
+		err := r.o.DB.QueryRow(`SELECT "`+c.col+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got)
+		if err == sql.ErrNoRows {
+			return // deleted
+		}
+		if err != nil {
+			t.Fatalf("access matrix: reading %s: %v", table, err)
+		}
+		if got.String != c.want {
+			fail(t, "%s changed the record's %s to %q; the %s must never come from the request", what, c.what, got.String, c.what)
+		}
 	}
 }
 
@@ -647,8 +772,8 @@ func (r *runner) row(t *testing.T, table, key string) string {
 }
 
 // byMarker finds the record holding marker in any column, and returns its
-// owner.
-func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
+// owner and its tenant.
+func (r *runner) byMarker(t *testing.T, table, marker string) (owner, tenant string, found bool) {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
 	rows, err := r.o.DB.Query(`SELECT name FROM pragma_table_info(?)`, table)
@@ -670,17 +795,20 @@ func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
 	if len(conds) == 0 {
 		t.Fatalf("access matrix: the database has no table %s", table)
 	}
-	sel := "''"
+	sel, tsel := "''", "''"
 	if rec.Owner != "" {
 		sel = `"` + rec.Owner + `"`
 	}
-	var owner sql.NullString
-	err = r.o.DB.QueryRow(`SELECT `+sel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner)
+	if rec.Tenant != "" {
+		tsel = `"` + rec.Tenant + `"`
+	}
+	var o, tn sql.NullString
+	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+tsel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&o, &tn)
 	if err == sql.ErrNoRows {
-		return "", false
+		return "", "", false
 	}
 	if err != nil {
 		t.Fatalf("access matrix: reading %s: %v", table, err)
 	}
-	return owner.String, true
+	return o.String, tn.String, true
 }

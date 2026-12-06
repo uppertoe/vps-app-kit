@@ -415,6 +415,51 @@ for the whole site rather than one person, and add a second limiter keyed on
 the device cookie where the app sets one. Never log the address with what
 the visitor sent.
 
+### Records kept apart for each tenant
+
+An app that serves several groups who must never see one another's records,
+such as the workspaces of a demonstration, declares `tenancy` and names each
+table's tenant column:
+
+```yaml
+tenancy:
+  label: Workspace
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    tenant: workspace       # the tenant the gateway named when the record was added
+    read: managed:admin
+    change: managed:admin
+  - table: resources
+    label: Resources
+    tenant: workspace
+    baseline: true          # rows with a NULL workspace are seed data every tenant reads
+    read: public
+    change: role:admin
+    reason: Everyone in a workspace sees the resources they may book
+```
+
+`Check`, `Visible`, `Create` and `Grant.Where` then confine every statement
+to the tenant in `gateway.From(ctx).Tenant`, which comes only from the
+gateway's `Remote-Tenant` header. Store a new record's tenant from the grant,
+beside its owner:
+
+```go
+g, err := s.own.Create(ctx, "requests")
+owner, _ := g.Owner("requests")
+tenant, err := g.Tenant("requests") // the person's tenant; ErrNoTenant from CreateFor
+_, err = db.ExecContext(ctx, `INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner, tenant, body)
+```
+
+Key every cache with `id.TenantKey(...)`. The access matrix needs a column
+headed Another tenant, whose cells all read `no`; testkit then seeds records
+in a second tenant, forges tenant fields into every form, and fails any
+response that carries another tenant's record. kitmutate's `-ops` adds a
+`tenant` run that switches off only the tenant condition. A tenant's records
+must not be enabled on a server until the gateway sets `Remote-Tenant` and the
+guard snippets delete the client's copy.
+
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
 and reach a declared table only where a rule is `public` or names a card role.

@@ -74,6 +74,19 @@ type Manifest struct {
 	// it, and kitlint warns on SQL that names one of these tables outside a
 	// checked function.
 	Records []Record `yaml:"records"`
+	// Tenancy, when set, keeps every table under records apart for each
+	// tenant, such as a workspace: each table names the column that holds
+	// its tenant, and package ownership adds that column's condition to
+	// every check, list, count and export. The tenant comes only from the
+	// gateway (gateway.Identity.Tenant).
+	Tenancy *Tenancy `yaml:"tenancy"`
+}
+
+// Tenancy declares that the app keeps its records apart for each tenant.
+type Tenancy struct {
+	// Label names one tenant in plain words, such as "Workspace", for the
+	// generated records page.
+	Label string `yaml:"label"`
 }
 
 // Record declares one table of records that belong to people.
@@ -119,6 +132,16 @@ type Record struct {
 	// Reason is required when any mode is public or a read flag is
 	// declared, and is published on the records page.
 	Reason string `yaml:"reason"`
+	// Tenant is the column holding the tenant a record belongs to. It is
+	// required on every table when the app declares tenancy, and refused
+	// otherwise.
+	Tenant string `yaml:"tenant"`
+	// Baseline makes the rows whose tenant column is NULL a shared
+	// baseline: every tenant may read them, under the read mode, and
+	// nobody may change them through a grant. Seed data that every tenant
+	// starts from, such as the resources a booking app offers, is such a
+	// baseline. Optional; needs Tenant.
+	Baseline bool `yaml:"baseline"`
 }
 
 // Record modes, as written in app.yaml before any role name.
@@ -362,8 +385,39 @@ func (m *Manifest) validate() error {
 		seenGroup[g] = true
 	}
 	m.validateRecords(bad, seenRole, text)
+	m.validateTenancy(bad)
 	return errors.Join(errs...)
 }
+
+func (m *Manifest) validateTenancy(bad func(string, ...any)) {
+	if m.Tenancy != nil {
+		if l := strings.TrimSpace(m.Tenancy.Label); l == "" || strings.ContainsAny(l, "|\"{}\r\n") {
+			bad("tenancy.label must name one tenant in plain words, such as Workspace, on one line")
+		}
+		if len(m.Records) == 0 {
+			bad("tenancy is declared, but records declares no table to keep apart")
+		}
+	}
+	for i, r := range m.Records {
+		where := fmt.Sprintf("records[%d]", i)
+		switch {
+		case m.Tenancy == nil && r.Tenant != "":
+			bad("%s: tenant names a column, but the app declares no tenancy", where)
+		case m.Tenancy == nil && r.Baseline:
+			bad("%s: baseline needs tenancy and a tenant column", where)
+		case m.Tenancy == nil:
+		case r.Tenant == "":
+			bad("%s: the app declares tenancy, so the table must name the column that holds its tenant; a table every tenant shares is read through ownership.Unrestricted, whose reason is published", where)
+		case !SQLiteName.MatchString(r.Tenant):
+			bad("%s: tenant %q must be a lower-case SQLite name", where, r.Tenant)
+		case r.Tenant == r.IDColumn() || r.Tenant == r.Owner || r.Tenant == r.ReadFlag:
+			bad("%s: tenant must name its own column, not the id, the owner or the read flag", where)
+		}
+	}
+}
+
+// Tenanted reports whether the app keeps its records apart for each tenant.
+func (m *Manifest) Tenanted() bool { return m.Tenancy != nil }
 
 func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bool, text func(string, string)) {
 	cardRole := map[string]bool{}

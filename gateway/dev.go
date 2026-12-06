@@ -26,11 +26,18 @@ func devIdentity(r *http.Request) (Identity, bool) {
 	if err != nil {
 		return Identity{}, false
 	}
-	email, roles, _ := strings.Cut(v, "|")
+	email, rest, _ := strings.Cut(v, "|")
+	roles, tenant, _ := strings.Cut(rest, "|")
 	email = strings.ToLower(strings.TrimSpace(email))
 	id, err := parse(email, email, roles)
 	if err != nil {
 		return Identity{}, false
+	}
+	if tenant = strings.TrimSpace(tenant); tenant != "" {
+		if !TenantRe.MatchString(tenant) {
+			return Identity{}, false
+		}
+		id.Tenant = tenant
 	}
 	id.Dev = true
 	return id, true
@@ -45,6 +52,8 @@ var devPage = template.Must(template.New("dev").Parse(`<!doctype html>
 <p><label>Email <input name="email" value="staff@example.org"></label></p>
 <p><label>Remote-Roles <input name="roles" value="user"></label></p>
 <p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a request admitted by a network, with nobody signed in.</p>
+<p><label>Remote-Tenant <input name="tenant" value=""></label></p>
+<p>The tenant this person acts in, for an app whose app.yaml declares tenancy, such as tenant-a. Leave it empty for none.</p>
 <p><button>Continue</button></p>
 </form>
 <form method="post" action="/dev/identity"><input type="hidden" name="clear" value="1"><button>Sign out</button></form>`))
@@ -57,7 +66,7 @@ var DevHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *ht
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("roles"))
+		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("roles")) + "|" + strings.TrimSpace(r.FormValue("tenant"))
 		http.SetCookie(w, &http.Cookie{Name: devCookie, Value: url.QueryEscape(v), Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		next := r.FormValue("next")
 		if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {

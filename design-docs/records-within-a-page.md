@@ -78,6 +78,47 @@ mutation run exist to keep that true. A record's owner is the person's email
 address as the gateway sends it. Stable internal user IDs will replace the
 address once the gateway ships its reserved `uid` claim.
 
+## Records kept apart for each tenant
+
+Some apps serve several groups of people who must never see one another's
+records, such as the workspaces of a public demonstration or the teams of a
+shared service. An app declares this once in its manifest, under `tenancy`,
+with a plain word for one tenant, and every table under `records` then names
+the column that holds its tenant.
+
+```yaml
+tenancy:
+  label: Workspace
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    tenant: workspace
+    read: managed:admin
+    change: managed:admin
+```
+
+The tenant is a second condition beside the owner. Every check, list, count
+and export that the `ownership` package builds is confined to the person's
+tenant before the owner and role rules apply, so an administrator reaches
+every record in their own tenant and none in another. A record of another
+tenant answers 404, exactly as a missing record does. Adding a record gives a
+grant that carries the person's tenant, and the store saves that tenant with
+the owner. Only `Unrestricted` reaches across tenants, and its reason is
+published on the records page.
+
+The tenant comes only from the sign-in gateway, in the `Remote-Tenant` header
+that the gateway sets and the guard snippets delete from the client's
+request, and later from the signed identity. It never comes from a form, a
+query or a cookie the app sets. A person whose request carries no tenant
+reaches no tenant's records.
+
+A table may also declare `baseline: true`. Its rows with no tenant are then a
+shared baseline that every tenant reads under the table's read rule and none
+can change, such as the resources a booking app starts with. Keys for a cache
+or any other store outside the database are built with the identity's
+`TenantKey`, so one tenant's cached answer is never served to another.
+
 ## The access matrix
 
 Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
@@ -86,6 +127,8 @@ read and approve it. Each row is an action in plain words, such as "Delete a
 draft", and each column is one of six kinds of reader: the record's owner,
 another person with the same role, an administrator, a visitor who is not
 signed in, a device on the organisation's network, and a break-glass card.
+An app that declares tenancy adds a seventh column for an administrator in
+another tenant, every cell of which reads `no`.
 Each cell reads `yes`, `no` or `own`. `own` means that the action is allowed on
 the reader's own record and refused on anyone else's.
 
@@ -102,8 +145,10 @@ attacker would try, without the author writing them:
   owner must still be the person signed in;
 - the same requests as htmx fragments, which are often built by different
   code;
+- form fields that name another tenant, after which the stored tenant must
+  still be the person's own;
 - and a search of every response for a marker from any record its reader may
-  not see.
+  not see, including every record of another tenant.
 
 A response below 400 counts as allowed, and a refusal must be 401, 403 or 404.
 A `yes` cell passes when the action is allowed on the reader's own record and
@@ -124,7 +169,8 @@ them, and requires the matrix to fail. It repeats this for every declared
 table, so it runs the tests once for each table, and each app therefore runs
 it weekly and on each release rather than on every push. Asked to, it also
 switches off one operation at a time: showing one record, a list or an
-export, a change or a deletion, adding a record, and the role a mode names.
+export, a change or a deletion, adding a record, the role a mode names, and
+the tenant condition.
 A deletion is a change to package ownership, and an export is a list, so
 each of those shares a run.
 

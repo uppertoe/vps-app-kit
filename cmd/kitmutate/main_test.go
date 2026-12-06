@@ -187,3 +187,26 @@ func TestReadReport(t *testing.T) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }
+
+func TestMutationsWithTenancy(t *testing.T) {
+	m, err := manifest.Parse([]byte(`name: demo
+title: Demo
+subdomain: demo
+data_class: personal
+tenancy: {label: Workspace}
+records:
+  - {table: drafts, label: Drafts, owner: author_email, tenant: workspace, read: private, change: private}
+  - {table: notes, label: Notes, tenant: workspace, read: public, change: public, reason: Shared within the workspace}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, mu := range mutations(m, true) {
+		got = append(got, mu.env())
+	}
+	want := "drafts drafts:read drafts:list drafts:edit drafts:create drafts:tenant notes notes:tenant"
+	if strings.Join(got, " ") != want {
+		t.Errorf("%v\nwant %s", got, want)
+	}
+}
