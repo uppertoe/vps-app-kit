@@ -110,7 +110,13 @@ type Record struct {
 	// when the column holds exactly 1; anything else, NULL included, leaves
 	// it under the read mode. Optional.
 	ReadFlag string `yaml:"read_flag"`
-	// Reason is required when either mode is public or a read flag is
+	// Create is who may add a record, in the same four modes, when it
+	// differs from Change. public lets everyone who may open the page add
+	// one, a visitor who is not signed in included, such as a suggestion
+	// box whose suggestions only moderators read; Reason says why. private
+	// and managed need a signed-in person. Default: the Change mode.
+	Create string `yaml:"create"`
+	// Reason is required when any mode is public or a read flag is
 	// declared, and is published on the records page.
 	Reason string `yaml:"reason"`
 }
@@ -134,6 +140,15 @@ func ParseMode(s string) (kind, role string, ok bool) {
 		return kind, role, hasRole && roleNameRe.MatchString(role)
 	}
 	return "", "", false
+}
+
+// CreateMode is the mode that decides who may add a record: Create, or
+// Change when Create is empty.
+func (r Record) CreateMode() string {
+	if strings.TrimSpace(r.Create) == "" {
+		return r.Change
+	}
+	return r.Create
 }
 
 // HasOwner reports whether either mode depends on who owns a record.
@@ -374,7 +389,11 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			bad("%s: id %q must be a lower-case SQLite name", where, r.ID)
 		}
 		public := false
-		for _, f := range []struct{ name, mode string }{{"read", r.Read}, {"change", r.Change}} {
+		modes := []struct{ name, mode string }{{"read", r.Read}, {"change", r.Change}}
+		if r.Create != "" {
+			modes = append(modes, struct{ name, mode string }{"create", r.Create})
+		}
+		for _, f := range modes {
 			kind, role, ok := ParseMode(f.mode)
 			switch {
 			case !ok:

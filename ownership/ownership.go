@@ -96,6 +96,9 @@ type table struct {
 	read, change    rule
 	// flag is the read_flag column, or "".
 	flag string
+	// create is the rule for adding a record: app.yaml's create, or the
+	// change rule.
+	create rule
 }
 
 // Policy holds the app's records declarations and its database.
@@ -124,11 +127,12 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	for _, r := range m.Records {
 		rk, rr, ok1 := manifest.ParseMode(r.Read)
 		ck, cr, ok2 := manifest.ParseMode(r.Change)
-		if !ok1 || !ok2 {
+		nk, nr, ok3 := manifest.ParseMode(r.CreateMode())
+		if !ok1 || !ok2 || !ok3 {
 			errs = append(errs, fmt.Errorf("ownership: %s has an invalid mode; load app.yaml with manifest.Parse", r.Table))
 			continue
 		}
-		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}, flag: r.ReadFlag}
+		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: rule{rk, rr}, change: rule{ck, cr}, flag: r.ReadFlag, create: rule{nk, nr}}
 		// The names are quoted into SQL. manifest.Parse has checked them;
 		// a manifest built in code has not, so check them again here.
 		if !manifest.SQLiteName.MatchString(t.name) || !manifest.SQLiteName.MatchString(t.id) ||
@@ -320,11 +324,17 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: cond, args: args}, nil
 }
 
-// Create decides whether the signed-in person may add a record to the
-// table, under its change mode, and returns a Grant whose Owner is the
-// person's address. The store stores that address as the owner, never one
-// from the request. It answers ErrNotFound when the person may not add one:
-// a private or managed table needs a signed-in person.
+// Create decides whether the person may add a record to the table, under
+// its create mode (app.yaml's create, or its change mode), and returns a
+// Grant whose Owner is the person's address. The store stores that address
+// as the owner, never one from the request. It answers ErrNotFound when the
+// person may not add one: private and managed need a signed-in person.
+//
+// Under create: public anyone who may open the page may add a record, and
+// the Grant's Owner is "" for a visitor who is not signed in, a device on the
+// network or a break-glass card. A suggestion box whose suggestions only
+// moderators read declares create: public with read and change
+// role:moderator, and needs no Unrestricted.
 func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	t, err := p.table(tableName)
 	if err != nil {
@@ -332,11 +342,11 @@ func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	}
 	who := identity(ctx)
 	ok := false
-	switch t.change.kind {
+	switch t.create.kind {
 	case manifest.ModePublic:
 		ok = true
 	case manifest.ModeRole:
-		ok = p.holds(who, t.change.role)
+		ok = p.holds(who, t.create.role)
 	case manifest.ModePrivate, manifest.ModeManaged:
 		ok = who.Named()
 	}
@@ -552,10 +562,14 @@ func (e Everyone) Grant(id any, a Action) Grant {
 
 // CreateFor returns a Grant to add a record owned by owner, such as one a
 // webhook or a scheduled job adds for a named person. owner must be an
-// address the gateway gave, never one from a form.
+// address the gateway gave, never one from a form. An empty owner, or one
+// with spaces or control characters, gives the zero Grant, which allows
+// nothing: a record added by nobody in particular, such as an anonymous
+// submission, comes from Create on a table whose create mode is public.
 func (e Everyone) CreateFor(owner string) Grant {
-	if e.table == "" {
+	owner = strings.ToLower(strings.TrimSpace(owner))
+	if e.table == "" || owner == "" || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
 		return Grant{}
 	}
-	return Grant{table: e.table, action: create, owner: strings.ToLower(strings.TrimSpace(owner))}
+	return Grant{table: e.table, action: create, owner: owner}
 }

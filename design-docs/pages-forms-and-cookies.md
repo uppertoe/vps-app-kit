@@ -77,6 +77,13 @@ server through one shared address, so the guidance is also to key the limit
 on the device cookie, or on what is being guessed, as well, and to keep the
 limit per address generous enough for a whole site.
 
+The kit's limiter counts attempts per key in fixed windows, in memory, and
+holds a bounded number of keys, so a flood of new addresses cannot grow it
+without limit. Once it is full, a new address is refused until a window ends,
+while addresses already counting keep their own allowance. An IPv6 address
+is counted by its /64 network, because one household or phone holds a whole
+/64.
+
 ## Logs
 
 The kit writes one log line per request, recording the method, the route

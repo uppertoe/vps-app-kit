@@ -21,7 +21,7 @@ app should be built some other way.
 | `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, and generates the app's `.caddy` snippet from the route list. |
-| `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, for keying a rate limit where nobody is signed in. |
+| `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
 | `assets` | Content-hashed static URLs (`{{asset "app.css"}}`) served with a year's cache, and `no-cache` for any other URL. |
 | `serve` | JSON logs to stdout, a request log with no personal data, graceful shutdown and the `-healthcheck` probe. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, runs numbered migrations and refuses an edited one, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. |
@@ -234,6 +234,52 @@ form. Work that reads across everyone's records, such as statistics, uses a
 package-level `ownership.Unrestricted("drafts", "reason")`, and the reason is
 printed on the generated records page (`-records`, written to
 `design-docs/records.md`).
+
+### Submissions from people who are not signed in
+
+A suggestion box, a feedback form or a report form takes records from anyone
+who may open the page, while only moderators read them. Say so with `create`,
+which decides who may add a record when it differs from `change`:
+
+```yaml
+  - table: suggestions
+    label: Suggestions
+    owner: sent_by          # '' when the sender is not signed in
+    read: role:moderator
+    change: role:moderator
+    create: public
+    reason: Anyone who opens the page may send a suggestion, signed in or not
+```
+
+The handler takes its `Grant` from `s.own.Create(ctx, "suggestions")` as for
+any other record. `Owner("suggestions")` is the signed-in sender's address,
+or `""` for a visitor, a device on the network or a break-glass card, so the
+owner column must accept an empty value. The sender cannot read the
+suggestion back unless `read` allows it. Do not use `Unrestricted` for this:
+`Everyone.CreateFor` needs an address the gateway gave, and an empty one gives
+a `Grant` that allows nothing. The route itself must admit visitors, so give
+it `access.Public` with its reason.
+
+A public form needs a limit on how often it can be sent. `secure.Limiter`
+counts attempts per key in memory, and `secure.AddrKey` keys a visitor's
+address, by its /64 network for IPv6:
+
+```go
+var suggestLimit = secure.NewLimiter(5, time.Hour)
+
+func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
+	if !suggestLimit.Allow(secure.AddrKey(secure.ClientAddr(r))) {
+		s.render(w, r, http.StatusTooManyRequests, "busy.html", nil)
+		return
+	}
+	// Create, then store
+}
+```
+
+Everyone on an organisation's network shares one address, so set the limit
+for the whole site rather than one person, and add a second limiter keyed on
+the device cookie where the app sets one. Never log the address with what
+the visitor sent.
 
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
