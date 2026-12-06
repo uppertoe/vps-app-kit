@@ -792,6 +792,21 @@ author has answered, remove the marker, or change the decision and then
 remove it. A `provisional:` written inside backticks, as here, is an example
 and is not listed.
 
+Three decisions are hard to undo: whether the organisation's network opens
+pages, the data class, and what leaves the server. An unattended build that
+cannot ask the author records the most restrictive choice for each, with
+`HARD:` after the marker:
+
+```yaml
+# provisional: HARD: personal, the narrowest class that fits the brief
+data_class: personal
+```
+
+kitlint lists those lines first, under the rule `provisional-hard`, with a
+message that says not to deploy the app until a person has confirmed the
+decision. In a GitHub Actions run it also writes them to the job's summary.
+Like any provisional line, they warn and never fail the run.
+
 An htmx poll (`hx-trigger` with `every 30s`, or `load delay:` on an element
 that replaces itself) gets two warnings unless it meets two conditions.
 First, a template comment beginning `poll:` on the line before the element

@@ -26,13 +26,27 @@ var provisionalRe = regexp.MustCompile(`(?:^|[\s#/*<!-])provisional:\s*(\S.*)$`)
 // provisionalExt lists the files a provisional decision may be written in.
 var provisionalExt = map[string]bool{".go": true, ".md": true, ".yaml": true, ".yml": true, ".html": true, ".sql": true}
 
+// hardPrefix marks a provisional decision that is hard to undo: the
+// organisation's network, the data class, or what leaves the server. An
+// unattended build records the most restrictive choice as
+//
+//	# provisional: HARD: personal, the narrowest class that fits the brief
+//
+// and the app must not be deployed until a person confirms it.
+const hardPrefix = "HARD:"
+
 // checkProvisional lists every provisional decision as a warning, so that CI
 // shows each one on every run until the author confirms or changes it and
 // the marker is removed. A provisional decision never fails the run: it lets
 // an unattended build record its best guess and carry on, rather than stop
 // for each question only the author can answer.
+//
+// A decision marked hard to undo (provisional: HARD: ...) is listed first,
+// under a rule of its own, and in a GitHub Actions run it is also written to
+// the job's summary, so that it is seen before anyone deploys.
 func checkProvisional(root string, _ *manifest.Manifest) []finding {
-	var out []finding
+	var out, hard []finding
+	defer func() { summariseHard(hard) }()
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -63,12 +77,37 @@ func checkProvisional(root string, _ *manifest.Manifest) []finding {
 				continue
 			}
 			what := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(mm[1]), "-->"))
-			out = append(out, finding{fmt.Sprintf("%s:%d", filepath.ToSlash(rel), n), "provisional",
+			pos := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), n)
+			if rest, ok := strings.CutPrefix(what, hardPrefix); ok {
+				hard = append(hard, finding{pos, "provisional-hard",
+					"A HARD-TO-UNDO DECISION HAS NOT BEEN CONFIRMED: " + strings.TrimSpace(rest) +
+						". Do not deploy the app until a person has confirmed it; then remove the marker or change the decision"})
+				continue
+			}
+			out = append(out, finding{pos, "provisional",
 				"a provisional decision the author has not yet confirmed: " + what + ". Ask the author, then remove the marker or change the decision"})
 		}
 		return nil
 	})
-	return out
+	return append(hard, out...)
+}
+
+// summariseHard writes the hard-to-undo provisional decisions to the GitHub
+// Actions job summary, when there is one.
+func summariseHard(hard []finding) {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if len(hard) == 0 || path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprint(f, "## Hard-to-undo decisions that nobody has confirmed\n\nDo not deploy this app until a person has confirmed each of these decisions.\n\n")
+	for _, h := range hard {
+		fmt.Fprintf(f, "- `%s`: %s\n", h.pos, h.msg)
+	}
 }
 
 // --- privacy: the template's placeholder text left in place -----------------

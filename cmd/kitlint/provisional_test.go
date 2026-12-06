@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -56,5 +57,25 @@ func TestPrivacyPlaceholders(t *testing.T) {
 	write(t, root, "design-docs/privacy.md", "| Suggestions | The people who send them | Moderators |\n")
 	if fs := checkPrivacyPlaceholders(root, personal); len(fs) != 0 {
 		t.Errorf("a written policy was flagged: %v", fs)
+	}
+}
+
+// A hard-to-undo decision is listed first, under its own rule, and written
+// to the job summary.
+func TestProvisionalHard(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "app.yaml", "name: demo\n# provisional: an admin role\n# provisional: HARD: personal, the narrowest class that fits\n")
+	summary := root + "/summary.md"
+	t.Setenv("GITHUB_STEP_SUMMARY", summary)
+	fs := checkProvisional(root, &manifest.Manifest{})
+	if len(fs) != 2 || fs[0].rule != "provisional-hard" || fs[0].pos != "app.yaml:3" || fs[1].rule != "provisional" {
+		t.Fatalf("%s", rules(fs))
+	}
+	if !strings.Contains(fs[0].msg, "Do not deploy") || !strings.Contains(fs[0].msg, "personal, the narrowest class") {
+		t.Errorf("%s", fs[0].msg)
+	}
+	b, _ := os.ReadFile(summary)
+	if !strings.Contains(string(b), "Do not deploy this app") || !strings.Contains(string(b), "`app.yaml:3`") {
+		t.Errorf("the summary:\n%s", b)
 	}
 }
