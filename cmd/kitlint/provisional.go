@@ -48,6 +48,7 @@ const hardPrefix = "HARD:"
 // the job's summary, so that it is seen before anyone deploys.
 func checkProvisional(root string, _ *manifest.Manifest) []finding {
 	var out, hard []finding
+	var count provisionalCount
 	defer func() { summariseHard(hard) }()
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -73,16 +74,24 @@ func checkProvisional(root string, _ *manifest.Manifest) []finding {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for n := 1; sc.Scan(); n++ {
-			mm := provisionalRe.FindStringSubmatch(sc.Text())
-			if mm == nil {
+		var lines []string
+		for sc.Scan() {
+			lines = append(lines, sc.Text())
+		}
+		for i, line := range lines {
+			loc := provisionalRe.FindStringSubmatchIndex(line)
+			if loc == nil {
 				continue
 			}
-			what := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(mm[1]), "-->"))
-			pos := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), n)
+			what := line[loc[2]:loc[3]] + continuation(filepath.Ext(path), line[:loc[2]], line[loc[2]:loc[3]], lines[i+1:])
+			what = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(what), "-->"))
+			what = strings.TrimRight(what, ". ")
+			pos := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), i+1)
+			count.add(filepath.ToSlash(rel))
 			if rest, ok := strings.CutPrefix(what, hardPrefix); ok {
+				count.hard++
 				hard = append(hard, finding{pos, "provisional-hard",
-					"A hard-to-undo decision has not been confirmed: " + strings.TrimSuffix(strings.TrimSpace(rest), ".") +
+					"A hard-to-undo decision has not been confirmed: " + strings.TrimSpace(rest) +
 						". Do not deploy the app until a person has confirmed it, then remove the marker or change the decision."})
 				continue
 			}
@@ -91,8 +100,84 @@ func checkProvisional(root string, _ *manifest.Manifest) []finding {
 		}
 		return nil
 	})
+	if count.total > 0 {
+		out = append(out, finding{"design-docs/_index.md", "provisional-count", count.String()})
+		summariseCount(count)
+	}
 	return append(hard, out...)
 }
+
+// maxContinuation is the most lines a provisional decision may run on to.
+const maxContinuation = 20
+
+// continuation returns the rest of a provisional decision that runs on past
+// its line, joined with spaces: the following lines of the same comment, or,
+// in Markdown, the rest of the paragraph or list item. before is the text on
+// the marker's line before the decision. It stops at a blank line, another
+// marker, the end of the comment, or the start of anything else.
+func continuation(ext, before, first string, rest []string) string {
+	lead := strings.TrimSpace(before)
+	var prefix, closer string
+	switch {
+	case strings.Contains(lead, "<!--"):
+		closer = "-->"
+	case strings.Contains(lead, "/*"):
+		closer = "*/"
+	case strings.HasPrefix(lead, "|"):
+		return "" // a table cell ends with its row
+	case strings.HasPrefix(lead, "//") || strings.HasSuffix(lead, "//"):
+		prefix = "//"
+	case strings.HasPrefix(lead, "#") && ext != ".md":
+		prefix = "#"
+	case strings.HasPrefix(lead, "--"):
+		prefix = "--"
+	case ext == ".md":
+	default:
+		return ""
+	}
+	if closer != "" && strings.Contains(first, closer) {
+		return ""
+	}
+	var b strings.Builder
+	for i, line := range rest {
+		if i == maxContinuation {
+			break
+		}
+		t := strings.TrimSpace(line)
+		if provisionalRe.MatchString(line) {
+			break
+		}
+		switch {
+		case closer != "":
+			if j := strings.Index(t, closer); j >= 0 {
+				t = strings.TrimSpace(t[:j])
+				if t != "" {
+					b.WriteString(" " + t)
+				}
+				return b.String()
+			}
+		case prefix != "":
+			if !strings.HasPrefix(t, prefix) {
+				return b.String()
+			}
+			t = strings.TrimSpace(strings.TrimPrefix(t, prefix))
+		default: // a Markdown paragraph or list item
+			if mdBreak.MatchString(line) {
+				return b.String()
+			}
+		}
+		if t == "" {
+			return b.String()
+		}
+		b.WriteString(" " + t)
+	}
+	return b.String()
+}
+
+// mdBreak matches a Markdown line that starts something new rather than
+// continuing a paragraph or list item: a blank line, a list item, a
+// heading, a table row, a fence, a quote, an HTML comment or a rule.
+var mdBreak = regexp.MustCompile(`^\s*($|[-*+]\s|\d+[.)]\s|#|\||` + "```" + `|~~~|>|<!--|---)`)
 
 // summariseHard writes the hard-to-undo provisional decisions to the GitHub
 // Actions job summary, when there is one.
@@ -158,4 +243,54 @@ func checkPrivacyPlaceholders(root string, m *manifest.Manifest) []finding {
 		}
 	}
 	return out
+}
+
+// provisionalCount counts the provisional decisions by where they are
+// written, so that CI shows how much of an unattended build is still a
+// guess: the seven decisions, the table rules in app.yaml, and the cells of
+// the access matrix, as well as the rest.
+type provisionalCount struct {
+	total, hard, log, manifest, matrix, other int
+}
+
+func (c *provisionalCount) add(rel string) {
+	c.total++
+	switch rel {
+	case "design-docs/_index.md":
+		c.log++
+	case "app.yaml":
+		c.manifest++
+	case "design-docs/access-matrix.md", "access-matrix.md":
+		c.matrix++
+	default:
+		c.other++
+	}
+}
+
+func (c provisionalCount) String() string {
+	plural := func(n int, one, many string) string {
+		if n == 1 {
+			return fmt.Sprintf("%d %s", n, one)
+		}
+		return fmt.Sprintf("%d %s", n, many)
+	}
+	return fmt.Sprintf("%s remain unconfirmed: %d in the decisions log (design-docs/_index.md), %d in app.yaml, %d in the access matrix and %d elsewhere. %s hard to undo",
+		plural(c.total, "provisional decision", "provisional decisions"), c.log, c.manifest, c.matrix, c.other,
+		map[bool]string{true: "One is", false: fmt.Sprintf("%d are", c.hard)}[c.hard == 1])
+}
+
+// summariseCount writes the count to the GitHub Actions job summary, when
+// there is one.
+func summariseCount(c provisionalCount) {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "## Provisional decisions\n\n| Where | Unconfirmed |\n|---|---|\n| The decisions log (`design-docs/_index.md`) | %d |\n| `app.yaml`, such as the table rules | %d |\n| The access matrix | %d |\n| Elsewhere | %d |\n| All, of which %d are hard to undo | %d |\n\n",
+		c.log, c.manifest, c.matrix, c.other, c.hard, c.total)
 }

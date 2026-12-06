@@ -795,6 +795,32 @@ author has answered, remove the marker, or change the decision and then
 remove it. A `provisional:` written inside backticks, as here, is an example
 and is not listed.
 
+A decision may run on past its line. kitlint reads it to the end of its
+comment, in Go, YAML, SQL and HTML, or to the end of its paragraph or list
+item in Markdown, and lists the whole decision.
+
+The seven decisions are not the only guesses an unattended build makes. The
+rule for each table under `records` and the cells of each row of the access
+matrix are guesses too, and are marked in the same way: a `# provisional:`
+comment above the table's entry in `app.yaml`, and a `provisional:` line
+under the matrix naming the row's id and the reason:
+
+```yaml
+records:
+  # provisional: a loan is read by its borrower and administrators
+  - table: loans
+```
+
+```markdown
+- provisional: `loan.create` is for administrators only, because the brief's
+  Equipment Officer records every loan.
+```
+
+After the list, kitlint adds one more warning, `provisional-count`, which
+counts the decisions still unconfirmed in the decisions log, in `app.yaml`,
+in the access matrix and elsewhere, and how many are hard to undo. In a
+GitHub Actions run it also writes the count to the job's summary.
+
 Three decisions are hard to undo: whether the organisation's network opens
 pages, the data class, and what leaves the server. An unattended build that
 cannot ask the author records the most restrictive choice for each, with
