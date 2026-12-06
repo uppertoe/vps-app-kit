@@ -61,3 +61,21 @@ func TestPublic(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyAddressOnly(t *testing.T) {
+	old := proxyAddr
+	defer func() { proxyAddr = old }()
+	proxyAddr = netip.MustParseAddr("10.231.0.2")
+	if err := controlAddress("tcp4", "10.231.0.2:443", nil); err != nil {
+		t.Errorf("the proxy on 443: %v", err)
+	}
+	for _, a := range []string{"10.231.0.2:587", "10.231.0.3:443", "169.254.169.254:443", "127.0.0.1:443"} {
+		if err := controlAddress("tcp4", a, nil); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: err = %v, want a refusal", a, err)
+		}
+	}
+	proxyAddr = netip.Addr{}
+	if err := controlAddress("tcp4", "10.231.0.2:443", nil); !errors.Is(err, ErrRefused) {
+		t.Errorf("no proxy set: err = %v, want a refusal", err)
+	}
+}
