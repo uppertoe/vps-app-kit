@@ -26,7 +26,13 @@ var requestFields = map[string]bool{"Form": true, "PostForm": true, "MultipartFo
 // unit is one function the taint is followed through: a declared
 // function, or a function literal held by a package-level variable.
 type unit struct {
-	body *ast.BlockStmt
+	// name is the declared function's name, "" for a literal, and params
+	// its parameters in order, for following a value into a helper.
+	name   string
+	params []string
+	// gateway is the name the file gives the kit's gateway package, or "".
+	gateway string
+	body    *ast.BlockStmt
 	// reqs names the function's *http.Request parameters, and those of the
 	// function literals inside it.
 	reqs map[string]bool
@@ -48,8 +54,18 @@ func isRequestType(e ast.Expr) bool {
 
 // newUnit gathers the *http.Request parameters of ft and of every function
 // literal in body.
-func newUnit(ft *ast.FuncType, body *ast.BlockStmt) unit {
-	u := unit{body: body, reqs: map[string]bool{}}
+func newUnit(name string, ft *ast.FuncType, body *ast.BlockStmt, gw string) unit {
+	u := unit{name: name, gateway: gw, body: body, reqs: map[string]bool{}}
+	if ft.Params != nil {
+		for _, f := range ft.Params.List {
+			if len(f.Names) == 0 {
+				u.params = append(u.params, "_")
+			}
+			for _, n := range f.Names {
+				u.params = append(u.params, n.Name)
+			}
+		}
+	}
 	add := func(ft *ast.FuncType) {
 		if ft == nil || ft.Params == nil {
 			return
@@ -75,15 +91,15 @@ func newUnit(ft *ast.FuncType, body *ast.BlockStmt) unit {
 // fromRequest reports whether the expression reads anything the request's
 // sender chose: a request method or field, a variable in tainted, or a call
 // that is handed the request itself, such as emailFrom(r). A call into the
-// gateway package reads the gateway's identity, not the sender's words, and
-// is left out.
+// kit's gateway package, matched by its import path, reads the gateway's
+// identity, not the sender's words, and is left out.
 func (u unit) fromRequest(e ast.Node, tainted map[string]bool) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "gateway" {
+				if id, ok := sel.X.(*ast.Ident); ok && u.gateway != "" && id.Name == u.gateway {
 					return false
 				}
 				if requestCalls[sel.Sel.Name] {
@@ -134,8 +150,11 @@ func root(e ast.Expr) *ast.Ident {
 // those assigned from it, whole or in part (in.Email = r.FormValue(...)
 // taints in), those a range over it yields, and those a call that reads it
 // fills through a pointer, such as json.NewDecoder(r.Body).Decode(&in).
-func (u unit) taint() map[string]bool {
+func (u unit) taint(seed map[string]bool) map[string]bool {
 	tainted := map[string]bool{}
+	for k := range seed {
+		tainted[k] = true
+	}
 	mark := func(e ast.Expr) bool {
 		if id := root(e); id != nil && id.Name != "_" && !tainted[id.Name] {
 			tainted[id.Name] = true
@@ -228,54 +247,20 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 	})
 	var out []finding
 	for _, files := range byDir {
-		// The names that hold an Unrestricted value anywhere in the
-		// package: variables, and fields set in an assignment or a
-		// composite literal. A name is matched without its type, which
-		// makes the warning broader, never narrower.
-		everyone, fields := map[string]bool{}, map[string]bool{}
-		for _, fl := range files {
-			local := ownershipName(fl.f)
-			ast.Inspect(fl.f, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.ValueSpec:
-					for i, v := range x.Values {
-						if isUnrestricted(v, local) && i < len(x.Names) {
-							everyone[x.Names[i].Name] = true
-						}
-					}
-				case *ast.AssignStmt:
-					for i, v := range x.Rhs {
-						if !isUnrestricted(v, local) || i >= len(x.Lhs) {
-							continue
-						}
-						switch l := x.Lhs[i].(type) {
-						case *ast.Ident:
-							everyone[l.Name] = true
-						case *ast.SelectorExpr:
-							fields[l.Sel.Name] = true
-						}
-					}
-				case *ast.KeyValueExpr:
-					if k, ok := x.Key.(*ast.Ident); ok && isUnrestricted(x.Value, local) {
-						fields[k.Name] = true
-					}
-				}
-				return true
-			})
-		}
+		// Every function of the package, and every handler held by a
+		// package-level variable.
 		type place struct {
-			u     unit
-			rel   string
-			local string
+			u   unit
+			rel string
 		}
 		var places []place
 		for _, fl := range files {
-			local := ownershipName(fl.f)
+			gw := importName(fl.f, gatewayPkg)
 			for _, decl := range fl.f.Decls {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
 					if d.Body != nil {
-						places = append(places, place{newUnit(d.Type, d.Body), fl.rel, local})
+						places = append(places, place{newUnit(d.Name.Name, d.Type, d.Body, gw), fl.rel})
 					}
 				case *ast.GenDecl:
 					if d.Tok != token.VAR {
@@ -284,15 +269,60 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 					for _, spec := range d.Specs {
 						for _, v := range spec.(*ast.ValueSpec).Values {
 							if lit, ok := v.(*ast.FuncLit); ok {
-								places = append(places, place{newUnit(lit.Type, lit.Body), fl.rel, local})
+								places = append(places, place{newUnit("", lit.Type, lit.Body, gw), fl.rel})
 							}
 						}
 					}
 				}
 			}
 		}
-		for _, pl := range places {
-			tainted := pl.u.taint()
+		// A value from the request handed to a helper of the same package,
+		// such as lendTo(email), taints the helper's parameter. Helpers are
+		// matched by name, a method by its name alone, until nothing more
+		// is tainted.
+		seeds := make([]map[string]bool, len(places))
+		for i := range seeds {
+			seeds[i] = map[string]bool{}
+		}
+		taints := make([]map[string]bool, len(places))
+		for changed := true; changed; {
+			changed = false
+			for i, pl := range places {
+				taints[i] = pl.u.taint(seeds[i])
+				ast.Inspect(pl.u.body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					var name string
+					switch f := call.Fun.(type) {
+					case *ast.Ident:
+						name = f.Name
+					case *ast.SelectorExpr:
+						name = f.Sel.Name
+					}
+					if name == "" {
+						return true
+					}
+					for j, a := range call.Args {
+						if !pl.u.fromRequest(a, taints[i]) {
+							continue
+						}
+						for k, other := range places {
+							if other.u.name == name && j < len(other.u.params) && other.u.params[j] != "_" && !seeds[k][other.u.params[j]] {
+								seeds[k][other.u.params[j]] = true
+								changed = true
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
+		// CreateFor and CreateUnderFor are matched by name on any receiver,
+		// so a value held in a local, a field or anything else is covered,
+		// and so is a change to the receiver's type.
+		for i, pl := range places {
 			ast.Inspect(pl.u.body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
@@ -302,18 +332,8 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 				if !ok || (sel.Sel.Name != "CreateFor" && sel.Sel.Name != "CreateUnderFor") {
 					return true
 				}
-				holds := isUnrestricted(sel.X, pl.local)
-				switch x := sel.X.(type) {
-				case *ast.Ident:
-					holds = holds || everyone[x.Name]
-				case *ast.SelectorExpr:
-					holds = holds || fields[x.Sel.Name]
-				}
-				if !holds {
-					return true
-				}
 				for _, a := range call.Args {
-					if pl.u.fromRequest(a, tainted) {
+					if pl.u.fromRequest(a, taints[i]) {
 						pos := fset.Position(call.Pos())
 						pos.Filename = pl.rel
 						out = append(out, finding{pos.String(), "ownership", fmt.Sprintf(
@@ -329,30 +349,17 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 	return out
 }
 
-// ownershipName is the name the file gives the ownership package, or "".
-func ownershipName(f *ast.File) string {
+const gatewayPkg = "github.com/uppertoe/vps-app-kit/gateway"
+
+// importName is the name the file gives the package at path, or "".
+func importName(f *ast.File, path string) string {
 	for _, imp := range f.Imports {
-		if p, _ := strconv.Unquote(imp.Path.Value); p == ownershipPkg {
+		if p, _ := strconv.Unquote(imp.Path.Value); p == path {
 			if imp.Name != nil {
 				return imp.Name.Name
 			}
-			return "ownership"
+			return path[strings.LastIndexByte(path, '/')+1:]
 		}
 	}
 	return ""
-}
-
-// isUnrestricted reports whether e is a call to the ownership package's
-// Unrestricted.
-func isUnrestricted(e ast.Expr, local string) bool {
-	call, ok := e.(*ast.CallExpr)
-	if !ok || local == "" {
-		return false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Unrestricted" {
-		return false
-	}
-	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == local
 }

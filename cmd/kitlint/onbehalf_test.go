@@ -43,7 +43,8 @@ func (s *Server) remind(ctx context.Context, email string) {
 	s.store.Lend(ctx, onLoan.CreateFor(email))
 }
 
-// CreateFor on something that is not an Unrestricted value: no warning.
+// CreateFor on any receiver is matched by its name, whatever the
+// receiver's type: a warning.
 func (s *Server) other(r *http.Request) {
 	s.thing.CreateFor(r.FormValue("x"))
 }
@@ -62,13 +63,13 @@ func TestOwnerFromRequest(t *testing.T) {
 			t.Errorf("%s: %s", f.pos, f.msg)
 		}
 	}
-	for _, want := range []string{"internal/web/lend.go:15:28", "internal/web/lend.go:21:28", "internal/web/lend.go:25:28"} {
+	for _, want := range []string{"internal/web/lend.go:15:28", "internal/web/lend.go:21:28", "internal/web/lend.go:25:28", "internal/web/job.go:13:2"} {
 		if !got[want] {
 			t.Errorf("no warning at %s; got %v", want, fs)
 		}
 	}
-	if len(fs) != 3 {
-		t.Errorf("%d warnings, want 3: %v", len(fs), fs)
+	if len(fs) != 4 {
+		t.Errorf("%d warnings, want 4: %v", len(fs), fs)
 	}
 }
 
@@ -125,6 +126,15 @@ var lend = func(w http.ResponseWriter, req *http.Request) {
 	onLoan.CreateFor(req.FormValue("email"))
 }
 
+// HELPER: a value from the request handed to a helper of the package.
+func (s *Server) viaHelper(w http.ResponseWriter, r *http.Request) {
+	s.lendTo(r.FormValue("email"))
+}
+
+func (s *Server) lendTo(email string) {
+	s.loans.CreateFor(email)
+}
+
 // The gateway's identity is not the sender's words: no warning.
 func (s *Server) fromGateway(w http.ResponseWriter, r *http.Request) {
 	who, _ := gateway.From(r.Context())
@@ -159,12 +169,35 @@ func TestOwnerFromRequestShapes(t *testing.T) {
 		}
 	}
 	all := strings.Join(got, " ")
-	for _, shape := range []string{"HANDED", "ROOT", "RANGE", "LOCAL", "LITERAL"} {
+	for _, shape := range []string{"HANDED", "ROOT", "RANGE", "LOCAL", "LITERAL", "HELPER"} {
 		if !strings.Contains(all, lineOf(shape)) {
 			t.Errorf("%s: no warning at %s; got %v", shape, lineOf(shape), got)
 		}
 	}
-	if len(got) != 5 {
-		t.Errorf("%d warnings, want 5 (the gateway's identity is not from the request): %v", len(got), got)
+	if len(got) != 6 {
+		t.Errorf("%d warnings, want 6 (the gateway's identity is not from the request): %v", len(got), got)
+	}
+	// A package merely named gateway is not the kit's: what it reads from
+	// the request is the sender's words.
+	write(t, root, "internal/web/shapes.go", `package web
+
+import (
+	"net/http"
+
+	"example.org/other/gateway"
+)
+
+func (s *Server) lookAlike(w http.ResponseWriter, r *http.Request) {
+	s.loans.CreateFor(gateway.Borrower(r))
+}
+`)
+	n := 0
+	for _, f := range checkOwnerFromRequest(root, recordsManifest()) {
+		if strings.HasPrefix(f.pos, "internal/web/shapes.go") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("a package named gateway that is not the kit's: %d warnings, want 1", n)
 	}
 }

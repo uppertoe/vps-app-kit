@@ -169,7 +169,7 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			case t.parent != "":
 				errs = append(errs, fmt.Errorf("ownership: %s is a child table, which cannot take create: on_behalf:<role>", t.name))
 				continue
-			case t.recordedBy == "" || t.recordedBy == t.owner || t.recordedBy == t.id:
+			case t.recordedBy == "" || t.recordedBy == t.owner || t.recordedBy == t.id || t.recordedBy == t.flag:
 				errs = append(errs, fmt.Errorf("ownership: %s takes create: on_behalf:<role>, which needs recorded_by, a column of its own", t.name))
 				continue
 			}

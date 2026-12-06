@@ -98,6 +98,8 @@ func TestCreateOnBehalf(t *testing.T) {
 		"peer@exa_mple.org",            // not a host name
 		"peer@-example.org",            // a label that starts with a hyphen
 		"peer@example..org",            // an empty label
+		"peer@1.2.3.4",                 // an IP address without brackets
+		"peer@example.123",             // a last label of digits
 	} {
 		if _, err := p.CreateOnBehalf(as(admin), "loans", named); !errors.Is(err, ErrNotAnAddress) {
 			t.Errorf("naming %q: %v, want ErrNotAnAddress", named, err)
@@ -169,6 +171,10 @@ func TestNewRefusesBadOnBehalf(t *testing.T) {
 		"a card role":    func(r manifest.Record) manifest.Record { r.Create = "on_behalf:night"; return r },
 		"the user role":  func(r manifest.Record) manifest.Record { r.Create = "on_behalf:user"; return r },
 		"no recorded_by": func(r manifest.Record) manifest.Record { r.RecordedBy = ""; return r },
+		"recorded_by is the read flag": func(r manifest.Record) manifest.Record {
+			r.Read, r.ReadFlag = "private", "lent_by"
+			return r
+		},
 		"a child table": func(r manifest.Record) manifest.Record {
 			r.ChildOf, r.Parent = "assets", "item"
 			return r
@@ -182,5 +188,15 @@ func TestNewRefusesBadOnBehalf(t *testing.T) {
 	m := &manifest.Manifest{Roles: roles, Records: []manifest.Record{loans}}
 	if _, err := New(context.Background(), db, m); err != nil {
 		t.Errorf("the good declaration: %v", err)
+	}
+}
+
+// The local part may hold any character an address allows; digits in the
+// domain are fine anywhere but the last label.
+func TestPlainAddressAccepts(t *testing.T) {
+	for _, v := range []string{"a*b@example.org", "o'brien+loans@mail.example.org", "a@123.example.org", "a@x-1.example.org"} {
+		if _, ok := plainAddress(v); !ok {
+			t.Errorf("%q refused", v)
+		}
 	}
 }

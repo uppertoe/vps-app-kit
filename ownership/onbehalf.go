@@ -64,8 +64,9 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 // gives it trimmed and in lower case. It matches the gateway's own test for
 // an address that arrives from a form: printable ASCII only, so no
 // look-alike letters, invisible characters or encoded words, and a dotted
-// domain of letters, digits and hyphens, so no IP literal, bare host such as
-// localhost, or wildcard.
+// domain of letters, digits and hyphens whose last label is not all digits,
+// so no IP literal, bare host such as localhost, or wildcard in the domain.
+// The local part may hold any character an address allows, * included.
 func plainAddress(v string) (string, bool) {
 	v = strings.ToLower(strings.TrimSpace(v))
 	if v == "" || len(v) > 254 || strings.Contains(v, "=?") {
@@ -84,7 +85,11 @@ func plainAddress(v string) (string, bool) {
 	if !strings.Contains(domain, ".") {
 		return "", false
 	}
-	for _, label := range strings.Split(domain, ".") {
+	labels := strings.Split(domain, ".")
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return "", false
+	}
+	for _, label := range labels {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", false
 		}

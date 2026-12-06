@@ -571,7 +571,8 @@ a bare address in printable ASCII with a dotted domain of letters, digits and
 hyphens, such as `a@example.org`, as the gateway does, and answers
 `ErrNotAnAddress` for anything else: `Name <a@example.org>`, look-alike
 letters from other alphabets, invisible characters, encoded words, an IP
-literal, a bare host such as `localhost`, or a wildcard.
+literal, a bare host such as `localhost`, a domain whose last part is all
+digits, or a wildcard in the domain.
 It trims the address and keeps it in lower case, as the gateway sends
 addresses, so that the member reaches the record when they sign in. Where
 the app keeps its own list of people, such as the members of a club, check
