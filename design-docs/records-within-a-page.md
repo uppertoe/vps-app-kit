@@ -111,8 +111,9 @@ The tenant comes only from the sign-in gateway, in the `Remote-Tenant` header
 that the gateway sets and the guard snippets delete from the client's
 request, and later from the signed identity. It never comes from a form, a
 query or a cookie the app sets. A person whose request carries no tenant
-reaches no tenant's records. The router reads the header only for an app
-that declares tenancy, so every other app is unaffected by it. An app that
+reaches no tenant's records. The router reads the header only once the
+kit has loaded a manifest that declares tenancy, so the app has nothing to
+set by hand and every other app is unaffected by it. An app that
 declares tenancy refuses to start until the server confirms, with the
 setting `GATEWAY_SENDS_TENANT=true`, that its gateway sends the header and
 its guard snippets delete the client's copy.

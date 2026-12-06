@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -526,10 +528,13 @@ func TestCaddyRoleDeclarations(t *testing.T) {
 	}
 }
 
-// The router reads Remote-Tenant only for an app that declares tenancy.
-func TestTenancyOption(t *testing.T) {
-	send := func(tenancy bool, tenants ...string) (int, string) {
-		rt := New(Options{PublicOrigin: origin, Tenancy: tenancy})
+// The router reads Remote-Tenant only once ownership.New has loaded an
+// app.yaml that declares tenancy, which it records with
+// gateway.RequireTenancy. That record is set once for the process, so the
+// half of this test that needs it runs in a child process.
+func TestTenancyFollowsTheManifest(t *testing.T) {
+	send := func(tenants ...string) (int, string) {
+		rt := New(Options{PublicOrigin: origin})
 		var got gateway.Identity
 		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 			got, _ = gateway.From(r.Context())
@@ -544,19 +549,31 @@ func TestTenancyOption(t *testing.T) {
 		rt.ServeHTTP(w, r)
 		return w.Code, got.Tenant
 	}
-	if code, tn := send(true, "ws-a"); code != 200 || tn != "ws-a" {
-		t.Errorf("with tenancy: %d, %q; want 200 and ws-a", code, tn)
-	}
-	for _, bad := range [][]string{{"100"}, {"ws-a", "ws-b"}} {
-		if code, _ := send(true, bad...); code != 401 {
-			t.Errorf("with tenancy, Remote-Tenant %q: %d, want 401", bad, code)
+	if os.Getenv("ROUTER_TENANCY_CHILD") == "1" {
+		gateway.RequireTenancy()
+		if code, tn := send("ws-a"); code != 200 || tn != "ws-a" {
+			t.Errorf("with tenancy: %d, %q; want 200 and ws-a", code, tn)
 		}
+		for _, bad := range [][]string{{"100"}, {"ws-a", "ws-b"}} {
+			if code, _ := send(bad...); code != 401 {
+				t.Errorf("with tenancy, Remote-Tenant %q: %d, want 401", bad, code)
+			}
+		}
+		return
+	}
+	if gateway.TenancyRequired() {
+		t.Fatal("tenancy was required before the test; nothing in the router's tests may require it")
 	}
 	// Without tenancy the header is never read: a malformed or repeated one
 	// changes nothing, and the identity names no tenant.
 	for _, v := range [][]string{{"ws-a"}, {"100"}, {"ws-a", "ws-b"}} {
-		if code, tn := send(false, v...); code != 200 || tn != "" {
+		if code, tn := send(v...); code != 200 || tn != "" {
 			t.Errorf("without tenancy, Remote-Tenant %q: %d, %q; want 200 and no tenant", v, code, tn)
 		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTenancyFollowsTheManifest$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "ROUTER_TENANCY_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("with tenancy required:\n%s", out)
 	}
 }

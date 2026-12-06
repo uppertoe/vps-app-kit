@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -430,5 +432,57 @@ func TestTenancyNeedsTheSetting(t *testing.T) {
 	}
 	if _, err := New(context.Background(), pdb, plain); err != nil {
 		t.Fatalf("an app without tenancy: %v", err)
+	}
+}
+
+// New tells the router to read the tenant only when app.yaml declares
+// tenancy and New succeeds. The record is set once for the process, so each
+// case runs in a child process.
+func TestNewRequiresTenancyOnlyWhenDeclared(t *testing.T) {
+	if c := os.Getenv("OWNERSHIP_TENANCY_CHILD"); c != "" {
+		if gateway.TenancyRequired() {
+			t.Fatal("tenancy was required before New")
+		}
+		switch c {
+		case "plain":
+			setup(t)
+			if gateway.TenancyRequired() {
+				t.Fatal("New on an app without tenancy required it")
+			}
+		case "tenanted":
+			tenantSetup(t)
+			if !gateway.TenancyRequired() {
+				t.Fatal("New on an app that declares tenancy did not require it")
+			}
+		case "refused":
+			saved := inTest
+			inTest = func() bool { return false }
+			defer func() { inTest = saved }()
+			t.Setenv(SettingTenant, "")
+			db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(tenantSchema); err != nil {
+				t.Fatal(err)
+			}
+			m, _ := manifest.Parse([]byte(tenantManifest))
+			if _, err := New(context.Background(), db, m); err == nil {
+				t.Fatal("New started without the setting")
+			}
+			if gateway.TenancyRequired() {
+				t.Fatal("a refused New required tenancy")
+			}
+		}
+		return
+	}
+	for _, c := range []string{"plain", "tenanted", "refused"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestNewRequiresTenancyOnlyWhenDeclared$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), "OWNERSHIP_TENANCY_CHILD="+c)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestNewRequiresTenancyOnlyWhenDeclared") {
+			t.Fatalf("%s: %v\n%s", c, err, out)
+		}
 	}
 }

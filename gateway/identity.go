@@ -13,8 +13,8 @@
 //	               app, such as "user" or "admin"
 //	Remote-Tenant  the tenant the person acts in, such as a workspace, when
 //	               the gateway assigns one; read only through TenantFrom,
-//	               which the router calls only for an app whose app.yaml
-//	               declares tenancy (see package ownership)
+//	               which the router calls only once package ownership has
+//	               loaded an app.yaml that declares tenancy
 //
 // The gateway's admin pages decide who holds each role: a domain group, a
 // list, named people, a break-glass card, a network or guests. A role given
@@ -37,6 +37,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -242,10 +243,25 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
+// tenancy records that the app declares tenancy. It is set once and never
+// cleared.
+var tenancy atomic.Bool
+
+// RequireTenancy records that the app declares tenancy, so that the router
+// reads the tenant from Remote-Tenant on every gated route. ownership.New
+// calls it when app.yaml declares tenancy, so an app has nothing to set by
+// hand, and an app without tenancy never reads the header. Calling it in an
+// app without tenancy changes nothing but the reading of a header that app
+// never uses.
+func RequireTenancy() { tenancy.Store(true) }
+
+// TenancyRequired reports whether RequireTenancy has been called.
+func TenancyRequired() bool { return tenancy.Load() }
+
 // TenantFrom reads the tenant the gateway named in Remote-Tenant, or "" when
 // it named none. It refuses a repeated header and a value that is not a
-// tenant identifier. Call it only for an app that declares tenancy, on a
-// gated route, after FromRequest has admitted the request.
+// tenant identifier. The router calls it on a gated route, after
+// FromRequest has admitted the request, once TenancyRequired is true.
 func TenantFrom(r *http.Request) (string, error) {
 	if len(r.Header.Values(HeaderTenant)) > 1 {
 		return "", ErrRepeatedHeader

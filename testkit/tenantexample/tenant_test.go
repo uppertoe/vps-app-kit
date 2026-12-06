@@ -77,7 +77,9 @@ func TestTenantMatrix(t *testing.T) {
 		id, _ := gateway.From(r.Context())
 		return id.HasRole("admin")
 	}
-	rt := router.New(router.Options{PublicOrigin: origin, Tenancy: true})
+	// No tenancy option: ownership.New has already told the router to read
+	// the tenant, because app.yaml declares tenancy.
+	rt := router.New(router.Options{PublicOrigin: origin})
 	list := func(table string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			sc, err := own.Visible(r.Context(), table)

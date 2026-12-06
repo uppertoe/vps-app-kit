@@ -67,14 +67,6 @@ type Options struct {
 	// outside the limit, so it must not touch the database. The default
 	// writes the sentence as plain text.
 	Busy func(w http.ResponseWriter, r *http.Request, message string)
-	// Tenancy is true for an app whose app.yaml declares tenancy
-	// (manifest.Tenanted). The router then reads the gateway's
-	// Remote-Tenant header into the identity on gated routes, and refuses a
-	// request whose header is repeated or malformed. Otherwise the header
-	// is never read, and the identity names no tenant. An app that declares
-	// tenancy but leaves this false reaches no tenant's records, so the
-	// mistake fails closed.
-	Tenancy bool
 }
 
 // Route is one registered route.
@@ -207,8 +199,12 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
 		}
+		// The tenant is read only for an app whose app.yaml declares
+		// tenancy, which ownership.New records with
+		// gateway.RequireTenancy; there is no option to forget. A repeated
+		// or malformed Remote-Tenant is then refused.
 		switch {
-		case !rt.opts.Tenancy:
+		case !gateway.TenancyRequired():
 			id.Tenant = ""
 		case !id.Dev:
 			// The dev stand-in carries its own tenant; every other identity

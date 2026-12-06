@@ -148,7 +148,8 @@ var inTest = testing.Testing
 // must have TEXT affinity, and every table an Unrestricted value names must
 // be declared. Call it after the migrations have run, so that a misspelt
 // name stops the app at start-up. An app that declares tenancy also needs
-// the SettingTenant setting.
+// the SettingTenant setting, and New then tells the router to read the
+// tenant (gateway.RequireTenancy), so the app has nothing else to set.
 func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error) {
 	guardMutation()
 	if db == nil || m == nil {
@@ -213,6 +214,10 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
+	}
+	if m.Tenanted() {
+		// From now on the router reads the tenant on every gated route.
+		gateway.RequireTenancy()
 	}
 	return p, nil
 }

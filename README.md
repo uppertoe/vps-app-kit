@@ -442,9 +442,9 @@ records:
 
 `Check`, `Visible`, `Create` and `Grant.Where` then confine every statement
 to the tenant in `gateway.From(ctx).Tenant`, which comes only from the
-gateway's `Remote-Tenant` header. The router reads that header only when
-`router.Options.Tenancy` is true, so set it from `m.Tenanted()`; an app
-without tenancy never reads it. Declare each tenant column `TEXT`:
+gateway's `Remote-Tenant` header. The router reads that header only once
+`ownership.New` has loaded an `app.yaml` that declares tenancy, so there is
+nothing to set by hand, and an app without tenancy never reads it. Declare each tenant column `TEXT`:
 `ownership.New` refuses any other affinity, because SQLite would store
 tenants such as `100` and `0100` as one number. Store a new record's tenant
 from the grant, beside its owner:
