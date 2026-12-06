@@ -12,7 +12,31 @@
 // A table that is public for both reading and changing has no check to
 // switch off, and is skipped.
 //
-//	go run github.com/uppertoe/vps-app-kit/cmd/kitmutate@<version> [-pkg ./...] [-run REGEXP] [dir]
+// With -ops, kitmutate also switches off each operation on each table in
+// turn, so that a matrix which catches a whole table switched off, but not
+// a missing check on one page, is caught as well:
+//
+//	read    showing one record (ownership.Check with Read)
+//	edit    changing or deleting one record (ownership.Check with Edit)
+//	create  adding a record (ownership.Create)
+//	list    a list, a count or an export (ownership.Visible)
+//	role    the role in a role: or managed: mode, which every signed-in
+//	        person then counts as holding
+//
+// Each run ends in one of four ways:
+//
+//	caught   the matrix failed, as it should
+//	guarded  the checks were reached, but switching them off let nobody
+//	         reach a record they would have refused, because the route's
+//	         guard had already refused everyone they would refuse; there was
+//	         nothing for the matrix to catch, and the run passes
+//	unused   with -ops, no test reached that operation's check, which is
+//	         right when the app has no page that does it; the run passes
+//	MISSED   the matrix passed although switching the checks off let
+//	         someone reach a record they would have refused, or the tests
+//	         never reached the table's checks at all; the run fails
+//
+//	go run github.com/uppertoe/vps-app-kit/cmd/kitmutate@<version> [-ops] [-pkg ./...] [-run REGEXP] [dir]
 //
 // The reusable workflow app-mutation.yml runs it weekly and on each release,
 // rather than on every push, because it runs the tests once per table.
@@ -39,14 +63,68 @@ const Tag = "ownership_mutate"
 // marker begins every failure package testkit reports against the matrix.
 const marker = "access matrix: "
 
+// Ops are the operations -ops switches off one at a time, in order.
+var Ops = []string{"read", "list", "edit", "create", "role"}
+
 type options struct {
 	dir, manifest, pkg, run string
+	ops                     bool
+}
+
+// mutation is one run: every check on a table, or one operation on it.
+type mutation struct{ table, op string }
+
+func (m mutation) env() string {
+	if m.op == "" {
+		return m.table
+	}
+	return m.table + ":" + m.op
+}
+
+func (m mutation) String() string {
+	if m.op == "" {
+		return m.table
+	}
+	return m.table + " " + m.op
+}
+
+// it is the pronoun for what, and its verb's ending.
+func (m mutation) it() (string, string) {
+	if m.op == "" {
+		return "them", "they"
+	}
+	return "it", "it"
+}
+
+// what names the checks a mutation switches off, for a message.
+func (m mutation) what() string {
+	if m.op == "" {
+		return "the checks on " + m.table
+	}
+	return "the " + m.op + " check on " + m.table
+}
+
+type outcome int
+
+const (
+	caught outcome = iota
+	guarded
+	unused
+	missed
+)
+
+func (o outcome) String() string {
+	return [...]string{"caught", "guarded", "unused", "MISSED"}[o]
 }
 
 type result struct {
-	table    string
-	caught   bool
+	mutation
+	outcome  outcome
 	failures []string
+	// widened lists who reached a record the switched-off check would
+	// have refused.
+	widened []string
+	message string
 }
 
 func main() {
@@ -54,6 +132,7 @@ func main() {
 	flag.StringVar(&o.pkg, "pkg", "./...", "the packages whose tests hold the access matrix")
 	flag.StringVar(&o.run, "run", "", "run only the tests matching this regular expression, as go test -run does")
 	flag.StringVar(&o.manifest, "manifest", "app.yaml", "the manifest, relative to the app's directory")
+	flag.BoolVar(&o.ops, "ops", false, "also switch off each operation on each table in turn: "+strings.Join(Ops, ", "))
 	flag.Parse()
 	o.dir = "."
 	if flag.NArg() > 0 {
@@ -64,14 +143,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitmutate:", err)
 		os.Exit(1)
 	}
-	missed := 0
 	for _, r := range results {
-		if !r.caught {
-			missed++
+		if r.outcome == missed {
+			os.Exit(1)
 		}
-	}
-	if missed > 0 {
-		os.Exit(1)
 	}
 }
 
@@ -86,7 +161,41 @@ func tables(m *manifest.Manifest) []string {
 	return out
 }
 
-func goTest(o options, disable string) (string, error) {
+// mutations lists the runs: each table with a check, and with ops each
+// operation that has a check to switch off on that table.
+func mutations(m *manifest.Manifest, ops bool) []mutation {
+	var out []mutation
+	for _, table := range tables(m) {
+		out = append(out, mutation{table: table})
+		if !ops {
+			continue
+		}
+		r, _ := m.RecordFor(table)
+		rk, _, _ := manifest.ParseMode(r.Read)
+		ck, _, _ := manifest.ParseMode(r.Change)
+		nk, _, _ := manifest.ParseMode(r.CreateMode())
+		roles := func(k string) bool { return k == manifest.ModeRole || k == manifest.ModeManaged }
+		for _, op := range Ops {
+			has := false
+			switch op {
+			case "read", "list":
+				has = rk != manifest.ModePublic
+			case "edit":
+				has = ck != manifest.ModePublic
+			case "create":
+				has = nk != manifest.ModePublic
+			case "role":
+				has = roles(rk) || roles(ck) || roles(nk)
+			}
+			if has {
+				out = append(out, mutation{table: table, op: op})
+			}
+		}
+	}
+	return out
+}
+
+func goTest(o options, disable, report string) (string, error) {
 	args := []string{"test", "-tags", Tag, "-count=1"}
 	if o.run != "" {
 		args = append(args, "-run", o.run)
@@ -94,7 +203,7 @@ func goTest(o options, disable string) (string, error) {
 	args = append(args, o.pkg)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = o.dir
-	cmd.Env = append(os.Environ(), "KIT_OWNERSHIP_DISABLE="+disable)
+	cmd.Env = append(os.Environ(), "KIT_OWNERSHIP_DISABLE="+disable, "KIT_OWNERSHIP_REPORT="+report)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -102,17 +211,88 @@ func goTest(o options, disable string) (string, error) {
 	return out.String(), err
 }
 
+// reached is one line of package ownership's mutation report.
+type reached struct {
+	op, who string
+	widened bool
+}
+
+func readReport(path string) ([]reached, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []reached
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 {
+			continue
+		}
+		out = append(out, reached{op: f[1], who: f[2], widened: f[3] == "true"})
+	}
+	return out, nil
+}
+
+// classify decides a run's outcome from the test's error, its output and
+// package ownership's report of the checks it reached.
+func classify(m mutation, testErr error, out string, report []reached) result {
+	r := result{mutation: m}
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, marker); i >= 0 {
+			r.failures = append(r.failures, strings.TrimSpace(line[i:]))
+		}
+	}
+	seen := map[string]bool{}
+	for _, rp := range report {
+		if rp.widened && !seen[rp.who] {
+			seen[rp.who] = true
+			r.widened = append(r.widened, rp.who)
+		}
+	}
+	switch {
+	case testErr != nil && len(r.failures) > 0:
+		r.outcome = caught
+		r.message = fmt.Sprintf("%d matrix failures with %s switched off, such as\n         %s", len(r.failures), m.what(), r.failures[0])
+	case testErr != nil:
+		r.outcome = missed
+		r.message = fmt.Sprintf("with %s switched off the tests failed, but not on the access matrix, so the run proves nothing; make the tests pass in the %s build first", m.what(), Tag)
+	case len(report) == 0 && m.op != "":
+		r.outcome = unused
+		r.message = fmt.Sprintf("no test reached %s; that is right when the app has no page that does it, and otherwise the page needs its row in the access matrix", m.what())
+	case len(report) == 0:
+		r.outcome = missed
+		r.message = fmt.Sprintf("no test reached %s, so the access matrix proves nothing about them; register an Action for every page that reads or changes %s", m.what(), m.table)
+	case len(r.widened) == 0:
+		obj, subj := m.it()
+		r.outcome = guarded
+		r.message = fmt.Sprintf("the tests reached %s, but switching %s off let nobody reach a record %s would have refused, because the route's guard already refuses everyone %s would. There is nothing for the matrix to catch, and the check stays as a second line behind the guard", m.what(), obj, subj, subj)
+	default:
+		_, subj := m.it()
+		r.outcome = missed
+		r.message = fmt.Sprintf("with %s switched off, %s reached records %s would have refused, and the access matrix still passed. Check the rows for the pages that reach %s: each cell for those identities should say no or own, and a page without a row needs one", m.what(), strings.Join(r.widened, ", "), subj, m.table)
+	}
+	return r
+}
+
 func mutate(o options, w io.Writer) ([]result, error) {
 	m, err := manifest.Load(filepath.Join(o.dir, o.manifest))
 	if err != nil {
 		return nil, err
 	}
-	list := tables(m)
+	list := mutations(m, o.ops)
 	if len(list) == 0 {
 		fmt.Fprintln(w, "kitmutate: app.yaml declares no records with a check to switch off; nothing to do")
 		return nil, nil
 	}
-	out, err := goTest(o, "")
+	tmp, err := os.MkdirTemp("", "kitmutate-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	out, err := goTest(o, "", filepath.Join(tmp, "baseline"))
 	if err != nil {
 		return nil, fmt.Errorf("the tests fail in the %s build with every check in place, so a failure under mutation would prove nothing:\n%s", Tag, out)
 	}
@@ -121,30 +301,34 @@ func mutate(o options, w io.Writer) ([]result, error) {
 	}
 	fmt.Fprintf(w, "kitmutate: the tests pass with every check in place\n")
 	var results []result
-	for _, table := range list {
-		out, err := goTest(o, table)
-		r := result{table: table}
-		for _, line := range strings.Split(out, "\n") {
-			if i := strings.Index(line, marker); i >= 0 {
-				r.failures = append(r.failures, strings.TrimSpace(line[i:]))
+	for i, mu := range list {
+		report := filepath.Join(tmp, fmt.Sprintf("report-%d", i))
+		out, testErr := goTest(o, mu.env(), report)
+		lines, err := readReport(report)
+		if err != nil {
+			return nil, err
+		}
+		r := classify(mu, testErr, out, lines)
+		results = append(results, r)
+		fmt.Fprintf(w, "%-8s %s: %s\n", r.outcome, mu, r.message)
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			switch r.outcome {
+			case missed:
+				fmt.Fprintf(w, "::error file=design-docs/access-matrix.md,title=kitmutate %s::%s\n", mu, annotation(r.message))
+			case guarded:
+				fmt.Fprintf(w, "::notice title=kitmutate %s::%s\n", mu, annotation(r.message))
 			}
 		}
-		r.caught = err != nil && len(r.failures) > 0
-		results = append(results, r)
-		if r.caught {
-			fmt.Fprintf(w, "caught   %s: %d matrix failures with its checks switched off, such as\n         %s\n", table, len(r.failures), r.failures[0])
-			continue
-		}
-		msg := fmt.Sprintf("the access matrix passes with the checks on %s switched off, so it would not notice if the app forgot them; add rows that another person, a card or the network must be refused", table)
-		fmt.Fprintf(w, "MISSED   %s: %s\n", table, msg)
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			fmt.Fprintf(w, "::error file=access-matrix.md,title=kitmutate %s::%s\n", table, msg)
-		}
-		if err != nil {
-			fmt.Fprintf(w, "         the tests failed, but not on the matrix:\n%s\n", indent(out))
+		if r.outcome == missed && testErr != nil {
+			fmt.Fprintf(w, "%s\n", indent(out))
 		}
 	}
 	return results, nil
+}
+
+// annotation keeps a message on one line, as a workflow command needs.
+func annotation(s string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
 }
 
 func indent(s string) string {

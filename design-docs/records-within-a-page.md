@@ -122,7 +122,18 @@ mutation run answers that question. It builds the app's tests with the kit's
 checks on one declared table switched off, as though the author had forgotten
 them, and requires the matrix to fail. It repeats this for every declared
 table, so it runs the tests once for each table, and each app therefore runs
-it weekly and on each release rather than on every push. The switch exists only in a test build, and
+it weekly and on each release rather than on every push. Asked to, it also
+switches off one operation at a time: showing one record, a list or an
+export, a change or a deletion, adding a record, and the role a mode names.
+A deletion is a change to package ownership, and an export is a list, so
+each of those shares a run.
+
+While a check is switched off, package ownership records whether it let
+anyone reach a record the check would have refused. When nobody was let
+through, the route's guard had already refused everyone the check would
+refuse, as it does when the page asks for the moderator role and the table's
+modes name the same role. The run then reports the check as guarded rather
+than missed, because the matrix had nothing to notice. The switch exists only in a test build, and
 a program built with it refuses to start outside the tests.
 
 ## What remains the author's

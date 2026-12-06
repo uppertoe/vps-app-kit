@@ -71,8 +71,18 @@ An app that declares records runs a second shared workflow weekly and on each
 release. It runs the app's tests once for each declared table, with the kit's
 checks on that table switched off, and each run must fail the access matrix.
 A run that passes means the matrix would not notice if the app forgot its
-checks on that table, and the workflow fails. [Records within a
-page](records-within-a-page.md) describes the matrix.
+checks on that table, and the workflow fails. With the `ops` input, the
+workflow also switches off each operation on each table in turn: showing one
+record, a list or an export, a change or a deletion, adding a record, and the
+role a mode names. [Records within a page](records-within-a-page.md)
+describes the matrix.
+
+A run is not counted as missed when the checks were reached but switching
+them off let nobody reach a record they would have refused. That happens
+when a page's route already guards it with the role the table's modes name,
+so the router refuses everyone before the checks are reached. The run
+reports such a check as guarded and passes, because there is nothing for the
+matrix to catch.
 
 An app can also ask its ordinary CI to run the mutation on a pull request
 that changes the access rules, by passing `mutation-on-access-changes: true`

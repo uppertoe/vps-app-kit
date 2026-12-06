@@ -18,7 +18,19 @@ func TestMutationCatchesWithRoleColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 1 || res[0].table != "articles" || !res[0].caught {
+	if len(res) != 1 || res[0].table != "articles" || res[0].outcome != caught {
 		t.Fatalf("%+v, want articles caught", res)
+	}
+	// Each operation alone: none may be missed.
+	out.Reset()
+	res, err = mutate(options{dir: "../..", manifest: "testkit/roleexample/app.yaml", pkg: "./testkit/roleexample/", run: "^TestRoleColumns$", ops: true}, &out)
+	t.Log("\n" + out.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, o := range outcomes(res) {
+		if o == missed {
+			t.Errorf("%s was missed", name)
+		}
 	}
 }

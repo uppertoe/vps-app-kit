@@ -250,6 +250,48 @@ func (p *Policy) reach(r rule, id gateway.Identity) reach {
 	return none
 }
 
+// The operations the mutation build can switch off one at a time, by the
+// names cmd/kitmutate gives them. Read and Edit are Action.String.
+const (
+	opCreate = "create"
+	opList   = "list"
+	opRole   = "role"
+)
+
+// decide returns how far the person reaches under the rule, and how far the
+// mutation build lets them reach instead. Outside that build the two are
+// always the same. Switching off the role check lets every signed-in person
+// reach as a holder of the role would.
+func (p *Policy) decide(t table, op string, r rule, who gateway.Identity) (held, used reach) {
+	held = p.reach(r, who)
+	used = held
+	switch {
+	case switchedOff(t.name, op):
+		used = all
+	case switchedOff(t.name, opRole) && who.Named() && (r.kind == manifest.ModeRole || r.kind == manifest.ModeManaged):
+		used = all
+	}
+	return held, used
+}
+
+// widened reports, in the mutation build only, whether a record matching
+// where is reachable under used but not under held: that is, whether
+// switching the check off changed what the person could reach. It uses the
+// same conditions as the check, so a flagged record that the reader may see
+// anyway is never counted. COALESCE treats a NULL flag as not flagged, as
+// the check does.
+func (p *Policy) widened(ctx context.Context, t table, read bool, held, used reach, email, where string, whereArgs ...any) bool {
+	uc, ua := reachCondition(t, read, used, email)
+	rc, ra := reachCondition(t, read, held, email)
+	args := append(append(append([]any(nil), whereArgs...), ua...), ra...)
+	var n int
+	err := p.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
+		" AND COALESCE(("+uc+"), 0) AND NOT COALESCE(("+rc+"), 0))", args...).Scan(&n)
+	// An error counts as widened, so that kitmutate never calls a check
+	// redundant because it could not tell.
+	return err != nil || n == 1
+}
+
 // identity is the gateway's identity, or the zero Identity on a public or
 // webhook route, which names nobody and holds no role.
 func identity(ctx context.Context) gateway.Identity {
@@ -281,6 +323,14 @@ func readCondition(t table, r reach, email string) (string, []any) {
 	return "(" + cond + " OR " + q(t.name) + "." + q(t.flag) + " = 1)", args
 }
 
+// reachCondition is readCondition for reading and condition for changing.
+func reachCondition(t table, read bool, r reach, email string) (string, []any) {
+	if read {
+		return readCondition(t, r, email)
+	}
+	return condition(t, r, email)
+}
+
 func (t table) rule(a Action) rule {
 	if a == Read {
 		return t.read
@@ -304,17 +354,15 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 		return Grant{}, err
 	}
 	who := identity(ctx)
-	cond, args := condition(t, p.reach(t.rule(a), who), who.Email)
-	if a == Read {
-		cond, args = readCondition(t, p.reach(t.read, who), who.Email)
-	}
-	if disabled(t.name) {
-		cond, args = "1", nil
-	}
+	op := a.String()
+	held, used := p.decide(t, op, t.rule(a), who)
+	cond, args := reachCondition(t, a == Read, used, who.Email)
+	idCond := q(t.name) + "." + q(t.id) + " = ?"
 	query := "SELECT " + q(t.name) + "." + q(t.id) + " FROM " + q(t.name) +
-		" WHERE " + q(t.name) + "." + q(t.id) + " = ? AND (" + cond + ") LIMIT 1"
+		" WHERE " + idCond + " AND (" + cond + ") LIMIT 1"
 	var key any
 	err = p.db.QueryRowContext(ctx, query, append([]any{id}, args...)...).Scan(&key)
+	noteMutation(t.name, op, who, held != used && p.widened(ctx, t, a == Read, held, used, who.Email, idCond, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, ErrNotFound
 	}
@@ -350,7 +398,10 @@ func (p *Policy) Create(ctx context.Context, tableName string) (Grant, error) {
 	case manifest.ModePrivate, manifest.ModeManaged:
 		ok = who.Named()
 	}
-	if !ok {
+	used := ok || switchedOff(t.name, opCreate) ||
+		(switchedOff(t.name, opRole) && t.create.kind == manifest.ModeRole && who.Named())
+	noteMutation(t.name, opCreate, who, used && !ok)
+	if !used {
 		return Grant{}, ErrNotFound
 	}
 	return Grant{table: t.name, action: create, owner: who.Email}, nil
@@ -365,10 +416,9 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 		return Scope{}, err
 	}
 	who := identity(ctx)
-	cond, args := readCondition(t, p.reach(t.read, who), who.Email)
-	if disabled(t.name) {
-		cond, args = "1", nil
-	}
+	held, used := p.decide(t, opList, t.read, who)
+	cond, args := reachCondition(t, true, used, who.Email)
+	noteMutation(t.name, opList, who, held != used && p.widened(ctx, t, true, held, used, who.Email, "1"))
 	return Scope{table: t.name, cond: cond, args: args}, nil
 }
 
@@ -431,7 +481,7 @@ func (g Grant) Where(tableName string, need Action) (string, []any, error) {
 	if cond == "" {
 		cond = "1"
 	}
-	if disabled(g.table) {
+	if switchedOff(g.table, g.action.String()) {
 		cond = "1"
 	}
 	where := q(g.table) + "." + q(idCol) + " = ? AND (" + cond + ")"

@@ -1,24 +1,123 @@
 //go:build ownership_mutate
 
-// The mutation build. Under the ownership_mutate tag, Check and Visible stop
-// restricting the table named in KIT_OWNERSHIP_DISABLE, as though the app
-// had forgotten its checks there. cmd/kitmutate runs an app's tests once per
-// declared table in this build, and each run must fail its access matrix,
-// which proves the matrix would catch a missing check on that table.
+// The mutation build. Under the ownership_mutate tag, package ownership stops
+// enforcing the checks that KIT_OWNERSHIP_DISABLE names, as though the app
+// had forgotten them there. cmd/kitmutate runs an app's tests in this build
+// once for each declared table, and, with -ops, once for each operation on
+// it, and each run must fail its access matrix, which proves the matrix
+// would catch the missing check.
+//
+// KIT_OWNERSHIP_DISABLE takes one of these forms:
+//
+//	drafts         every check on drafts
+//	drafts:read    Check(..., Read): showing one record
+//	drafts:edit    Check(..., Edit): changing or deleting one record
+//	drafts:create  Create: adding a record
+//	drafts:list    Visible: a list, a count or an export
+//	drafts:role    the role in a role: or managed: mode, which every
+//	               signed-in person then counts as holding
+//
+// While a check is switched off, package ownership appends a line to the
+// file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
+// table, the operation, who made the request, and whether switching the
+// check off let them reach a record the check would have refused. A check
+// that was reached but never widened anyone's reach is one the route's guard
+// already covers, and cmd/kitmutate reports it as guarded rather than missed.
 
 package ownership
 
 import (
+	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
 )
 
-func disabled(table string) bool { return os.Getenv("KIT_OWNERSHIP_DISABLE") == table }
+const (
+	envDisable = "KIT_OWNERSHIP_DISABLE"
+	envReport  = "KIT_OWNERSHIP_REPORT"
+)
+
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true}
+
+// target is the table and operation the run switches off. The environment
+// is read afresh each time, so a test can change it with t.Setenv.
+func target() (table, op string) {
+	table, op, _ = strings.Cut(os.Getenv(envDisable), ":")
+	return table, op
+}
+
+func switchedOff(table, op string) bool {
+	tt, to := target()
+	if tt == "" || tt != table {
+		return false
+	}
+	// Switching off every check on a table opens it to everyone, so the
+	// role check has nothing left to switch off.
+	return to == op || (to == "" && op != opRole)
+}
+
+var noted sync.Map
+
+// noteMutation appends one line to the report the first time each
+// combination is seen. A failure to write is printed and otherwise
+// ignored: kitmutate then reads the check as never reached, which fails
+// the run rather than excusing it.
+func noteMutation(table, op string, who gateway.Identity, widened bool) {
+	tt, to := target()
+	if tt == "" || tt != table || (to != "" && to != op && to != opRole) {
+		return
+	}
+	path := os.Getenv(envReport)
+	if path == "" {
+		return
+	}
+	line := strings.Join([]string{table, op, describe(who), fmt.Sprint(widened)}, "\t") + "\n"
+	if _, seen := noted.LoadOrStore(path+"\x00"+line, true); seen {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ownership: the mutation report:", err)
+		return
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line); err != nil {
+		fmt.Fprintln(os.Stderr, "ownership: the mutation report:", err)
+	}
+}
+
+// describe names who made a request, for the report: an address, or the
+// kind of request that names nobody.
+func describe(who gateway.Identity) string {
+	name := "anonymous"
+	switch {
+	case who.IsCard():
+		name = "a break-glass card"
+	case who.Named():
+		name = who.Email
+	case len(who.Roles) > 0:
+		name = "the network"
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+}
 
 // guardMutation stops a program built with the tag from running outside a
-// test, so that a binary without its checks can never serve.
+// test, so that a binary without its checks can never serve, and refuses an
+// operation it does not know, so that a misspelt one cannot pass unnoticed.
 func guardMutation() {
 	if !testing.Testing() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
+	}
+	if _, op := target(); !mutationOps[op] {
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list or role", envDisable, op))
 	}
 }

@@ -1,0 +1,12 @@
+name: guarded
+title: Guarded
+subdomain: guarded
+data_class: personal
+roles:
+  - name: moderator
+    label: Moderator
+records:
+  - table: suggestions
+    label: Suggestions
+    read: role:moderator
+    change: role:moderator
