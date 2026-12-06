@@ -1,6 +1,13 @@
 // Package serve runs an app's HTTP server: JSON logs to stdout, a request
-// log that records no personal data, graceful shutdown, and the
-// -healthcheck probe a distroless image uses in place of curl.
+// log that records no personal data, the /readyz readiness probe, the
+// X-Release header, graceful shutdown, and the -healthcheck probe a
+// distroless image uses in place of curl.
+//
+// /healthz (registered by the router) says only that the process is alive;
+// the container's healthcheck uses it. /readyz says whether the app can
+// serve now; a deploy waits for it before sending traffic to a new
+// container, and it turns unready first when the container is asked to
+// stop.
 package serve
 
 import (
@@ -12,8 +19,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/uppertoe/vps-app-kit/release"
 )
 
 // Logger returns a JSON logger on stdout, which journald collects and the
@@ -56,7 +67,7 @@ func RequestLog(log *slog.Logger, next http.Handler) http.Handler {
 		if route == "" {
 			route = "unmatched"
 		}
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == ReadyPath {
 			return
 		}
 		log.Info("request", "method", r.Method, "route", route, "status", sw.status,
@@ -64,12 +75,170 @@ func RequestLog(log *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-// Run serves h on addr until SIGINT or SIGTERM, then drains for up to ten
-// seconds. Timeouts are set so a slow client cannot hold a connection open.
+// Run serves h on addr until SIGINT or SIGTERM, then shuts down gracefully
+// with the default deadlines. It is RunWith with no readiness check.
 func Run(log *slog.Logger, addr string, h http.Handler) error {
+	return RunWith(context.Background(), Options{Addr: addr, Handler: h, Log: log})
+}
+
+// Options configure RunWith.
+type Options struct {
+	// Addr is the address to listen on, such as ":8080".
+	Addr string
+	// Listener, if set, is used in place of listening on Addr.
+	Listener net.Listener
+	// Handler is the app's router.
+	Handler http.Handler
+	// Log receives the server's own lines. Default Logger().
+	Log *slog.Logger
+	// Ready reports whether the app can serve requests now: the database
+	// answers, every migration has run, required settings are present and
+	// the start-up checks passed. /readyz calls it with a two-second
+	// deadline. Nil means ready whenever the server is not draining.
+	Ready func(context.Context) error
+	// OnDrain is called once when shutdown begins, after /readyz has
+	// turned unready. Stop starting background work here.
+	OnDrain func()
+	// DrainDelay is how long the server keeps accepting new requests after
+	// /readyz turns unready, so that a proxy still sending to it is not
+	// refused. Default one second; a negative value means none.
+	DrainDelay time.Duration
+	// ShutdownTimeout is how long requests already running may take to
+	// finish once the listener closes. Default eight seconds, which with
+	// DrainDelay stays inside Docker's default ten-second stop grace
+	// period. Raise stop_grace_period in the compose file before raising it.
+	ShutdownTimeout time.Duration
+	// AfterShutdown runs once no request is running, with what is left of
+	// the shutdown deadline, to wait for background work to stop.
+	AfterShutdown func(context.Context) error
+}
+
+// readyTimeout bounds one readiness check. The app's database has a single
+// connection, so a check can wait behind a slow query.
+const readyTimeout = 2 * time.Second
+
+// probe answers /readyz and remembers the last answer, so the log records a
+// change in readiness rather than every probe.
+//
+// Only one check runs at a time. A probe that arrives while one is running
+// gets the last answer, so a burst of probes cannot queue work on the
+// database's single connection.
+type probe struct {
+	log      *slog.Logger
+	ready    func(context.Context) error
+	draining atomic.Bool
+	checking atomic.Bool
+	mu       sync.Mutex
+	last     string
+	lastErr  error
+}
+
+var errNotChecked = errors.New("no readiness check has finished yet")
+
+func (p *probe) check(ctx context.Context) error {
+	if p.draining.Load() {
+		return errors.New("draining")
+	}
+	if p.ready == nil {
+		return nil
+	}
+	if !p.checking.CompareAndSwap(false, true) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.last == "" {
+			return errNotChecked
+		}
+		return p.lastErr
+	}
+	defer p.checking.Store(false)
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+	return p.ready(ctx)
+}
+
+func (p *probe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	err := p.check(r.Context())
+	now := "ready"
+	if err != nil {
+		now = "not ready: " + err.Error()
+	}
+	p.mu.Lock()
+	changed := now != p.last
+	p.last, p.lastErr = now, err
+	p.mu.Unlock()
+	if changed {
+		// The reason goes to the log only, never to the response.
+		if err != nil {
+			p.log.Warn("not ready", "reason", err.Error())
+		} else {
+			p.log.Info("ready")
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("not ready\n"))
+		return
+	}
+	_, _ = w.Write([]byte("ready\n"))
+}
+
+// ReadyPath is answered by the server itself, before the app's router, so
+// no access level or gateway guard can stand in its way. The generated
+// Caddy snippet does not forward it unless the app registers a route that
+// covers it, and even then it says only "ready" or "not ready".
+const ReadyPath = "/readyz"
+
+// handler wraps the app's router: the release header on every response,
+// the request log, and /readyz.
+func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
+	rel := release.Current()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ReadyPath {
+			p.ServeHTTP(w, r)
+			return
+		}
+		app.ServeHTTP(w, r)
+	})
+	logged := RequestLog(log, inner)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(release.Header, rel)
+		logged.ServeHTTP(w, r)
+	})
+}
+
+// RunWith serves until ctx is done or the process receives SIGINT or
+// SIGTERM, then shuts down in this order:
+//
+//  1. /readyz answers 503, and OnDrain runs;
+//  2. for DrainDelay the server still accepts and serves new requests;
+//  3. the listener closes, and requests already running have until
+//     ShutdownTimeout to finish; any still running then are cut off;
+//  4. AfterShutdown runs with what is left of that deadline.
+//
+// Timeouts are set so a slow client cannot hold a connection open.
+func RunWith(ctx context.Context, o Options) error {
+	if o.Log == nil {
+		o.Log = Logger()
+	}
+	if o.DrainDelay == 0 {
+		o.DrainDelay = time.Second
+	}
+	if o.ShutdownTimeout == 0 {
+		o.ShutdownTimeout = 8 * time.Second
+	}
+	log := o.Log
+	p := &probe{log: log, ready: o.Ready}
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           RequestLog(log, h),
+		Addr:              o.Addr,
+		Handler:           handler(log, p, o.Handler),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -77,28 +246,60 @@ func Run(log *slog.Logger, addr string, h http.Handler) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ln := o.Listener
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", o.Addr); err != nil {
+			return err
+		}
+	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", addr)
-		errc <- srv.ListenAndServe()
+		log.Info("listening", "addr", ln.Addr().String(), "release", release.Current())
+		errc <- srv.Serve(ln)
 	}()
 	select {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
 	}
-	log.Info("shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	stop() // a second signal now ends the process at once
+
+	log.Info("draining", "drain_delay_ms", o.DrainDelay.Milliseconds(), "shutdown_timeout_ms", o.ShutdownTimeout.Milliseconds())
+	p.draining.Store(true)
+	if o.OnDrain != nil {
+		o.OnDrain()
+	}
+	if o.DrainDelay > 0 {
+		time.Sleep(o.DrainDelay)
+	}
+
+	sctx, cancel := context.WithTimeout(context.Background(), o.ShutdownTimeout)
 	defer cancel()
+	var shutdownErr error
 	if err := srv.Shutdown(sctx); err != nil {
-		return err
+		// The deadline passed with requests still running: cut them off.
+		_ = srv.Close()
+		shutdownErr = fmt.Errorf("serve: requests still running at the shutdown deadline were cut off: %w", err)
+		log.Error("shutdown deadline passed", "err", err)
 	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) && shutdownErr == nil {
+		shutdownErr = err
 	}
-	return nil
+	if o.AfterShutdown != nil {
+		if err := o.AfterShutdown(sctx); err != nil {
+			log.Error("background work did not stop cleanly", "err", err)
+			if shutdownErr == nil {
+				shutdownErr = err
+			}
+		}
+	}
+	if shutdownErr == nil {
+		log.Info("stopped")
+	}
+	return shutdownErr
 }
 
 // Healthcheck requests /healthz on the local listener and exits 0 or 1.
