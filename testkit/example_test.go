@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/router"
@@ -139,7 +140,13 @@ func app(t *testing.T) (http.Handler, *sql.DB, *manifest.Manifest, *testkit.Quer
 		}
 		http.Error(w, "failed", http.StatusInternalServerError)
 	}
-	rt := router.New(router.Options{PublicOrigin: origin})
+	opts := router.Options{PublicOrigin: origin, App: m.Name}
+	if bug == "assertion-ignored" {
+		// An app that does not check the assertion, whatever the
+		// environment says, as one on an older kit would.
+		opts.Assertion, _ = gateway.NewVerifier(gateway.VerifierOptions{})
+	}
+	rt := router.New(opts)
 	rt.HandleFunc("GET /drafts", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 		sc, err := own.Visible(r.Context(), "drafts")
 		if bug == "list-unscoped" {
@@ -261,6 +268,10 @@ func get(path string) *http.Request {
 }
 
 func TestExampleApp(t *testing.T) {
+	// The example app runs with signed identity in enforce mode, as the
+	// gateway's assertion reaches it on a server; the other examples run
+	// on the identity headers alone.
+	signer := testkit.SignedIdentity(t, "example")
 	h, db, m, queries := app(t)
 	actions := map[string]testkit.Action{
 		"draft.list": testkit.List("drafts", func() *http.Request { return get("/drafts") }),
@@ -284,6 +295,7 @@ func TestExampleApp(t *testing.T) {
 		Manifest: m,
 		DB:       db,
 		Queries:  queries,
+		Signer:   signer,
 		Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
 			res, err := db.Exec(`INSERT INTO `+table+`(author_email, body) VALUES (?, ?)`, owner.Email, "Record "+marker)
 			if err != nil {
@@ -313,6 +325,7 @@ func TestMistakesAreCaught(t *testing.T) {
 		"action-extra":        "the Action `draft.export` has no row in access-matrix.md",
 		"row-missing":         "the row `note.delete` (access-matrix.md:10) has no test",
 		"list-per-record":     "query count: `note.list` by owner ran",
+		"assertion-ignored":   "`draft.list` by owner with no signed identity assertion answered 200",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestExampleApp$", "-test.count=1")

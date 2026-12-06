@@ -77,6 +77,12 @@ record, a list or an export, a change or a deletion, adding a record, and the
 role a mode names. [Records within a page](records-within-a-page.md)
 describes the matrix.
 
+One further run switches off the check on the signed identity's signature,
+so that the app accepts a token anyone signed. An app whose matrix runs with
+signed identity sends every admitted request again with a forged signature,
+so the run must fail. An app whose matrix runs on the headers alone never
+reaches the check, and the run reports it as unused.
+
 A run is not counted as missed when the checks were reached but switching
 them off let nobody reach a record they would have refused. That happens
 when a page's route already guards it with the role the table's modes name,
@@ -99,8 +105,9 @@ guard snippets, the published gateway image and the app's own image. It
 renders the app's generated snippet with the scaffold's route renderer, as a
 server would, so a snippet the server would refuse fails here first.
 
-An administrator then signs in and gives each role the app uses to its own
-test person, as the gateway's admin pages do on a server. kitgate signs in as
+An administrator then signs in, sets up an authenticator with the gateway's
+setup code, and gives each role the app uses to its own test person, as the
+gateway's admin pages do on a server. kitgate signs in as
 the holder of each role, as a signed-in person with no role in the app, and
 as nobody, each time reading the one-time code from the gateway's log. Where
 the app has pages open to a network or a card, kitgate also sends requests
@@ -115,6 +122,16 @@ sent from another site. The altered
 spellings include a change of case, a doubled slash, dot segments, a trailing
 slash and percent-encoded characters, which are the usual ways to slip past a
 guard that matches paths too literally.
+
+The gateway in kitgate signs every identity it sends, and the app runs with
+the signed identity check in enforce mode, so every admitted request also
+proves that the app accepts the real gateway's tokens. kitgate then goes round
+Caddy, straight to the app's container, and confirms that the app refuses
+forged identity headers with no token, a token issued for another app, a
+forged signature, a key the server does not publish and an expired token. It
+also sends one token made with the published key, which the app must admit,
+so that the refusals are known to be the app's own. An app on a kit older than
+the check is tested on its headers alone, and kitgate says so.
 
 ## Which version of the checks runs
 

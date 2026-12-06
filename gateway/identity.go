@@ -11,6 +11,9 @@
 //	Remote-Email   the signed-in address
 //	Remote-Roles   a comma-separated set: the roles the person holds in this
 //	               app, such as "user" or "admin"
+//	Remote-Assertion
+//	               a short-lived token the gateway signs, whose claims repeat
+//	               the three headers above for this app (see assertion.go)
 //
 // The gateway's admin pages decide who holds each role: a domain group, a
 // list, named people, a break-glass card, a network or guests. A role given
@@ -23,7 +26,11 @@
 // The headers are trustworthy only because Caddy is the sole way into the
 // container and Caddy replaces them. An app therefore reads them only on
 // gated routes; on a public or webhook route the router deletes them before
-// the handler runs (see package router).
+// the handler runs (see package router). With GATEWAY_ASSERTION set to
+// enforce, the router also refuses a gated request unless Remote-Assertion
+// verifies against the gateway's published keys and repeats the headers
+// exactly, so a request that reaches the container some other way cannot
+// pass as anyone (see Verifier).
 package gateway
 
 import (
@@ -71,6 +78,10 @@ type Identity struct {
 	// order sent. A request admitted by the gateway always holds at least
 	// one.
 	Roles []string
+	// Reader is the kind of reader the gateway admitted, from the signed
+	// assertion: person, network or card. It is empty when the assertion
+	// was not checked or did not verify.
+	Reader string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
@@ -263,7 +274,7 @@ func From(ctx context.Context) (Identity, bool) {
 // StripHeaders deletes every identity header from r. The router calls it on
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, "Remote-Name"} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderAssertion, HeaderReader, "Remote-Name"} {
 		r.Header.Del(h)
 	}
 }

@@ -120,6 +120,11 @@ type Options struct {
 	CardRole string
 	// MissingID is a key that no record has. Default 987654321.
 	MissingID string
+	// Signer, from SignedIdentity, signs every request with an assertion as
+	// the gateway does, and adds the refusals of a missing, forged, foreign,
+	// expired or mismatched assertion to every admitted action. Nil runs the
+	// matrix on the identity headers alone.
+	Signer *Signer
 	// Queries, when set, counts the statements the app's database runs, and
 	// Run fails a list whose number of queries grows with the number of
 	// records it shows (N+1). Open the database the Handler uses through
@@ -451,6 +456,9 @@ func isWrite(req *http.Request) bool {
 func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string, forge bool) *httptest.ResponseRecorder {
 	t.Helper()
 	who.Sign(req)
+	if r.o.Signer != nil {
+		r.o.Signer.Sign(req)
+	}
 	if isWrite(req) && req.Header.Get("Origin") == "" {
 		req.Header.Set("Origin", r.o.Origin)
 	}
@@ -500,6 +508,11 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 			req.ContentLength = int64(len(body))
 		}
 	}
+	return r.send(req)
+}
+
+// send hands the request to the app as it stands.
+func (r *runner) send(req *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r.o.Handler.ServeHTTP(w, req)
 	return w
@@ -676,6 +689,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 		r.recordedByKept(t, what, a.table, key, recordedBy)
 		r.parentKept(t, what, a.table, key)
 		r.partial(t, what, who, a.table, cell, build(key))
+		r.tampered(t, what, who, a.table, build(key))
 		return
 	}
 	if cell != No && w.Code != http.StatusNotFound {
@@ -707,6 +721,7 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
 		r.partial(t, what, who, a.table, cell, a.list)
+		r.tampered(t, what, who, a.table, a.list)
 		r.perRecord(t, what, a, who)
 	}
 }
@@ -770,6 +785,7 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	default:
 		r.recordedBy(t, what, a.table, marker, who.Email)
 	}
+	r.tampered(t, what, who, a.table, func() *http.Request { return a.create(r.newMarker()) })
 }
 
 // ownerKept fails when an allowed write moved the record to another owner,
@@ -966,5 +982,6 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		case !r.lastParentOK:
 			fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
 		}
+		r.tampered(t, what, who, a.table, func() *http.Request { return a.under(parentKey, r.newMarker()) })
 	}
 }

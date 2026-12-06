@@ -1,0 +1,110 @@
+package testkit
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/signedid"
+)
+
+// Signer signs each request testkit sends with an assertion, as the gateway
+// does, so that the matrix runs against an app that checks the gateway's
+// signed identity in enforce mode. Make one with SignedIdentity.
+type Signer struct {
+	key signedid.Key
+	app string
+}
+
+// SignedIdentity makes a signing key for the app named app (app.yaml's
+// name), publishes it in a key set file in the test's temporary directory,
+// and sets GATEWAY_ASSERTION=enforce and GATEWAY_SIGNING_KEYS_FILE for the
+// rest of the test. Call it before the app builds its router, and pass the
+// result as Options.Signer: every request then carries a valid assertion,
+// and testkit adds the refusals to every admitted action (no assertion, a
+// forged signature, another app's assertion, an expired one, and headers
+// that differ from it).
+//
+// It uses t.Setenv, so the test cannot run in parallel.
+func SignedIdentity(t *testing.T, app string) *Signer {
+	t.Helper()
+	k := signedid.Generate()
+	path := filepath.Join(t.TempDir(), "signing-keys.pub")
+	if err := os.WriteFile(path, []byte("# testkit's key\n"+k.Line()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
+	t.Setenv(gateway.EnvAssertion, "enforce")
+	t.Setenv(gateway.EnvSigningKeysFile, path)
+	return &Signer{key: k, app: app}
+}
+
+// Sign adds the assertion of the identity headers r already carries,
+// replacing any assertion it had.
+func (s *Signer) Sign(r *http.Request) {
+	sub := r.Header.Get(gateway.HeaderUser)
+	r.Header.Set(gateway.HeaderAssertion, s.mint(s.app, sub, r.Header.Get(gateway.HeaderRoles), time.Now()))
+}
+
+func (s *Signer) mint(aud, sub, roles string, at time.Time) string {
+	return s.key.Mint(signedid.NewClaims(aud, sub, roles, signedid.ReaderFor(sub), at))
+}
+
+// tamperings are the changes to a signed request that the app must refuse
+// with 401, by what each does.
+var tamperings = []struct {
+	what  string
+	apply func(s *Signer, r *http.Request)
+}{
+	{"with no signed identity assertion", func(_ *Signer, r *http.Request) { r.Header.Del(gateway.HeaderAssertion) }},
+	{"with a forged signature on its assertion", func(s *Signer, r *http.Request) {
+		parts := strings.Split(r.Header.Get(gateway.HeaderAssertion), ".")
+		sig := []byte(parts[2])
+		// Change the first character, which changes the first byte of
+		// the signature and keeps the encoding canonical.
+		if sig[0] == 'A' {
+			sig[0] = 'B'
+		} else {
+			sig[0] = 'A'
+		}
+		r.Header.Set(gateway.HeaderAssertion, parts[0]+"."+parts[1]+"."+string(sig))
+	}},
+	{"with an assertion issued for another app", func(s *Signer, r *http.Request) {
+		r.Header.Set(gateway.HeaderAssertion, s.mint(s.app+"-other", r.Header.Get(gateway.HeaderUser), r.Header.Get(gateway.HeaderRoles), time.Now()))
+	}},
+	{"with an expired assertion", func(s *Signer, r *http.Request) {
+		r.Header.Set(gateway.HeaderAssertion, s.mint(s.app, r.Header.Get(gateway.HeaderUser), r.Header.Get(gateway.HeaderRoles), time.Now().Add(-10*time.Minute)))
+	}},
+	{"with identity headers that differ from its assertion", func(_ *Signer, r *http.Request) {
+		if roles := r.Header.Get(gateway.HeaderRoles); roles != "" {
+			r.Header.Set(gateway.HeaderRoles, roles+",tampered")
+		}
+	}},
+}
+
+// tampered sends an admitted request again with each tampering, when the
+// matrix runs signed, and fails any that the app does not refuse with 401.
+func (r *runner) tampered(t *testing.T, what string, who Identity, table string, build func() *http.Request) {
+	t.Helper()
+	s := r.o.Signer
+	if s == nil || who.Key == Anonymous {
+		return
+	}
+	for _, tm := range tamperings {
+		req := build()
+		who.Sign(req)
+		s.Sign(req)
+		if isWrite(req) && req.Header.Get("Origin") == "" {
+			req.Header.Set("Origin", r.o.Origin)
+		}
+		tm.apply(s, req)
+		w := r.send(req)
+		if w.Code != http.StatusUnauthorized {
+			fail(t, "%s %s answered %d; with signed identity in enforce mode the app must refuse it with 401", what, tm.what, w.Code)
+		}
+	}
+}
