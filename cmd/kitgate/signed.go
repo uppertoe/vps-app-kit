@@ -31,18 +31,28 @@ import (
 // keysPath is where the gateway and the app both read the key set.
 const keysPath = gateway.DefaultSigningKeysFile
 
+// keySet is the published key set's content. The key is made once, before
+// the render check, so that the render fixture and the stack publish the
+// same key; the render fixture has it in every mode, as a server's
+// apps/auth/signing-keys.pub does.
+func (t *tester) keySet() string {
+	if t.key.KID == "" {
+		t.key = signedid.Generate()
+	}
+	return "# kitgate's throwaway key\n" + t.key.Line() + "\n"
+}
+
 // signingEnv returns the gateway's and the app's extra environment lines and
 // volume lines, and the key set file's content, for the mode under test.
 func (t *tester) signingEnv() (authEnv, authVol, appEnv, appVol, keys string) {
 	if t.assertion == gateway.AssertionOff {
 		return "", "", "", "", ""
 	}
-	t.key = signedid.Generate()
 	authEnv = "      - AUTH_SIGNING_KEY=" + t.key.SeedHex() + "\n      - AUTH_SIGNING_KEYS_FILE=" + keysPath + "\n"
 	authVol = "      - ./signing-keys.pub:" + keysPath + ":ro\n"
 	appEnv = "      - " + gateway.EnvAssertion + "=" + t.assertion.String() + "\n      - " + gateway.EnvSigningKeysFile + "=" + keysPath + "\n"
 	appVol = authVol
-	keys = "# kitgate's throwaway key\n" + t.key.Line() + "\n"
+	keys = t.keySet()
 	return
 }
 

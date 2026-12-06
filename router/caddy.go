@@ -185,6 +185,18 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
 	} else {
+		if rt.opts.App != "" {
+			// The app names itself to the router, so it can check the
+			// gateway's signed identity: the server's route renderer then
+			// mounts the gateway's key set into it. The marker follows App
+			// rather than GATEWAY_ASSERTION because the snippet is generated
+			// without the server's settings, and one committed snippet serves
+			// every server whatever mode each sets.
+			if rt.opts.App != site.Name {
+				return "", fmt.Errorf("router: Options.App is %q but the site is named %q; both must be app.yaml's name, which the gateway signs as the audience", rt.opts.App, site.Name)
+			}
+			w(0, "# scaffold-signed-identity -- checks the gateway's signed identity on gated requests")
+		}
 		if site.Label != "" {
 			if strings.ContainsAny(site.Label, "\"{}\r\n") {
 				return "", fmt.Errorf("router: app label %q must be one line without quotes or braces", site.Label)

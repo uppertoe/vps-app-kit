@@ -204,3 +204,34 @@ func TestDeclarationPresent(t *testing.T) {
 		t.Fatalf("expected no warning once the file exists, got %v", w)
 	}
 }
+
+func TestCheckOwnKeyMount(t *testing.T) {
+	m := &manifest.Manifest{Name: "notes"}
+	write := func(t *testing.T, compose string) string {
+		t.Helper()
+		root := t.TempDir()
+		dir := filepath.Join(root, "deploy", "apps", "notes")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(compose), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	for name, c := range map[string]struct {
+		compose string
+		warn    bool
+	}{
+		"short syntax": {"services:\n  notes:\n    volumes:\n      - notes_data:/data\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n", true},
+		"long syntax":  {"services:\n  notes:\n    volumes:\n      - type: bind\n        source: ../auth/signing-keys.pub\n        target: /etc/vps-auth/signing-keys.pub\n", true},
+		"none":         {"services:\n  notes:\n    volumes:\n      - notes_data:/data\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := checkOwnKeyMount(write(t, c.compose), m)
+			if (len(w) == 1 && w[0].rule == "signed-identity") != c.warn || (!c.warn && len(w) != 0) {
+				t.Fatalf("%+v, want a warning: %v", w, c.warn)
+			}
+		})
+	}
+}

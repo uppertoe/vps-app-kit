@@ -181,15 +181,17 @@ small order, since anyone can sign for such a key. The app warns at start-up
 when the file can be changed by anyone but its owner.
 
 The key set is the gateway's `signing-keys.pub` in the server repo, one
-`kid x` line per key. The app's compose file mounts it read-only, beside the
-gateway's own copy:
-
-```yaml
-    environment:
-      - GATEWAY_ASSERTION=warn
-    volumes:
-      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro
-```
+`kid x` line per key, and the platform provides it to the app. Once the app
+passes `App`, its generated snippet carries the line
+`# scaffold-signed-identity -- …`, and the server's route renderer mounts the
+key set of the gateway that guards the app, read-only, at
+`/etc/vps-auth/signing-keys.pub`. The renderer refuses to render while that
+gateway has no `signing-keys.pub`, so the gateway's key must be generated
+before such an app is added. The app's compose file mounts nothing itself, and
+`kitlint all` warns if it does. The marker follows `App` rather than
+`GATEWAY_ASSERTION`, because the snippet is generated without the server's
+settings and one committed snippet serves every server, whatever mode each
+sets; the mount does nothing while a server leaves the app `off`.
 
 ### Moving a server to enforce
 
@@ -201,7 +203,8 @@ server moves in three steps.
    with and that `signing-keys.pub` lists it. If the gateway says it sends no
    `Remote-Assertion`, generate its key first, as the gateway's README
    describes.
-2. Mount the key set into the app, set `GATEWAY_ASSERTION=warn`, and deploy.
+2. Set `GATEWAY_ASSERTION=warn` in the app's settings and deploy. The
+   platform already mounts the key set.
    The app's start-up log reads `signed identity: warn` with the number of
    keys it loaded.
 3. Watch the app's log for `signed identity: a gated request would be refused
@@ -971,7 +974,9 @@ can.
 2. Call `testkit.SignedIdentity` in the access matrix test and pass its signer
    as `Options.Signer`, as the section on testing above shows.
 3. Add `GATEWAY_ASSERTION` and `GATEWAY_SIGNING_KEYS_FILE` to `.env.example`,
-   and the key set's mount to the compose file in `deploy/`.
+   then run `make generate`, which adds the `scaffold-signed-identity` line to
+   the snippet. The compose file in `deploy/` needs no mount: the server's
+   route renderer provides the key set.
 
 From this release kitgate runs every app in `enforce` against a gateway that
 signs. An app on an older kit ignores the setting and is tested on its headers

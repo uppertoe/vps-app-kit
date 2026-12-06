@@ -761,9 +761,13 @@ func (t *tester) checkRender(snippet, service string) {
 	// The route renderer runs the app-roles renderer from its own directory,
 	// so both are fetched and kept side by side.
 	files := map[string]string{
-		"docker-compose.yml":                         "include:\n  - apps/auth/docker-compose.yml\n  - apps/" + service + "/docker-compose.yml\n",
-		"apps/auth/docker-compose.yml":               "services:\n  auth:\n    image: example/auth\n",
-		"apps/auth/auth.caddy":                       t.authCaddy,
+		"docker-compose.yml":           "include:\n  - apps/auth/docker-compose.yml\n  - apps/" + service + "/docker-compose.yml\n",
+		"apps/auth/docker-compose.yml": "services:\n  auth:\n    image: example/auth\n",
+		"apps/auth/auth.caddy":         t.authCaddy,
+		// The gateway's key set, which the renderer mounts into an app whose
+		// snippet carries scaffold-signed-identity, and without which it
+		// refuses to render such an app.
+		"apps/auth/signing-keys.pub":                 t.keySet(),
 		"apps/" + service + "/docker-compose.yml":    "services:\n  " + service + ":\n    image: example/app\n",
 		"apps/" + service + "/" + service + ".caddy": snippet,
 	}
