@@ -51,6 +51,8 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
 	warnings = append(warnings, checkOwnership(root, m)...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
+	warnings = append(warnings, checkProvisional(root, m)...)
+	warnings = append(warnings, checkPrivacyPlaceholders(root, m)...)
 	if m.HealthUnattested(root) {
 		warnings = append(warnings, finding{"app.yaml", "health",
 			"this app holds health information and " + m.HealthAttestation + " does not exist: until it exists, the app must not hold real health information (see compliance/README.md)"})

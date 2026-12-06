@@ -1,0 +1,60 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/uppertoe/vps-app-kit/manifest"
+)
+
+func TestProvisional(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "app.yaml", "name: demo\n# provisional: suggestions are kept for two years\n")
+	write(t, root, "internal/web/handlers.go", "package web\n\n// provisional: a moderator may delete a suggestion\nfunc x() {}\n")
+	write(t, root, "design-docs/privacy.md", "Intro.\n\n<!-- provisional: the contact is the app's owner -->\n")
+	write(t, root, "docs/DECISIONS.md", "Write `provisional: what you guessed` and CI lists it.\n")
+	write(t, root, "AGENTS.md", "Nothing provisional here: a word in prose is not a marker.\n")
+	write(t, root, "testdata/x.go", "// provisional: never read\n")
+	fs := checkProvisional(root, &manifest.Manifest{})
+	got := map[string]string{}
+	for _, f := range fs {
+		got[f.pos] = f.msg
+	}
+	for pos, want := range map[string]string{
+		"app.yaml:2":                 "suggestions are kept for two years. Ask",
+		"internal/web/handlers.go:3": "a moderator may delete a suggestion. Ask",
+		"design-docs/privacy.md:3":   "the contact is the app's owner. Ask",
+	} {
+		if !strings.Contains(got[pos], want) {
+			t.Errorf("%s: %q, want %q", pos, got[pos], want)
+		}
+	}
+	if len(fs) != 3 {
+		t.Errorf("%d warnings, want 3 (a marker in backticks, in prose or under testdata is not one):\n%s", len(fs), rules(fs))
+	}
+}
+
+const placeholderPage = `{{define "content"}}
+<p>Replace this page with the app's privacy policy.</p>
+<p>State who can see each kind of information.</p>
+{{end}}
+`
+
+func TestPrivacyPlaceholders(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/web/templates/privacy.html", placeholderPage)
+	write(t, root, "design-docs/privacy.md", "| Information | About whom |\n|---|---|\n| Replace this row | |\n")
+	personal := &manifest.Manifest{DataClass: manifest.DataPersonal}
+	fs := checkPrivacyPlaceholders(root, personal)
+	if len(fs) != 3 || fs[0].pos != "internal/web/templates/privacy.html:2" || fs[2].pos != "design-docs/privacy.md:3" {
+		t.Fatalf("placeholders not found:\n%v", fs)
+	}
+	if fs := checkPrivacyPlaceholders(root, &manifest.Manifest{DataClass: manifest.DataNone}); len(fs) != 0 {
+		t.Errorf("an app holding nothing about people was asked for a policy: %v", fs)
+	}
+	write(t, root, "internal/web/templates/privacy.html", "<p>The app keeps the suggestions people send for two years.</p>\n")
+	write(t, root, "design-docs/privacy.md", "| Suggestions | The people who send them | Moderators |\n")
+	if fs := checkPrivacyPlaceholders(root, personal); len(fs) != 0 {
+		t.Errorf("a written policy was flagged: %v", fs)
+	}
+}
