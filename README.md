@@ -583,6 +583,38 @@ author has answered, remove the marker, or change the decision and then
 remove it. A `provisional:` written inside backticks, as here, is an example
 and is not listed.
 
+An htmx poll (`hx-trigger` with `every 30s`, or `load delay:` on an element
+that replaces itself) gets two warnings unless it meets two conditions.
+First, a template comment beginning `poll:` on the line before the element
+states why the page cannot wait for the visitor to ask. Second, the element
+carries `data-poll`, so the app's JavaScript can pause the poll while the tab
+is hidden. A filter in square brackets, such as `every 30s
+[document.visibilityState === 'visible']`, is also a warning: the filter needs
+htmx to run script, which the kit's htmx settings switch off for the CSP, so
+the trigger never fires.
+
+```html
+{{/* poll: the export runs for about a minute and shows its progress */}}
+<div hx-get="/export/{{.ID}}" hx-trigger="every 5s, visible-again" data-poll></div>
+```
+
+```js
+// In app.js. A request from an element with data-poll is cancelled while the
+// tab is hidden, and each such element asks once more when the tab is shown.
+document.addEventListener("htmx:beforeRequest", (e) => {
+  if (document.hidden && e.detail.elt.closest("[data-poll]")) e.preventDefault();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  document.querySelectorAll("[data-poll]").forEach((el) => htmx.trigger(el, "visible-again"));
+});
+```
+
+Include `visible-again` in the element's `hx-trigger`, as above, so the page
+catches up as soon as the visitor returns. An element that polls with
+`load delay:` needs it most, because a cancelled request does not schedule
+the next one.
+
 The workflow, not the app, decides which checker runs. Its `env` block names
 two versions: `KIT_TOOLS` is the release of `kitlint` and `kitgate` that every
 step runs (`go run github.com/uppertoe/vps-app-kit/cmd/kitlint@v0.9.0`), and
