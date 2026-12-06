@@ -377,21 +377,22 @@ which decides who may add a record when it differs from `change`:
 ```yaml
   - table: suggestions
     label: Suggestions
-    owner: sent_by          # '' when the sender is not signed in
     read: role:moderator
     change: role:moderator
     create: public
     reason: Anyone who opens the page may send a suggestion, signed in or not
 ```
 
-The handler takes its `Grant` from `s.own.Create(ctx, "suggestions")` as for
-any other record. `Owner("suggestions")` is the signed-in sender's address,
-or `""` for a visitor, a device on the network or a break-glass card, so the
-owner column must accept an empty value. The sender cannot read the
-suggestion back unless `read` allows it. Do not use `Unrestricted` for this:
-`Everyone.CreateFor` needs an address the gateway gave, and an empty one gives
-a `Grant` that allows nothing. The route itself must admit visitors, so give
-it `access.Public` with its reason.
+The route must admit visitors, so give it `access.Public` with its reason.
+The router removes the identity from every public request, so the app never
+learns who sent a suggestion, and the table has no owner column. An owner
+column there would always hold `""`, and testkit fails a create that stores
+an empty owner for a signed-in reader.
+
+The handler still takes its `Grant` from `s.own.Create(ctx, "suggestions")`,
+as for any other record, and the store's function takes the grant. Do not
+use `Unrestricted` for this: `Everyone.CreateFor` needs an address the
+gateway gave, and an empty one gives a `Grant` that allows nothing.
 
 A public form needs a limit on how often it can be sent. `secure.Limiter`
 counts attempts per key in memory, and `secure.AddrKey` keys a visitor's
