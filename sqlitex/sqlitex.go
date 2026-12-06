@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -43,10 +44,26 @@ const MinSQLiteVersion = "3.51.3"
 // older than MinSQLiteVersion or SQLite does not confirm WAL mode, as it
 // cannot for an in-memory database or on some network file systems.
 func Open(path string) (*sql.DB, error) {
+	return OpenWith(path, nil)
+}
+
+// OpenWith opens the database as Open does, with the SQLite driver passed
+// through wrap first. A test uses it to observe the app's queries, as
+// testkit.Queries does to count them; an app passes nil, or calls Open.
+// The connection settings stay those Open uses, whatever wrap does.
+func OpenWith(path string, wrap func(driver.Driver) driver.Driver) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	var (
+		db  *sql.DB
+		err error
+	)
+	if wrap == nil {
+		db, err = sql.Open("sqlite", dsn(path))
+	} else {
+		db, err = openWrapped(dsn(path), wrap)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +134,29 @@ func versionLess(a, b string) bool {
 	}
 	return false
 }
+
+// openWrapped opens dsn through the registered SQLite driver, wrapped.
+func openWrapped(dsn string, wrap func(driver.Driver) driver.Driver) (*sql.DB, error) {
+	probe, err := sql.Open("sqlite", "")
+	if err != nil {
+		return nil, err
+	}
+	base := probe.Driver()
+	probe.Close()
+	d := wrap(base)
+	if d == nil {
+		return nil, errors.New("sqlitex: OpenWith's wrap returned no driver")
+	}
+	return sql.OpenDB(connector{d: d, dsn: dsn}), nil
+}
+
+type connector struct {
+	d   driver.Driver
+	dsn string
+}
+
+func (c connector) Connect(context.Context) (driver.Conn, error) { return c.d.Open(c.dsn) }
+func (c connector) Driver() driver.Driver                        { return c.d }
 
 // synchronous=FULL syncs the WAL at every commit, so a commit that has
 // returned survives a power cut or a host stop, which NORMAL does not
