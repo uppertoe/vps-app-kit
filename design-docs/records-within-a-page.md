@@ -78,6 +78,26 @@ mutation run exist to keep that true. A record's owner is the person's email
 address as the gateway sends it. Stable internal user IDs will replace the
 address once the gateway ships its reserved `uid` claim.
 
+## Records that belong to another record
+
+Comments on a request, or the notes staff keep about it, belong to the
+request rather than to a person. An app declares such a table as a child of
+the request's table, and the kit then derives who may reach a comment from
+who may reach its request: whoever may read the request reads its comments,
+and whoever may change the request adds, changes and deletes them. The child
+table may also give rules of its own, which narrow the parent's and never
+widen them, so internal notes can be kept to administrators who may also read
+the request.
+
+The kit checks the parent in the same query as the child, so a comment is
+never reached through a request its reader may not see, and a comment is
+added with a check of the request named in the address, never one named in
+the form. The access matrix's tests add comments under every request they
+seed, including other people's, and search every page for them, so a page
+that lists comments without asking the kit is caught. The mutation run
+switches off the link between a comment and its request on its own, to prove
+that the matrix would notice it missing.
+
 ## The access matrix
 
 Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
@@ -126,7 +146,8 @@ it weekly and on each release rather than on every push. Asked to, it also
 switches off one operation at a time: showing one record, a list or an
 export, a change or a deletion, adding a record, and the role a mode names.
 A deletion is a change to package ownership, and an export is a list, so
-each of those shares a run.
+each of those shares a run. A child table's link to its parent is switched off in a
+run of its own.
 
 While a check is switched off, package ownership records whether it let
 anyone reach a record the check would have refused. When nobody was let

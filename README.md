@@ -368,6 +368,102 @@ package-level `ownership.Unrestricted("drafts", "reason")`, and the reason is
 printed on the generated records page (`-records`, written to
 `design-docs/records.md`).
 
+### Records that belong to another record
+
+Comments on a request, the events in its history and the notes staff keep
+about it belong to the request. Declare each such table with `child_of`,
+naming the table its records belong to, and `parent`, naming the column that
+holds the parent's key. The parent column must reference the parent's key in
+the migration, such as
+`request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE`, and
+`ownership.New` refuses a child table without one, because SQLite gives a
+deleted record's key to the next record and its children would follow:
+
+```yaml
+  - table: requests
+    label: Requests
+    owner: requester_email
+    read: managed:admin
+    change: managed:admin
+  - table: comments
+    label: Comments
+    child_of: requests
+    parent: request_id      # the column holding the request's key
+  - table: notes
+    label: Internal notes
+    child_of: requests
+    parent: request_id
+    read: role:admin        # narrows the parent's rule: administrators only
+    change: role:admin
+```
+
+A child record may be read by whoever may read its parent, and added,
+changed or deleted by whoever may change its parent. A child table needs no
+rules of its own. When it gives them, they narrow the parent's rules and
+never widen them, so the notes above are read only by administrators who may
+also read the request. A child of a child follows every parent up the chain.
+A child table cannot have a `read_flag`.
+
+`Check` and `Visible` work on a child table as on any other, and the
+condition they return also requires the parent, in the same single query. A
+page that shows one request's comments takes the comments' scope and adds the
+request's key:
+
+```go
+sc, err := s.own.Visible(ctx, "comments")
+// ...
+cond, args, err := sc.Where("comments")
+rows, err := db.QueryContext(ctx, `SELECT id, body FROM comments WHERE `+cond+` AND request_id = ? ORDER BY id`, append(args, requestID)...)
+```
+
+A child record is added with `CreateUnder`, never `Create`, which refuses a
+child table. `CreateUnder` checks that the person may change the parent named
+by the key from the path, and the grant's `Parent` is that key as the
+database holds it. `Under` gives the condition that checks the parent again
+in the statement that adds the record, so a request that changes hands in the
+meantime takes no new comment:
+
+```go
+g, err := s.own.CreateUnder(r.Context(), "comments", r.PathValue("id"))
+// ...
+func (s *Store) AddComment(ctx context.Context, g ownership.Grant, body string) error {
+	under, args, err := g.Under("comments")
+	if err != nil {
+		return err
+	}
+	return ownership.Changed(s.db.ExecContext(ctx, `INSERT INTO comments(request_id, body)
+		SELECT requests.id, ? FROM requests WHERE `+under, append([]any{body}, args...)...))
+}
+```
+
+Never take the parent's key from the form, and never write the parent column
+in an `UPDATE`: a child record stays under the parent it was added under.
+testkit adds a forged parent column to every write on a child table, and fails
+a write that moves a record under another parent.
+
+A webhook or a scheduled job adds a child record with a package-level
+`ownership.Unrestricted` value's `CreateUnderFor(parentKey, owner)`, where
+the parent's key comes from the app's own data. Its `Under` checks that the
+parent still exists.
+
+### Giving a table another name in SQL
+
+The conditions from `Where` name the table's columns as `"table"."column"`,
+so a query that gives the table another name, such as
+`FROM requests r JOIN people p ON ...`, takes its condition from `WhereAs`
+with the same name instead:
+
+```go
+cond, args, err := scope.WhereAs("requests", "r")
+rows, err := db.QueryContext(ctx, `SELECT r.id, p.name FROM requests r JOIN people p ON p.email = r.requester_email WHERE `+cond, args...)
+```
+
+`Grant.WhereAs` does the same for a statement that changes one record. The
+name must be a plain lower-case name, and not the name of a parent table, which
+the condition already uses inside its `EXISTS`. kitlint warns about SQL that
+gives a table another name in a function that takes the table's condition
+from `Where`.
+
 ### Submissions from people who are not signed in
 
 A suggestion box, a feedback form or a report form takes records from anyone
@@ -467,6 +563,38 @@ someone change or delete a record fails the matrix:
 | Delete a recipe `recipe.delete` | own | own | own | no | no | no |
 ```
 
+A row that adds a record to a child table uses `testkit.CreateUnder`, whose
+request names the parent's key and carries the marker, and its cells speak of
+the parent: `own` allows adding under the reader's own request and refuses
+it, with 404, under anyone else's. A page that shows one record with its
+children, such as a request with its comments, is a row on the parent table.
+When `app.yaml` declares a child table, `Options.SeedUnder` adds one of its
+records under a given parent, and testkit adds a record of every child table
+under every record it seeds. Every page is then searched for the children of
+records its reader may not see, so a request page that lists comments without
+their scope fails the matrix.
+
+#### Rows that need a record in a given state
+
+Some actions apply only to a record in one state, such as confirming that a
+resolved request has been resolved. Seed the row's records in that state with
+`In`, and give `Options.State`, which puts a seeded record into a state
+through the app's own store:
+
+```go
+"request.confirm": testkit.OnRecord("requests", func(key string) *http.Request {
+	return form("/requests/"+key+"/confirm", nil)
+}).In("resolved"),
+```
+
+For `CreateUnder`, the state is the parent's. `State` must not change who may
+read the record, such as its owner or its read flag, because testkit judges
+every response by the record as it seeded it. The row's cells then say who may
+take the action on a record in that state, and a cell passes as any other
+does. That the action is refused in every other state is the app's own rule,
+not an access rule, so the app's own tests check it, and it answers with its
+own status, such as 409, rather than a refusal.
+
 #### How a cell passes
 
 testkit seeds the records each row needs through the app's own `Seed`
@@ -482,6 +610,10 @@ field the app shows.
 - For a create, the request carries a fresh marker, and testkit finds the
   stored record by searching every column of the table for it. An allowed
   create that stores no marker fails.
+- For a create under a parent, testkit seeds a parent owned by the reader,
+  when the reader is a named person, and one owned by someone else, and the
+  cell speaks of the parent's owner. The stored record must name the parent
+  from the request's path.
 
 A response below 400 counts as allowed. A refusal must be 401, 403 or 404;
 any other error, such as 400 or 500, fails the cell whatever it says.
@@ -498,7 +630,8 @@ Every response, allowed or refused, is searched for every marker testkit has
 issued so far. A marker may appear only in an allowed response, and only when
 the record is of the row's table and the cell is `yes`, or the cell is `own`
 and the reader owns the record. A record of another table may appear when
-that table's read mode lets the reader see it. A `yes` cell therefore lets
+that table's read mode lets the reader see it, and, for a child record, when
+the reader may also read its parent. A `yes` cell therefore lets
 any record of that table appear, so the marker search proves nothing about
 that table on a `yes` row.
 
@@ -624,7 +757,7 @@ repository. It runs the checks below.
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself | Every push and pull request |
 | `publish` | Pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
-| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
+| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
 
 `kitlint all` covers the code and templates, the app's direct dependencies (each declared in `app.yaml`, the kit neither replaced nor older than the workflow's minimum), the compose file's §5 block,
 `.env.example`, the design-docs contract, the vendored files (downloaded again

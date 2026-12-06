@@ -89,8 +89,8 @@ func TestCreateModeAdmitsVisitors(t *testing.T) {
 			t.Errorf("the moderator could not %v a suggestion: %v", a, err)
 		}
 	}
-	if s, _ := p.Visible(as(owner), "suggestions"); s.cond != "0" {
-		t.Errorf("the sender sees suggestions: %q", s.cond)
+	if s, _ := p.Visible(as(owner), "suggestions"); s.cond.sql != "0" {
+		t.Errorf("the sender sees suggestions: %q", s.cond.sql)
 	}
 	// managed:<role> for adding means any signed-in person.
 	if _, err := p.Create(as(owner), "tips"); err != nil {

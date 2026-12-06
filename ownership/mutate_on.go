@@ -16,6 +16,8 @@
 //	drafts:list    Visible: a list, a count or an export
 //	drafts:role    the role in a role: or managed: mode, which every
 //	               signed-in person then counts as holding
+//	notes:parent   a child table's link to its parent, so that a child
+//	               record is reached under its own rule alone
 //
 // While a check is switched off, package ownership appends a line to the
 // file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
@@ -41,7 +43,10 @@ const (
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )
 
-var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true}
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true}
+
+// mutationBuild is true only in the mutation build.
+const mutationBuild = true
 
 // target is the table and operation the run switches off. The environment
 // is read afresh each time, so a test can change it with t.Setenv.
@@ -118,6 +123,6 @@ func guardMutation() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
 	}
 	if _, op := target(); !mutationOps[op] {
-		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list or role", envDisable, op))
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role or parent", envDisable, op))
 	}
 }

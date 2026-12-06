@@ -92,6 +92,12 @@ type Manifest struct {
 // read by everyone who may open the page, whatever the read mode says, and
 // the change mode is unaffected. A recipe its author has shared, or a
 // suggestion a moderator has published, is such a record.
+//
+// ChildOf declares records that belong to a record of another table, such as
+// the comments on a request: whoever may read the parent may read its
+// children, and whoever may change the parent may add, change and delete
+// them. A child's own Read, Change and Create are optional, and when given
+// they narrow that further; they never widen it.
 type Record struct {
 	// Table is the SQLite table's name.
 	Table string `yaml:"table"`
@@ -119,7 +125,17 @@ type Record struct {
 	// Reason is required when any mode is public or a read flag is
 	// declared, and is published on the records page.
 	Reason string `yaml:"reason"`
+	// ChildOf is the declared table whose records this table's records
+	// belong to. Optional.
+	ChildOf string `yaml:"child_of"`
+	// Parent is the column holding the key of the parent record, required
+	// with ChildOf.
+	Parent string `yaml:"parent"`
 }
+
+// IsChild reports whether the table's records belong to records of another
+// table.
+func (r Record) IsChild() bool { return r.ChildOf != "" }
 
 // Record modes, as written in app.yaml before any role name.
 const (
@@ -149,6 +165,12 @@ func (r Record) CreateMode() string {
 		return r.Change
 	}
 	return r.Create
+}
+
+// Inherited reports whether a child table leaves mode to its parent alone:
+// the mode is empty and the table is a child.
+func (r Record) Inherited(mode string) bool {
+	return r.IsChild() && strings.TrimSpace(mode) == ""
 }
 
 // HasOwner reports whether either mode depends on who owns a record.
@@ -394,6 +416,9 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			modes = append(modes, struct{ name, mode string }{"create", r.Create})
 		}
 		for _, f := range modes {
+			if r.Inherited(f.mode) {
+				continue
+			}
 			kind, role, ok := ParseMode(f.mode)
 			switch {
 			case !ok:
@@ -425,11 +450,43 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			}
 			public = true
 		}
+		if r.IsChild() || r.Parent != "" {
+			switch {
+			case !SQLiteName.MatchString(r.ChildOf):
+				bad("%s: parent %q needs child_of, the table whose records these belong to", where, r.Parent)
+			case r.ChildOf == r.Table:
+				bad("%s: child_of must name another table, not %s itself", where, r.Table)
+			case !SQLiteName.MatchString(r.Parent):
+				bad("%s: child_of needs parent, the column holding the key of the %s record each record belongs to", where, r.ChildOf)
+			case r.Parent == r.IDColumn() || r.Parent == r.Owner || r.Parent == r.ReadFlag:
+				bad("%s: parent must name its own column, not the id, the owner or the read flag", where)
+			case r.ReadFlag != "":
+				bad("%s: a child table cannot have a read_flag; its records are read by whoever may read the %s record they belong to", where, r.ChildOf)
+			}
+		}
 		if public {
 			text(where+".reason", r.Reason)
 			if strings.ContainsAny(r.Reason, "|\r\n") {
 				bad("%s: reason must be one line", where)
 			}
+		}
+	}
+	for i, r := range m.Records {
+		if !r.IsChild() || r.ChildOf == r.Table {
+			continue
+		}
+		if !seen[r.ChildOf] {
+			bad("records[%d]: child_of names %s, which records does not declare", i, r.ChildOf)
+			continue
+		}
+		// Follow the parents up; a table met twice is a loop.
+		met := map[string]bool{r.Table: true}
+		for at, ok := m.RecordFor(r.ChildOf); ok && at.IsChild(); at, ok = m.RecordFor(at.ChildOf) {
+			if met[at.Table] {
+				bad("records[%d]: child_of makes a loop through %s", i, at.Table)
+				break
+			}
+			met[at.Table] = true
 		}
 	}
 }

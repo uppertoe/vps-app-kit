@@ -30,7 +30,8 @@ on:
       ops:
         description: >-
           Also switch off each operation on each table in turn (read, list,
-          edit, create and role), so that a matrix which misses one page's
+          edit, create and role, and for a child table its link to its
+          parent), so that a matrix which misses one page's
           check is caught too. It runs the tests several times per table,
           and needs a KIT_TOOLS release whose kitmutate has -ops.
         type: boolean

@@ -60,18 +60,34 @@ func Page(m *manifest.Manifest) string {
 		w("| Records | Who can read them | Who can change them |")
 		w("|---|---|---|")
 	}
+	// under says who may read or change a child record: whoever may do so
+	// to its parent, narrowed by the child's own mode when it has one.
+	under := func(r manifest.Record, mode, verb, said string) string {
+		if !r.IsChild() {
+			return said
+		}
+		parent := r.ChildOf
+		if pr, ok := m.RecordFor(r.ChildOf); ok {
+			parent = cell(pr.Label)
+		}
+		in := "the record in " + parent + " that it belongs to"
+		if r.Inherited(mode) {
+			return "Everyone who can " + verb + " " + in
+		}
+		return said + ", if they can also " + verb + " " + in
+	}
 	for _, r := range m.Records {
-		read := who(r.Read)
+		read := under(r, r.Read, "read", who(r.Read))
 		if r.ReadFlag != "" {
 			read += ", and everyone who can open the page once the record's `" + r.ReadFlag + "` column is set"
 		}
-		line := "| " + cell(r.Label) + " (`" + r.Table + "`) | " + read + " | " + who(r.Change) + " |"
+		line := "| " + cell(r.Label) + " (`" + r.Table + "`) | " + read + " | " + under(r, r.Change, "change", who(r.Change)) + " |"
 		if adds {
 			add := who(r.CreateMode())
 			if kind, _, _ := manifest.ParseMode(r.CreateMode()); kind == manifest.ModePrivate || kind == manifest.ModeManaged {
 				add = "Everyone who is signed in"
 			}
-			line += " " + add + " |"
+			line += " " + under(r, r.CreateMode(), "change", add) + " |"
 		}
 		w(line)
 	}

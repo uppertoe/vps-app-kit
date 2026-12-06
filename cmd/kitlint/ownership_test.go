@@ -160,3 +160,70 @@ func TestKeyOnlyChange(t *testing.T) {
 		t.Fatalf("want one warning, on the key-only change at line 13, got:\n%s", got)
 	}
 }
+
+const aliasGo = `package store
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/uppertoe/vps-app-kit/ownership"
+)
+
+type Store struct{ db *sql.DB }
+
+func (s *Store) Aliased(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.QueryContext(ctx, "SELECT d.id FROM drafts d JOIN people p ON p.email = d.author_email WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) WithAs(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.QueryContext(ctx, "SELECT id FROM drafts AS \"x\" WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) Fine(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.QueryContext(ctx, "SELECT id FROM drafts WHERE "+cond+" ORDER BY id", args...)
+	return err
+}
+
+func (s *Store) FineAs(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.WhereAs("drafts", "d")
+	_, err := s.db.QueryContext(ctx, "SELECT d.id FROM drafts d WHERE "+cond, args...)
+	return err
+}
+
+func (s *Store) Both(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, _ = s.db.QueryContext(ctx, "SELECT id FROM drafts WHERE "+cond, args...)
+	acond, aargs, _ := sc.WhereAs("drafts", "d")
+	_, err := s.db.QueryContext(ctx, "SELECT d.id FROM drafts d WHERE "+acond, aargs...)
+	return err
+}
+
+func (s *Store) Joined(ctx context.Context, sc ownership.Scope) error {
+	cond, args, _ := sc.Where("drafts")
+	_, err := s.db.QueryContext(ctx, "SELECT drafts.id FROM drafts JOIN people ON people.email = drafts.author_email WHERE "+cond, args...)
+	return err
+}
+`
+
+// SQL that gives a table another name, while its condition comes from
+// Where, is warned about; WhereAs and a plain name are not.
+func TestOwnershipAliases(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "internal/store/drafts.go", aliasGo)
+	fs := checkOwnershipCode(root, recordsManifest())
+	got := rules(fs)
+	if len(fs) != 2 {
+		t.Fatalf("want two warnings, got:\n%s", got)
+	}
+	for _, want := range []string{`calls drafts "d"`, `calls drafts "x"`, `WhereAs("drafts", ..., "d")`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the warnings lack %q:\n%s", want, got)
+		}
+	}
+}
