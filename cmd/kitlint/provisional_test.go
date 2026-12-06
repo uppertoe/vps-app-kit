@@ -71,7 +71,7 @@ func TestProvisionalHard(t *testing.T) {
 	if len(fs) != 2 || fs[0].rule != "provisional-hard" || fs[0].pos != "app.yaml:3" || fs[1].rule != "provisional" {
 		t.Fatalf("%s", rules(fs))
 	}
-	if !strings.Contains(fs[0].msg, "Do not deploy") || !strings.Contains(fs[0].msg, "personal, the narrowest class") {
+	if fs[0].msg != "A hard-to-undo decision has not been confirmed: personal, the narrowest class that fits. Do not deploy the app until a person has confirmed it, then remove the marker or change the decision." {
 		t.Errorf("%s", fs[0].msg)
 	}
 	b, _ := os.ReadFile(summary)

@@ -755,7 +755,7 @@ repository. It runs the checks below.
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, govulncheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks | Every push and pull request |
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself | Every push and pull request |
-| `publish` | Pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
+| `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
 | `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
 
@@ -804,8 +804,12 @@ data_class: personal
 
 kitlint lists those lines first, under the rule `provisional-hard`, with a
 message that says not to deploy the app until a person has confirmed the
-decision. In a GitHub Actions run it also writes them to the job's summary.
-Like any provisional line, they warn and never fail the run.
+decision, and in a GitHub Actions run it also writes them to the job's
+summary. Like any provisional line, they never fail kitlint, so local
+development, the tests and every other CI job still run. The publish job in
+`app-ci.yml` refuses to publish an image while any such line remains, so an
+app with an unconfirmed hard decision never reaches a server. Remove the
+marker once a person has confirmed the decision, or change the decision.
 
 An htmx poll (`hx-trigger` with `every 30s`, or `load delay:` on an element
 that replaces itself) gets two warnings unless it meets two conditions.

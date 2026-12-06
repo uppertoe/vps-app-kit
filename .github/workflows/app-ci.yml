@@ -210,6 +210,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A hard-to-undo decision (the network, the data class, what leaves
+      # the server) that an unattended build marked provisional: HARD: waits
+      # for a person, so no image is published until the marker is gone.
+      # The pattern is kitlint's provisional pattern, and the kit's test
+      # TestPublishGate runs this script against a fixture app.
+      - id: hard
+        name: No hard-to-undo decision is waiting for a person
+        shell: bash
+        run: |
+          set -euo pipefail
+          hard="$(grep -rnE --include='*.go' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.html' --include='*.sql' \
+            --exclude-dir=.git --exclude-dir=vendor --exclude-dir=node_modules --exclude-dir=testdata \
+            '(^|[[:space:]#/*<!-])provisional:[[:space:]]*HARD:' . || true)"
+          if [[ -n "$hard" ]]; then
+            echo "::error title=Hard-to-undo decisions that nobody has confirmed::Do not deploy this app until a person has confirmed each of these decisions. The image was not published."
+            {
+              echo "## Hard-to-undo decisions that nobody has confirmed"
+              echo
+              echo "Do not deploy this app until a person has confirmed each of these decisions. The image was not published."
+              echo
+              while IFS= read -r line; do echo "- \`${line%%:*}:$(cut -d: -f2 <<<"$line")\`"; done <<<"$hard"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "Hard-to-undo decisions that nobody has confirmed. Do not deploy this app until a person has confirmed each of these decisions. The image was not published:"
+            printf '%s\n' "$hard"
+            exit 1
+          fi
       - id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

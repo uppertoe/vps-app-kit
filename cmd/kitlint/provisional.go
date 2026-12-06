@@ -32,7 +32,9 @@ var provisionalExt = map[string]bool{".go": true, ".md": true, ".yaml": true, ".
 //
 //	# provisional: HARD: personal, the narrowest class that fits the brief
 //
-// and the app must not be deployed until a person confirms it.
+// and the app must not be deployed until a person confirms it. The publish
+// job in app-ci.yml refuses to publish an image while such a line remains,
+// with the same pattern as provisionalRe (TestPublishGateMatchesKitlint).
 const hardPrefix = "HARD:"
 
 // checkProvisional lists every provisional decision as a warning, so that CI
@@ -80,8 +82,8 @@ func checkProvisional(root string, _ *manifest.Manifest) []finding {
 			pos := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), n)
 			if rest, ok := strings.CutPrefix(what, hardPrefix); ok {
 				hard = append(hard, finding{pos, "provisional-hard",
-					"A HARD-TO-UNDO DECISION HAS NOT BEEN CONFIRMED: " + strings.TrimSpace(rest) +
-						". Do not deploy the app until a person has confirmed it; then remove the marker or change the decision"})
+					"A hard-to-undo decision has not been confirmed: " + strings.TrimSuffix(strings.TrimSpace(rest), ".") +
+						". Do not deploy the app until a person has confirmed it, then remove the marker or change the decision."})
 				continue
 			}
 			out = append(out, finding{pos, "provisional",
