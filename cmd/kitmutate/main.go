@@ -13,6 +13,14 @@
 // table, has no check to
 // switch off, and is skipped.
 //
+// kitmutate also runs the tests once with
+// the signature check on the gateway's signed identity assertion switched
+// off (KIT_ASSERTION_DISABLE=signature), so that the verifier accepts a token
+// anyone signed. A matrix run with testkit.SignedIdentity sends every
+// admitted request again with a forged signature, so it must fail. A matrix
+// that runs on the identity headers alone never reaches the check, and the
+// run is reported as unused.
+//
 // With -ops, kitmutate also switches off each operation on each table in
 // turn, so that a matrix which catches a whole table switched off, but not
 // a missing check on one page, is caught as well:
@@ -79,14 +87,25 @@ type options struct {
 	ops                     bool
 }
 
-// mutation is one run: every check on a table, or one operation on it.
-type mutation struct{ table, op string }
+// mutation is one run: every check on a table, or one operation on it, or
+// the signature check on the signed identity assertion.
+type mutation struct {
+	table, op string
+	signature bool
+}
 
-func (m mutation) env() string {
-	if m.op == "" {
-		return m.table
+// signatureMutation switches off the assertion's signature check.
+var signatureMutation = mutation{table: "signed identity", op: "signature", signature: true}
+
+// env is the run's settings for the test binary.
+func (m mutation) env() []string {
+	switch {
+	case m.signature:
+		return []string{"KIT_OWNERSHIP_DISABLE=", "KIT_ASSERTION_DISABLE=signature"}
+	case m.op == "":
+		return []string{"KIT_OWNERSHIP_DISABLE=" + m.table, "KIT_ASSERTION_DISABLE="}
 	}
-	return m.table + ":" + m.op
+	return []string{"KIT_OWNERSHIP_DISABLE=" + m.table + ":" + m.op, "KIT_ASSERTION_DISABLE="}
 }
 
 func (m mutation) String() string {
@@ -106,6 +125,9 @@ func (m mutation) it() (string, string) {
 
 // what names the checks a mutation switches off, for a message.
 func (m mutation) what() string {
+	if m.signature {
+		return "the signature check on the signed identity assertion"
+	}
 	if m.op == "" {
 		return "the checks on " + m.table
 	}
@@ -214,7 +236,7 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 	return out
 }
 
-func goTest(o options, disable, report string) (string, error) {
+func goTest(o options, env []string, report string) (string, error) {
 	args := []string{"test", "-tags", Tag, "-count=1"}
 	if o.run != "" {
 		args = append(args, "-run", o.run)
@@ -222,7 +244,7 @@ func goTest(o options, disable, report string) (string, error) {
 	args = append(args, o.pkg)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = o.dir
-	cmd.Env = append(os.Environ(), "KIT_OWNERSHIP_DISABLE="+disable, "KIT_OWNERSHIP_REPORT="+report)
+	cmd.Env = append(append(os.Environ(), env...), "KIT_OWNERSHIP_REPORT="+report)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -278,6 +300,9 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 	case testErr != nil:
 		r.outcome = missed
 		r.message = outsideMatrix(m, out)
+	case len(report) == 0 && m.signature:
+		r.outcome = unused
+		r.message = "no test checked a signed identity assertion, so the matrix proves nothing about the signature check; build the app's router after testkit.SignedIdentity and pass the signer to testkit.Run"
 	case len(report) == 0 && m.op != "":
 		r.outcome = unused
 		r.message = fmt.Sprintf("no test reached %s; that is right when the app has no page that does it, and otherwise the page needs its row in the access matrix", m.what())
@@ -334,17 +359,16 @@ func mutate(o options, w io.Writer) ([]result, error) {
 	if err != nil {
 		return nil, err
 	}
-	list := mutations(m, o.ops)
-	if len(list) == 0 {
-		fmt.Fprintln(w, "kitmutate: app.yaml declares no records with a check to switch off; nothing to do")
-		return nil, nil
+	list := append(mutations(m, o.ops), signatureMutation)
+	if len(list) == 1 {
+		fmt.Fprintln(w, "kitmutate: app.yaml declares no records with a check to switch off, so only the signature check is switched off")
 	}
 	tmp, err := os.MkdirTemp("", "kitmutate-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	out, err := goTest(o, "", filepath.Join(tmp, "baseline"))
+	out, err := goTest(o, mutation{}.env(), filepath.Join(tmp, "baseline"))
 	if err != nil {
 		return nil, fmt.Errorf("the tests fail in the %s build with every check in place, so a failure under mutation would prove nothing:\n%s", Tag, out)
 	}

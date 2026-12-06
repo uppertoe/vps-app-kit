@@ -2,7 +2,7 @@
 title: Who can reach each page
 summary: The identity an app receives from the gateway, the five access levels a page can have, and the Caddy routes generated from the same list.
 weight: 1
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## The identity an app receives
@@ -27,6 +27,32 @@ session carries the card's label in place of an address and exactly one role.
 The kit reads such a card as a card, never as a person, and an app must never
 store the label as though it were an address. [Break-glass
 cards](../gateway/break-glass-cards.md) describes the cards themselves.
+
+## The signed identity
+
+The gateway also signs what it sends. Beside the three headers, Caddy passes
+the app a token that lasts a minute, signed with the gateway's key, whose
+claims repeat the headers and name the one app they are for. The server
+publishes the gateway's public keys in a file that both the gateway and each
+app read.
+
+An app that checks the token no longer relies on Caddy alone. A request that
+reaches the container without passing the gateway cannot carry a valid token,
+and a token issued for one app is refused by every other. The router checks
+the signature, the app's name, the token's lifetime and that every header
+equals its claim exactly, and refuses the request with 401 if any check fails.
+
+Each server moves through three settings. In off, the app ignores the token.
+In warn, the app checks every token and logs each failure, but still admits
+the request, so the server's owner can confirm that the gateway and every app
+agree before anyone is refused. In enforce, a failure refuses the request. The
+kit's default is off in this release, and the template will move to warn and
+then to enforce once real servers have run warn cleanly.
+
+The app accepts every key the file lists and reads the file again when it
+changes, so the gateway's key can be rotated without restarting any app. The
+next key is published beside the current one first, the gateway moves to it,
+and the old key is then removed.
 
 ## The five access levels
 

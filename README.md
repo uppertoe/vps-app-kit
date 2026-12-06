@@ -18,7 +18,7 @@ app should be built some other way.
 
 | Package | What it does |
 |---|---|
-| `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. The dev stand-in exists only in binaries built with `-tags dev`. |
+| `gateway` | Reads `Remote-Email`, `Remote-User` and `Remote-Roles` into an `Identity`. Refuses a repeated or malformed header. Verifies the gateway's signed identity assertion, `Remote-Assertion`, against the published keys. The dev stand-in exists only in binaries built with `-tags dev`. |
 | `access` | The five access levels a route can have, each matching one Caddy guard. |
 | `router` | Registers routes with their levels, enforces each level in the app as well as in Caddy, deletes identity headers on public and webhook routes, caps the requests answered at once with a fast 503 beyond it, and generates the app's `.caddy` snippet from the route list. |
 | `secure` | Content Security Policy with a per-response nonce and no `unsafe-eval` or `unsafe-inline`, the other security headers, the same-origin check on writes, body limits and `no-store` on signed-in pages. `ClientAddr` gives the visitor's address behind Caddy, and `Limiter` with `AddrKey` limits a public form by it. |
@@ -38,8 +38,8 @@ app should be built some other way.
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths. `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
-| `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person. |
-| `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn. |
+| `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
+| `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. |
 
 ## Access levels
 
@@ -127,6 +127,117 @@ b, err := d.JSON() // deploy/declaration.json, one line
 ```
 
 The template wires all of this up already. Start there rather than here.
+
+## Signed identity
+
+The gateway signs every identity it sends. Beside the `Remote-*` headers,
+Caddy passes the app `Remote-Assertion`, a token that lasts 60 seconds, signed
+with Ed25519, whose claims repeat the headers for one app. The headers alone
+are trustworthy only while Caddy is the sole way into the container. An app
+that checks the assertion refuses a forged identity even from a request that
+reached it some other way, because only the gateway holds the signing key.
+
+On every gated request the router checks that the request carries exactly one
+assertion, signed by a key in the published key set and naming that key. The
+assertion must be issued for this app, inside its lifetime with 30 seconds'
+allowance for clock difference, and its claims must equal `Remote-User`,
+`Remote-Email` and `Remote-Roles` byte for byte. An assertion issued for
+another app is refused, so a token captured from one app cannot be replayed
+against another. Once the assertion verifies, `id.Reader` says whether the
+gateway admitted a person, a network or a card.
+
+The app names itself to the router with `App`, the `name` in `app.yaml`, which
+is the audience the gateway signs:
+
+```go
+rt := router.New(router.Options{PublicOrigin: cfg.PublicURL, App: m.Name, Log: log, Deny: pages.Deny})
+```
+
+Two settings in the app's `.env` decide the rest.
+
+| Setting | Values | Default |
+|---|---|---|
+| `GATEWAY_ASSERTION` | `off`, `warn` or `enforce` | `off` |
+| `GATEWAY_SIGNING_KEYS_FILE` | The path of the mounted key set | `/etc/vps-auth/signing-keys.pub` |
+
+In `off` the app behaves as it did before the assertion existed. In `warn` it
+checks every assertion, logs each failure, and still admits the request on its
+headers. The log line names the path and the reason, never the token or the
+person, and each reason is logged at most once a minute with a count of the
+others. In `enforce` it refuses with 401 every gated request whose assertion
+is missing or fails any check. An app in `warn` or `enforce` refuses to start
+without `App`, and an app in `enforce` refuses to start when the key set does
+not load or lists no key.
+
+The key set is the gateway's `signing-keys.pub` in the server repo, one
+`kid x` line per key. The app's compose file mounts it read-only, beside the
+gateway's own copy:
+
+```yaml
+    environment:
+      - GATEWAY_ASSERTION=warn
+    volumes:
+      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro
+```
+
+### Moving a server to enforce
+
+The default stays `off` in this release, and the template will move to
+`warn` and then to `enforce` once real servers have run `warn` cleanly. Each
+server moves in three steps.
+
+1. Confirm that the gateway signs. Its start-up log says which key it signs
+   with and that `signing-keys.pub` lists it. If the gateway says it sends no
+   `Remote-Assertion`, generate its key first, as the gateway's README
+   describes.
+2. Mount the key set into the app, set `GATEWAY_ASSERTION=warn`, and deploy.
+   The app's start-up log reads `signed identity: warn` with the number of
+   keys it loaded.
+3. Watch the app's log for `signed identity: a gated request would be refused
+   in enforce mode`. Once a week of ordinary use has passed without one, set
+   `GATEWAY_ASSERTION=enforce` and deploy.
+
+If a warning names a missing assertion, the gateway is not signing or Caddy is
+not passing the header; check the gateway's start-up log and the guard
+snippets' version. If it names an unknown key, the app's copy of the key set
+is older than the gateway's key. If it names headers that differ, report it,
+because the gateway never sends headers that differ from what it signs.
+
+### Rotating the gateway's key
+
+The app accepts every key the file lists, and reads the file again when it
+changes, at most every five seconds, or within a second when an assertion
+names a key it does not know. A rotation therefore needs no restart of any
+app.
+
+1. Generate the next key and add its line to `signing-keys.pub` beside the
+   current one. Deploy, so every app accepts both.
+2. Move the gateway to the next key and deploy.
+3. Remove the old line once the gateway has signed with the new key for a few
+   minutes, and deploy.
+
+If the file stops parsing, the app keeps the keys it already loaded and logs
+an error until the file is fixed.
+
+### Claims added later
+
+The assertion's identity claims are bound to their headers through one table
+in `gateway/assertion.go`. A claim the assertion does not carry binds its
+header to empty. When the gateway signs the tenant, tenancy adds the row
+`{"tenant", "Remote-Tenant"}` there, and the tenant is then checked exactly as
+the address is, with nothing else to change. The verifier ignores claims it
+does not know, `uid` among them.
+
+### Testing with signed identity
+
+`testkit.SignedIdentity(t, m.Name)` makes a throwaway key, sets
+`GATEWAY_ASSERTION=enforce` for the rest of the test, and returns a signer.
+Call it before the app builds its router and pass the signer to `testkit.Run`
+as `Options.Signer`. Every request in the matrix then carries a valid
+assertion, and testkit sends each admitted request again five ways, each of
+which must be refused with 401: with no assertion, with a forged signature,
+with an assertion for another app, with an expired one, and with headers that
+differ from it.
 
 ### When the app is busy
 
@@ -835,6 +946,24 @@ oldSecret, salt)` to `New`. `Read` then accepts the older cookie once, writes
 the value in the kit's format and expires the older cookie. Remove the option
 and the old secret once the older cookie's lifetime has passed.
 
+## Upgrading from v0.11
+
+v0.12 adds signed identity. Nothing changes for an app until its server sets
+`GATEWAY_ASSERTION`, but an app adopts it in three steps so that its server
+can.
+
+1. Pass `App: m.Name` to `router.New`, and the app's logger as `Log`.
+2. Call `testkit.SignedIdentity` in the access matrix test and pass its signer
+   as `Options.Signer`, as the section on testing above shows.
+3. Add `GATEWAY_ASSERTION` and `GATEWAY_SIGNING_KEYS_FILE` to `.env.example`,
+   and the key set's mount to the compose file in `deploy/`.
+
+From this release kitgate runs every app in `enforce` against a gateway that
+signs. An app on an older kit ignores the setting and is tested on its headers
+alone. An app on this kit that does not pass `App` refuses to start under
+kitgate, and the start-up error says so. The public and webhook routes now
+also delete `Remote-Assertion` and `Remote-Reader`.
+
 ## Upgrading from v0.9
 
 v0.10 adds the `ownership` and `testkit` packages, `records` in `app.yaml`,
@@ -904,10 +1033,10 @@ repository. It runs the checks below.
 | Job | Checks | When |
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, govulncheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks | Every push and pull request |
-| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself | Every push and pull request |
+| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities | Every push and pull request |
 | `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
-| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
+| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
 
 `kitlint all` covers the code and templates, the app's direct dependencies (each declared in `app.yaml`, the kit neither replaced nor older than the workflow's minimum), the compose file's §5 block,
 `.env.example`, the design-docs contract, the vendored files (downloaded again

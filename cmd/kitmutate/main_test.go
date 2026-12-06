@@ -21,6 +21,17 @@ func e2e(t *testing.T) {
 	}
 }
 
+// tableRuns leaves out the signature run.
+func tableRuns(res []result) []result {
+	var out []result
+	for _, r := range res {
+		if !r.signature {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func outcomes(res []result) map[string]outcome {
 	out := map[string]outcome{}
 	for _, r := range res {
@@ -37,8 +48,8 @@ func TestMutationCatchesEachTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("%d tables, want drafts and notes", len(res))
+	if len(res) != 3 {
+		t.Fatalf("%d runs, want drafts, notes and the signature", len(res))
 	}
 	for _, r := range res {
 		if r.outcome != caught {
@@ -52,7 +63,7 @@ func TestMutationCatchesEachTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range res {
+	for _, r := range tableRuns(res) {
 		if r.outcome != missed || !strings.Contains(r.message, "no test reached") {
 			t.Errorf("%s was %s (%s) under tests that hold no matrix", r.mutation, r.outcome, r.message)
 		}
@@ -76,12 +87,15 @@ func TestMutationCatchesEachOperation(t *testing.T) {
 		// them may add a draft, so the create check is behind the guard.
 		"drafts create": guarded,
 		"notes":         caught, "notes edit": caught, "notes create": unused, "notes role": caught,
+		// The example app's matrix runs signed, so a forged signature is
+		// sent with every admitted request.
+		"signed identity signature": caught,
 	} {
 		if got[name] != want {
 			t.Errorf("%s was %s, want %s", name, got[name], want)
 		}
 	}
-	if len(got) != 9 {
+	if len(got) != 10 {
 		t.Errorf("%d runs: %v", len(got), got)
 	}
 }
@@ -102,7 +116,7 @@ func TestMutationGuardedByTheRoute(t *testing.T) {
 	}
 	for _, r := range res {
 		want := guarded
-		if r.op == "create" || r.op == "read" { // the app has no such page
+		if r.op == "create" || r.op == "read" || r.signature { // the app has no such page, or runs unsigned
 			want = unused
 		}
 		if r.outcome != want {
@@ -137,7 +151,7 @@ records:
 	}
 	var got []string
 	for _, mu := range mutations(m, true) {
-		got = append(got, mu.env())
+		got = append(got, strings.TrimPrefix(mu.env()[0], "KIT_OWNERSHIP_DISABLE="))
 	}
 	want := "drafts drafts:read drafts:list drafts:edit drafts:create ideas ideas:edit ideas:create ideas:role inbox inbox:read inbox:list inbox:edit inbox:role"
 	if strings.Join(got, " ") != want {

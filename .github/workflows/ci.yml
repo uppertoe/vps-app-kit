@@ -35,6 +35,10 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Fuzz the identity parser briefly
         run: go test -run '^$' -fuzz FuzzFromRequest -fuzztime 30s ./gateway/
+      - name: Fuzz the signed identity verifier briefly
+        run: go test -run '^$' -fuzz FuzzVerify -fuzztime 30s ./gateway/
+      - name: Fuzz the key set parser briefly
+        run: go test -run '^$' -fuzz FuzzParseKeySet -fuzztime 15s ./gateway/
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: govulncheck

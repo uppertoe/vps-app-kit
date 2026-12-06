@@ -6,12 +6,16 @@
 // On a gated route the router reads the identity headers, refuses the
 // request if they are missing, repeated or malformed, and refuses it again
 // unless the level admits the identity, whatever Caddy has already decided.
+// With GATEWAY_ASSERTION set, it also checks the gateway's signed identity
+// assertion: in warn mode it logs a failure, and in enforce mode it refuses
+// the request with 401 (see gateway.Verifier).
 // On a public or webhook route it deletes the identity headers before the
 // handler runs, so a handler there can never act on a forged identity.
 package router
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -60,6 +64,21 @@ type Options struct {
 	// busy answer names: "<AppName> has more requests than it can answer
 	// at the moment." Empty reads "This app".
 	AppName string
+	// App is the app's name as the gateway knows it: app.yaml's name, which
+	// the generated snippet passes to every import role guard and the
+	// gateway signs as the assertion's audience. It is required when
+	// GATEWAY_ASSERTION is warn or enforce.
+	App string
+	// Assertion checks the gateway's signed identity assertion on every
+	// gated request. Nil builds one from the environment with
+	// gateway.VerifierFromEnv(App): GATEWAY_ASSERTION (off, warn or
+	// enforce; default off) and GATEWAY_SIGNING_KEYS_FILE (default
+	// /etc/vps-auth/signing-keys.pub).
+	Assertion *gateway.Verifier
+	// Log receives the start-up line that names the assertion's mode, and
+	// the verifier's reports when Assertion is nil. Default slog.Default().
+	Log *slog.Logger
+
 	// Busy writes the busy page, as Deny writes the refusal page, with the
 	// sentence from BusyMessage. The router has already set Retry-After
 	// and Cache-Control: no-store, and the status is always 503 whatever
@@ -88,6 +107,8 @@ type Router struct {
 	sealed atomic.Bool
 	// shed bounds the requests answered at once; nil when switched off.
 	shed *shedder
+	// assert checks the signed identity assertion; its mode may be off.
+	assert *gateway.Verifier
 }
 
 // New returns a Router with /healthz already registered as public.
@@ -106,7 +127,23 @@ func New(opts Options) *Router {
 			http.Error(w, http.StatusText(status), status)
 		}
 	}
-	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts)}
+	if opts.Assertion == nil {
+		v, err := gateway.VerifierFromEnv(opts.App, opts.Log)
+		if err != nil {
+			panic("router: " + err.Error())
+		}
+		opts.Assertion = v
+	} else if opts.Assertion.Mode() != gateway.AssertionOff && opts.App != "" && opts.Assertion.App() != opts.App {
+		panic("router: Options.Assertion checks the audience " + opts.Assertion.App() + ", but Options.App is " + opts.App)
+	}
+	if m := opts.Assertion.Mode(); m != gateway.AssertionOff {
+		log := opts.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Info("signed identity: "+m.String(), "app", opts.Assertion.App(), "keys", len(opts.Assertion.KeyIDs()), "file", opts.Assertion.KeysFile())
+	}
+	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte("ok\n"))
@@ -198,6 +235,18 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 		if err != nil {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
+		}
+		if mode := rt.assert.Mode(); mode != gateway.AssertionOff && !id.Dev {
+			a, err := rt.assert.Verify(r)
+			switch {
+			case err == nil:
+				id.Reader = a.Reader
+			case mode == gateway.AssertionEnforce:
+				rt.opts.Deny(w, r, http.StatusUnauthorized)
+				return
+			default:
+				rt.assert.Report(r, err)
+			}
 		}
 		if !level.Allows(id) {
 			rt.opts.Deny(w, r, http.StatusForbidden)

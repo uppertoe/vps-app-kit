@@ -4,12 +4,19 @@
 // Caddy snippet from the image, renders the snippet with the scaffold's route
 // renderer (which also writes the app-roles manifest the gateway reads), then
 // starts the production Caddy with the gateway's guard snippets, the published
-// gateway image and the app. An administrator signs in and gives each role the
-// routes use to its own test person, as the gateway's admin pages do on a
-// server. Every person signs in for real, reading each one-time code from the
+// gateway image and the app. An administrator signs in, sets up an
+// authenticator with the gateway's setup code as the first administrator on a
+// server does, and gives each role the routes use to its own test person, as
+// the gateway's admin pages do on a server. Every person signs in for real, reading each one-time code from the
 // gateway's log, and requests every route. Each route must admit exactly the
 // holders of its role, and must refuse path variants, forged identity headers
 // and cross-site writes.
+//
+// The gateway signs every identity it sends, and the app runs with
+// GATEWAY_ASSERTION=enforce (or the mode -assertion names), so every admitted
+// request also proves that the app accepts the real gateway's signed
+// assertions; kitgate then goes round Caddy to check that the app refuses
+// forged ones (see signed.go).
 //
 //	kitgate -image app:ci
 //
@@ -42,14 +49,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	_ "modernc.org/sqlite"
 )
 
 // The versions under test. Renovate keeps the image digests current; the
 // guard snippets come from the gateway's repository at the commit named here.
 const (
-	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:36539a686dd4f2a27d01aa314d617fe09aa52c0d32a88bd73bafe68271d20b8d"
-	defaultGatewayRef   = "13305f307010e7f8c821eff5855d85567a8738d5"
+	defaultGatewayImage = "ghcr.io/uppertoe/vps-scaffold-auth:latest@sha256:72c29d9383344ad5359824214851385614540e7b5212c3547baa6379d2cf6806"
+	defaultGatewayRef   = "f4da8007ddf67120863883516c82d0fba4bcdfd6"
 	// The scaffold commit whose route renderer must accept the app's snippet,
 	// as the server repo's render will. Keep it at vps-base-template's main.
 	defaultScaffoldRef = "85c548dff82c68d3b7846afb316c017c63f72ec4"
@@ -74,6 +83,7 @@ var (
 	socatImage   = flag.String("socat-image", defaultSocatImage, "the TCP forwarder that stands for a network")
 	insidePort   = flag.Int("inside-port", 18444, "local port for requests from inside the test network")
 	keep         = flag.Bool("keep", false, "leave the stack running")
+	assertion    = flag.String("assertion", "enforce", "the app's GATEWAY_ASSERTION: off, warn or enforce")
 )
 
 func main() {
@@ -82,8 +92,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitgate: -image is required")
 		os.Exit(2)
 	}
-	t := &tester{}
-	err := t.run()
+	mode, err := gateway.ParseAssertionMode(*assertion)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "kitgate:", err)
+		os.Exit(2)
+	}
+	t := &tester{assertion: mode}
+	err = t.run()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kitgate:", err)
 	}
@@ -201,6 +216,7 @@ type tester struct {
 	memberGroups []string
 	network      bool       // a route is UserOrNetwork, so the stack has a network
 	dataKey      string     // the gateway's DATA_ENCRYPTION_KEY, hex
+	totpSetup    string     // the gateway's TOTP_SETUP_CODE
 	cardPages    []string   // from the snippet's scaffold-card-pages marker
 	cards        []cardSpec // the cards administer made
 	dir          string
@@ -210,6 +226,10 @@ type tester struct {
 	started      time.Time
 	checks       int
 	failures     []string
+	appPort      string                // the port the app listens on
+	assertion    gateway.AssertionMode // the app's GATEWAY_ASSERTION
+	key          signedid.Key          // the gateway's signing key
+	appChecks    bool                  // the app reported checking the assertion
 }
 
 // cardSpec is one break-glass card kitgate makes: the role it holds and the
@@ -291,6 +311,7 @@ func (t *tester) run() error {
 	t.appHost = site[1] + "." + domain
 	service := up[1]
 	t.service = service
+	t.appPort = up[2]
 	if mm := membersRe.FindStringSubmatch(snippet); mm != nil {
 		t.memberGroups = strings.Fields(mm[1])
 	}
@@ -304,6 +325,7 @@ func (t *tester) run() error {
 		}
 	}
 	t.dataKey = randHex(32)
+	t.totpSetup = randHex(16)
 
 	// Who to test as: one holder for each role the routes use, a signed-in
 	// person with no role in the app, and nobody at all.
@@ -361,6 +383,7 @@ func (t *tester) run() error {
 		return err
 	}
 	t.started = time.Now()
+	t.checkSigning()
 
 	t.testAnonymous()
 	if len(t.roles) > 0 || len(t.memberGroups) > 0 {
@@ -374,6 +397,7 @@ func (t *tester) run() error {
 	t.testNetwork()
 	t.testCards()
 	t.testMembers()
+	t.testBypass()
 	return nil
 }
 
@@ -399,6 +423,9 @@ func (t *tester) administer() error {
 		return err
 	}
 	authHost := "https://auth." + domain
+	if err := t.setUpAuthenticator(boss); err != nil {
+		return fmt.Errorf("setting up the administrator's authenticator: %w", err)
+	}
 	page, err := boss.b.do("GET", authHost+"/admin/groups/new", "", nil, nil)
 	if err != nil {
 		return err
@@ -810,14 +837,16 @@ func (t *tester) writeStack(snippet, service string) error {
 		}
 		nets += "  inside:\n    ipam:\n      config:\n        - subnet: " + insideSubnet + "\n"
 	}
+	authSign, authKeys, appSign, appKeys, keySet := t.signingEnv()
 	appRoles := t.appRoles
 	if appRoles == "" {
 		appRoles = "# The app declares no roles.\n"
 	}
 	files := map[string]string{
-		"auth.caddy":    t.authCaddy,
-		"app.caddy":     withGateway(snippet),
-		"app-roles.tsv": appRoles,
+		"auth.caddy":       t.authCaddy,
+		"app.caddy":        withGateway(snippet),
+		"app-roles.tsv":    appRoles,
+		"signing-keys.pub": keySet,
 		"Caddyfile": "{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\tauto_https disable_redirects\n}\n\n" +
 			"import /etc/caddy/auth.caddy\nimport /etc/caddy/app.caddy\n",
 		"compose.yml": fmt.Sprintf(`services:
@@ -846,7 +875,7 @@ func (t *tester) writeStack(snippet, service string) error {
     volumes:
       - auth_data:/data
       - ./app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
-    environment:
+%[18]s    environment:
       - DOMAIN=%[2]s
       - AUTH_PUBLIC_URL=https://auth.%[2]s
       - ALLOWED_EMAIL_DOMAINS=example.org,example.net
@@ -856,11 +885,12 @@ func (t *tester) writeStack(snippet, service string) error {
       - EMAIL_BACKEND=log
       - EMAIL_FROM=Sign-in <auth@%[2]s>
       - COOKIE_INSECURE=true
-      - TOTP_ENABLED=false
+      - TOTP_ENABLED=true
+      - TOTP_SETUP_CODE=%[22]s
       - OTP_LENGTH=8
       - RATELIMIT_PER_IP=200/15m
       - APP_ROLES_FILE=/etc/vps-auth/app-roles.tsv
-%[16]s%[8]s%[11]s    healthcheck:
+%[19]s%[16]s%[8]s%[11]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
@@ -874,9 +904,9 @@ func (t *tester) writeStack(snippet, service string) error {
     tmpfs: [/tmp]
     volumes:
       - app_data:/data
-    environment:
+%[20]s    environment:
       - PUBLIC_URL=https://%[10]s
-%[12]s%[13]s    healthcheck:
+%[21]s%[12]s%[13]s    healthcheck:
       test: ["CMD", "/app", "-healthcheck"]
       interval: 2s
       timeout: 2s
@@ -885,7 +915,8 @@ func (t *tester) writeStack(snippet, service string) error {
   auth_data:
   app_data:
 %[14]s`, *caddyImage, domain, *port, service, *gatewayImage, randHex(32), t.dataKey,
-			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door),
+			readers, *image, t.appHost, authNets, appMembers, appNets, nets, caddyNets, ranges, door,
+			authKeys, authSign, appKeys, appSign, t.totpSetup),
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {

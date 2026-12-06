@@ -18,7 +18,7 @@ func TestMutationCatchesAFlaggedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 1 || res[0].table != "recipes" || res[0].outcome != caught {
+	if res = tableRuns(res); len(res) != 1 || res[0].table != "recipes" || res[0].outcome != caught {
 		t.Fatalf("%+v, want recipes caught", res)
 	}
 	// Each operation alone: a flagged record that a reader may see anyway

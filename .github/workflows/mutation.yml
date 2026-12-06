@@ -12,6 +12,8 @@ on:
   pull_request:
     paths:
       - ownership/**
+      - gateway/assertion*.go
+      - internal/signedid/**
       - testkit/**
       - cmd/kitmutate/**
       - .github/workflows/mutation.yml

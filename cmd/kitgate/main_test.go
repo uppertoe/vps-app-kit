@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLevelsAndAdmission(t *testing.T) {
 	user := &person{email: "u@example.org", role: "user"}
@@ -47,5 +50,14 @@ func TestConcrete(t *testing.T) {
 		if got := concrete(in); got != want {
 			t.Errorf("concrete(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The RFC 6238 test vector for SHA-1 at 59 s, cut to six digits.
+func TestTOTPCode(t *testing.T) {
+	secret := "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" // "12345678901234567890" in base32
+	got, err := totpCode(secret, time.Unix(59, 0))
+	if err != nil || got != "287082" {
+		t.Fatalf("%q %v, want 287082", got, err)
 	}
 }
