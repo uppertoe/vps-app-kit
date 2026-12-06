@@ -71,7 +71,66 @@ func tableRefRe(table string) *regexp.Regexp {
 // proofMethods are the calls that show a function works through the
 // ownership package even where it holds the policy in a field or an
 // Unrestricted value in a variable.
-var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "Scope": true, "Grant": true, "CreateFor": true}
+var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "Scope": true, "Grant": true, "CreateFor": true}
+
+// aliasRe matches SQL that gives a table another name, such as
+// FROM requests r or JOIN requests AS r, and captures the name.
+func aliasRe(table string) *regexp.Regexp {
+	return regexp.MustCompile("(?i)\\b(?:from|join|update)\\s+[\"`\\[]?" + regexp.QuoteMeta(table) + "[\"`\\]]?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)")
+}
+
+// sqlWords are the words that may follow a table's name without naming it
+// again.
+var sqlWords = map[string]bool{
+	"where": true, "join": true, "left": true, "right": true, "inner": true, "outer": true, "cross": true, "full": true,
+	"natural": true, "on": true, "using": true, "set": true, "order": true, "group": true, "limit": true, "having": true,
+	"union": true, "except": true, "intersect": true, "window": true, "indexed": true, "not": true, "returning": true,
+	"offset": true, "values": true, "default": true,
+}
+
+// aliasFindings warns about SQL in fn that gives a table another name, when
+// fn takes that table's condition from Where: the condition names the
+// table's columns as "table"."column", which an alias hides from the query.
+func aliasFindings(fn *ast.FuncDecl, refs map[string]*regexp.Regexp, add func(ast.Node, string)) {
+	viaWhere := map[string]bool{}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Where" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if name, err := strconv.Unquote(lit.Value); err == nil && refs[name] != nil {
+				viaWhere[name] = true
+			}
+		}
+		return true
+	})
+	if len(viaWhere) == 0 {
+		return
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		sqlText, err := strconv.Unquote(lit.Value)
+		if err != nil || !sqlVerbRe.MatchString(sqlText) {
+			return true
+		}
+		for table := range viaWhere {
+			for _, m := range aliasRe(table).FindAllStringSubmatch(sqlText, -1) {
+				if alias := strings.ToLower(m[1]); !sqlWords[alias] && alias != table {
+					add(lit, fmt.Sprintf("this SQL calls %s %q, but the condition from Where(%q, ...) names the table as %q, so the query cannot see it; take the condition from WhereAs(%q, ..., %q), or drop the alias", table, alias, table, table, table, alias))
+				}
+			}
+		}
+		return true
+	})
+}
 
 func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
 	refs := map[string]*regexp.Regexp{}
@@ -167,6 +226,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp) []findi
 			}
 			return true
 		})
+		aliasFindings(fn, refs, add)
 		if proven {
 			continue
 		}

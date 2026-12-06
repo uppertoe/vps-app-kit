@@ -9,7 +9,8 @@
 // means the matrix would not notice if the app forgot its checks on that
 // table, and kitmutate fails.
 //
-// A table that is public for both reading and changing has no check to
+// A table that is public for both reading and changing, and is not a child
+// table, has no check to
 // switch off, and is skipped.
 //
 // With -ops, kitmutate also switches off each operation on each table in
@@ -22,6 +23,12 @@
 //	list    a list, a count or an export (ownership.Visible)
 //	role    the role in a role: or managed: mode, which every signed-in
 //	        person then counts as holding
+//	parent  a child table's link to its parent (child_of in app.yaml), so
+//	        that a child record is reached under its own rule alone,
+//	        whoever may reach the record it belongs to
+//
+// A child table that leaves a mode to its parent has no check of its own
+// for that mode, so only its parent link is switched off for it.
 //
 // Each run ends in one of four ways:
 //
@@ -64,7 +71,7 @@ const Tag = "ownership_mutate"
 const marker = "access matrix: "
 
 // Ops are the operations -ops switches off one at a time, in order.
-var Ops = []string{"read", "list", "edit", "create", "role"}
+var Ops = []string{"read", "list", "edit", "create", "role", "parent"}
 
 type options struct {
 	dir, manifest, pkg, run string
@@ -154,7 +161,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.Read != manifest.ModePublic || r.Change != manifest.ModePublic {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic {
 			out = append(out, r.Table)
 		}
 	}
@@ -171,9 +178,16 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 			continue
 		}
 		r, _ := m.RecordFor(table)
-		rk, _, _ := manifest.ParseMode(r.Read)
-		ck, _, _ := manifest.ParseMode(r.Change)
-		nk, _, _ := manifest.ParseMode(r.CreateMode())
+		// A mode a child table leaves to its parent has no check of its
+		// own, and reads here as public.
+		kind := func(mode string) string {
+			if r.Inherited(mode) {
+				return manifest.ModePublic
+			}
+			k, _, _ := manifest.ParseMode(mode)
+			return k
+		}
+		rk, ck, nk := kind(r.Read), kind(r.Change), kind(r.CreateMode())
 		roles := func(k string) bool { return k == manifest.ModeRole || k == manifest.ModeManaged }
 		for _, op := range Ops {
 			has := false
@@ -186,6 +200,8 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 				has = nk != manifest.ModePublic
 			case "role":
 				has = roles(rk) || roles(ck) || roles(nk)
+			case "parent":
+				has = r.IsChild()
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})
