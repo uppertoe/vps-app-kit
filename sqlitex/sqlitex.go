@@ -78,15 +78,16 @@ func OpenWith(path string, wrap func(driver.Driver) driver.Driver) (*sql.DB, err
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	var (
-		db  *sql.DB
-		err error
-	)
-	if wrap == nil {
-		db, err = sql.Open("sqlite", dsn(path))
-	} else {
-		db, err = openWrapped(dsn(path), wrap)
-	}
+	// Every database Open makes times its transactions (Counters); a
+	// caller's wrap goes outside the timer.
+	st := &txState{path: path}
+	db, err := openWrapped(dsn(path), func(d driver.Driver) driver.Driver {
+		var td driver.Driver = timingDriver{d: d, st: st}
+		if wrap != nil {
+			return wrap(td)
+		}
+		return td
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +104,7 @@ func OpenWith(path string, wrap func(driver.Driver) driver.Driver) (*sql.DB, err
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		_ = os.Chmod(p, 0o600)
 	}
+	opened.Store(db, st)
 	return db, nil
 }
 
@@ -210,39 +212,10 @@ func Stats(db *sql.DB) PoolStats {
 	}
 }
 
-// LogWaitsEvery logs, at each interval until ctx is done, how many queries
-// waited for the connection since the last interval and for how long in
-// total. It logs nothing for an interval in which no query waited. The
-// line carries counts and durations only, never a query or its arguments.
-//
-// A steady run of these lines means requests queue for the database: look
-// for a slow query, a long transaction, or a rows cursor held open.
+// LogWaitsEvery is the earlier name for LogEvery, which now reports busy
+// retries, slow transactions and the WAL's size as well as waits.
 func LogWaitsEvery(ctx context.Context, db *sql.DB, every time.Duration, log *slog.Logger) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	w := waitLog{prev: Stats(db)}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			w.tick(db, log)
-		}
-	}
-}
-
-type waitLog struct{ prev PoolStats }
-
-func (w *waitLog) tick(db *sql.DB, log *slog.Logger) {
-	cur := Stats(db)
-	n := cur.WaitCount - w.prev.WaitCount
-	d := cur.WaitDuration - w.prev.WaitDuration
-	w.prev = cur
-	if n <= 0 {
-		return
-	}
-	log.Warn("sqlite connection waits", "waits", n, "wait_ms", d.Milliseconds(),
-		"mean_wait_ms", (d / time.Duration(n)).Milliseconds(), "total_waits", cur.WaitCount, "in_use", cur.InUse)
+	LogEvery(ctx, db, every, log)
 }
 
 var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)

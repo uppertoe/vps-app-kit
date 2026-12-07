@@ -46,6 +46,9 @@ const retryAttempts = 4
 func RetryBusy(ctx context.Context, fn func() error) error {
 	var err error
 	for i := 0; i < retryAttempts; i++ {
+		if i > 0 {
+			busyRetries.Add(1)
+		}
 		if err = fn(); err == nil || !IsBusy(err) {
 			return err
 		}
