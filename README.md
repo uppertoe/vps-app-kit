@@ -414,7 +414,8 @@ settings without `MAIL_TRANSPORT=capture`, and settings the transport would
 refuse. An app that builds `mail.SMTP` itself is unchanged.
 
 `mail.NewQueue(queue, sender)` registers the `kit.mail` job and returns a
-`Mailer`. `Mailer.Send(ctx, msg)` checks the message in the request
+`Mailer`. `Mailer.Send(ctx, msg)`, or `Mailer.SendTx(ctx, tx, msg)` to queue
+it in the same transaction as the write that calls for it, checks the message in the request
 (including the capture transport's rules) and enqueues it, so the request
 never waits on the mail server. The job keeps the request's tenant, so
 expiring a tenant deletes its unsent mail and the message is sent as that

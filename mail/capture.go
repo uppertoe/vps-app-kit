@@ -102,6 +102,13 @@ func privateAddr(a netip.Addr) bool {
 // checkSettings checks Addr and Domain. Host names and the domain compare
 // without regard to case, as DNS does.
 func (c Capture) checkSettings() error {
+	// ASCII first: strings.ToLower maps the Kelvin sign to k and U+0130 to
+	// i, which would let a look-alike setting pass.
+	for _, v := range []string{c.Addr, c.Domain} {
+		if strings.IndexFunc(v, func(r rune) bool { return r > 0x7e || r <= ' ' }) >= 0 {
+			return refuse("the setting %q is not plain ASCII", v)
+		}
+	}
 	host, port, err := net.SplitHostPort(c.Addr)
 	if err != nil {
 		return refuse("the address %q is not host:port", c.Addr)
@@ -138,6 +145,29 @@ func checkDomain(d string) error {
 		}
 	}
 	return nil
+}
+
+// CheckContext is Check with the sending tenant's rule, which needs the
+// context: in an app that declares tenancy, a message with no tenant is
+// refused. Mailer.Send calls it in the request.
+func (c Capture) CheckContext(ctx context.Context, m Message) error {
+	if err := c.Check(m); err != nil {
+		return err
+	}
+	_, err := sendingTenant(ctx)
+	return err
+}
+
+// sendingTenant is the tenant to write in HeaderTenant, or a refusal.
+func sendingTenant(ctx context.Context) (string, error) {
+	id, _ := gateway.From(ctx)
+	if id.Tenant != "" && !gateway.ValidTenant(id.Tenant) {
+		return "", refuse("the tenant is not a tenant identifier")
+	}
+	if id.Tenant == "" && gateway.TenancyRequired() {
+		return "", refuse("the app declares tenancy, and the message is sent with no tenant")
+	}
+	return id.Tenant, nil
 }
 
 // Check applies the capture transport's rules to a message without sending
@@ -204,13 +234,18 @@ func (c Capture) Send(ctx context.Context, m Message) error {
 	if err := c.Check(m); err != nil {
 		return err
 	}
-	id, _ := gateway.From(ctx)
-	tenant := id.Tenant
-	if tenant != "" && !gateway.ValidTenant(tenant) {
-		return refuse("the tenant is not a tenant identifier")
+	tenant, err := sendingTenant(ctx)
+	if err != nil {
+		return err
 	}
-	if tenant == "" && gateway.TenancyRequired() {
-		return refuse("the app declares tenancy, and the message is sent with no tenant")
+	// A persona's address goes on the wire in lower case, as the listener
+	// matches it.
+	if strings.EqualFold(c.Domain, "demo.example.invalid") {
+		to := make([]mail.Address, len(m.To))
+		for i, a := range m.To {
+			to[i] = mail.Address{Name: a.Name, Address: strings.ToLower(a.Address)}
+		}
+		m.To = to
 	}
 	body, err := m.Bytes(time.Now())
 	if err != nil {
@@ -269,10 +304,11 @@ func (c Capture) Send(ctx context.Context, m Message) error {
 	return nil
 }
 
-// Permanent reports whether an error from sending is permanent: a 5xx SMTP
-// reply or a refusal by the capture transport. Anything else (a 4xx, a
-// network error) is temporary.
-func Permanent(err error) bool {
+// IsPermanent reports whether an error from sending is permanent: a 5xx
+// SMTP reply or a refusal by the capture transport. Anything else (a 4xx, a
+// network error) is temporary. (jobs.Permanent, by contrast, wraps an error
+// so that the queue does not retry it.)
+func IsPermanent(err error) bool {
 	var te *textproto.Error
 	if errors.As(err, &te) {
 		return te.Code >= 500

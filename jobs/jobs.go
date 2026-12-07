@@ -241,8 +241,8 @@ type enqueue struct {
 // failed, its payload is emptied; and every error it records or logs, at
 // every attempt, is only its class (temporary, permanent, panic or
 // interrupted), never the error's text, which can echo the payload. The
-// emptied bytes may stay in the database file's free pages until SQLite
-// reuses them; backups, made with VACUUM INTO, do not carry them.
+// payload is emptied with SQLite's secure delete on for that statement, so
+// the old bytes are overwritten rather than left in free pages.
 func Ephemeral() Option { return func(e *enqueue) { e.ephemeral = true } }
 
 // permanentError marks an error that retrying cannot cure.

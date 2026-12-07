@@ -3,6 +3,7 @@ package mail
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,12 @@ const JobKind = "kit.mail"
 // request rather than after it is queued.
 type Checker interface {
 	Check(m Message) error
+}
+
+// ContextChecker is a Checker whose rules also depend on the request, such
+// as the sending tenant. Mailer.Send prefers it to Check.
+type ContextChecker interface {
+	CheckContext(ctx context.Context, m Message) error
 }
 
 // Mailer sends messages through the job queue, so that a request never
@@ -47,13 +54,25 @@ func NewQueue(q *jobs.Queue, s Sender) *Mailer {
 // (package jobs), so expiring the tenant deletes its unsent mail, and the
 // message is sent as that tenant.
 func (m *Mailer) Send(ctx context.Context, msg Message) error {
+	return m.SendTx(ctx, nil, msg)
+}
+
+// SendTx is Send inside tx, so that the message is queued only if the
+// write that calls for it commits, such as a booking and its confirmation.
+// A nil tx is Send.
+func (m *Mailer) SendTx(ctx context.Context, tx *sql.Tx, msg Message) error {
 	if m == nil || m.q == nil || m.s == nil {
 		return errors.New("mail: the Mailer was not made with NewQueue")
 	}
 	if _, err := msg.Bytes(time.Now()); err != nil {
 		return err
 	}
-	if c, ok := m.s.(Checker); ok {
+	switch c := m.s.(type) {
+	case ContextChecker:
+		if err := c.CheckContext(ctx, msg); err != nil {
+			return err
+		}
+	case Checker:
 		if err := c.Check(msg); err != nil {
 			return err
 		}
@@ -65,7 +84,11 @@ func (m *Mailer) Send(ctx context.Context, msg Message) error {
 	if len(payload) > jobs.MaxPayload {
 		return fmt.Errorf("mail: the message is too large to queue (%d bytes of %d)", len(payload), jobs.MaxPayload)
 	}
-	_, _, err = m.q.Enqueue(ctx, JobKind, payload, jobs.Ephemeral())
+	if tx != nil {
+		_, _, err = m.q.EnqueueTx(ctx, tx, JobKind, payload, jobs.Ephemeral())
+	} else {
+		_, _, err = m.q.Enqueue(ctx, JobKind, payload, jobs.Ephemeral())
+	}
 	return err
 }
 
@@ -75,7 +98,7 @@ func (m *Mailer) handle(ctx context.Context, j jobs.Job) error {
 		return jobs.Permanent(errors.New("mail: the queued message is unreadable"))
 	}
 	if err := m.s.Send(ctx, msg); err != nil {
-		if Permanent(err) {
+		if IsPermanent(err) {
 			return jobs.Permanent(err)
 		}
 		return err
