@@ -112,6 +112,13 @@ guard snippets, the published gateway image and the app's own image. It
 renders the app's generated snippet with the scaffold's route renderer, as a
 server would, so a snippet the server would refuse fails here first.
 
+Before anything starts, kitgate compares the level each route declares with
+the app's access matrix. Each row of the matrix names the route its action
+requests, and kitgate fails a route whose level refuses someone the matrix
+allows, or admits someone the matrix refuses when a narrower level would do.
+The rest of kitgate proves that the gateway enforces each declared level, so
+this comparison is what catches a level declared for the wrong role.
+
 An administrator then signs in, sets up an authenticator with the gateway's
 setup code, and gives each role the app uses to its own test person, as the
 gateway's admin pages do on a server. kitgate signs in as

@@ -52,6 +52,29 @@ type Row struct {
 	Columns []string
 	// Line is the row's line in the file.
 	Line int
+	// Route is the route the action requests, as the router registers it,
+	// such as "GET /admin/report", from the table's Route column, or ""
+	// when the table has none. kitgate compares the access level the app
+	// declares for it with the row's cells.
+	Route string
+}
+
+// RouteHeader heads the column that names each action's route. It is never
+// read as a role column.
+const RouteHeader = "route"
+
+// routeCellRe is a route cell: a method, then a path that starts with /.
+var routeCellRe = regexp.MustCompile(`^([A-Z]+)\s+(/\S*)$`)
+
+// parseRouteCell reads a Route cell, with or without backticks, as
+// "METHOD /path".
+func parseRouteCell(c string) (string, bool) {
+	c = strings.TrimSpace(strings.Trim(strings.TrimSpace(c), "`"))
+	m := routeCellRe.FindStringSubmatch(strings.Join(strings.Fields(c), " "))
+	if m == nil {
+		return "", false
+	}
+	return m[1] + " " + m[2], true
 }
 
 // RolePrefix begins the key of a role column: a column headed by one of the
@@ -107,6 +130,14 @@ func columns(cells []string) []string {
 	var out []string
 	for _, c := range cells[1:] {
 		text := strings.Trim(c, "* ")
+		if strings.EqualFold(strings.Trim(text, "` "), RouteHeader) {
+			if seen[RouteHeader] {
+				return nil
+			}
+			seen[RouteHeader] = true
+			out = append(out, RouteHeader)
+			continue
+		}
 		k := headers[strings.ToLower(text)]
 		if m := tickRe.FindStringSubmatch(text); m != nil && isKey(m[1]) {
 			k = m[1]
@@ -173,13 +204,22 @@ func ParseMatrix(src string) (*Matrix, error) {
 				bad(n, "the first cell must say what the action is and carry its id in backticks, such as `draft.read`")
 				continue
 			}
-			row := Row{ID: ids[0][1], Text: cells[0], Cells: map[string]Cell{}, Columns: cols, Line: n}
+			row := Row{ID: ids[0][1], Text: cells[0], Cells: map[string]Cell{}, Columns: identityColumns(cols), Line: n}
 			if prev, ok := seen[row.ID]; ok {
 				bad(n, "the id `%s` is already used on line %d", row.ID, prev)
 				continue
 			}
 			seen[row.ID] = n
 			for j, c := range cells[1:] {
+				if cols[j] == RouteHeader {
+					r, ok := parseRouteCell(c)
+					if !ok {
+						bad(n, "the Route cell of `%s` reads %q; write the method and the path as the router registers them, such as `GET /notes`", row.ID, c)
+						continue
+					}
+					row.Route = r
+					continue
+				}
 				v, ok := cellWords[strings.Join(strings.Fields(strings.ToLower(strings.Trim(c, "* "))), " ")]
 				if !ok {
 					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, flagged or own or flagged", cols[j], row.ID, c)
@@ -195,6 +235,27 @@ func ParseMatrix(src string) (*Matrix, error) {
 		errs = append(errs, errors.New("access-matrix.md holds no matrix: a table whose header names the action and the identities (Owner, Another person, Not signed in, Network, Break-glass card), with Administrator or a column for each of the app's privileged roles"))
 	}
 	return m, errors.Join(errs...)
+}
+
+// identityColumns is cols without the Route column.
+func identityColumns(cols []string) []string {
+	out := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if c != RouteHeader {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// HasRoutes reports whether every row names its route.
+func (m *Matrix) HasRoutes() bool {
+	for _, r := range m.Rows {
+		if r.Route == "" {
+			return false
+		}
+	}
+	return len(m.Rows) > 0
 }
 
 // LoadMatrix reads and parses the matrix file.
