@@ -1251,7 +1251,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.17.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.18.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
@@ -1524,8 +1524,10 @@ release of the same name. Four steps fall to the person releasing.
    says which value to change.
 3. Publish the release on the merged commit, and let GitHub create the tag:
    `gh release create vX.Y.Z --target <merge commit> --title vX.Y.Z --notes-file notes.md`.
-   GitHub cuts the tag, so nobody's own signing key is needed, and the
-   release names the commit it was cut from.
+   The pull request is squash-merged, so the commit is signed by GitHub, and
+   no other pull request to the kit merges in between. GitHub cuts the tag,
+   so nobody's own signing key is needed, and the release names the commit
+   it was cut from.
 4. The `Release guard` workflow runs the same script on the tag push. A red
    run on the tag means the release was cut with a `KIT_TOOLS` that does not
    match it, so apps pinning the workflow at that commit would run an older

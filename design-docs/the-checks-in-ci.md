@@ -173,4 +173,4 @@ version that the workflow names, and a mismatch turns the tag's run red, so
 the next patch release corrects it. Every change to the kit is
 reviewed before it merges. A release is a GitHub release on a GitHub-signed
 squash-merge commit, cut with `gh release create`, so no maintainer's own
-key is needed; RELEASING.md gives the steps.
+key is needed; the README's "Cutting a release" gives the steps.
