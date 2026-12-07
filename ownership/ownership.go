@@ -373,7 +373,10 @@ func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // the probe is never kept
 	const probe = "kit_tenant_collation_probe"
-	if _, err := tx.ExecContext(ctx, `CREATE INDEX `+q(probe)+` ON `+q(tbl)+`(`+q(col)+`)`); err != nil {
+	// WHERE 0 makes the index partial and empty, so building it reads no
+	// rows and holds the write lock only for a moment, even on a large
+	// table while another release shares the database.
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX `+q(probe)+` ON `+q(tbl)+`(`+q(col)+`) WHERE 0`); err != nil {
 		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
 	}
 	var coll string
