@@ -86,7 +86,7 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"card_pages":["/board"],"card_roles":["emergency"],"data_class":"personal",` +
+	want := `{"card_pages":["/board"],"card_roles":["emergency"],"data_class":"personal","hard_unconfirmed":[],` +
 		`"members":["consultants","registrars"],"name":"notes","network":["/board","/ward/*"],` +
 		`"outbound":["a.example.org","api.example.org"],` +
 		`"public":[{"path":"/","reason":"the landing page"},{"path":"/healthz","reason":"container health check"},` +
@@ -137,8 +137,8 @@ func TestEmptyListsNotNull(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if len(back) != 12 {
-		t.Fatalf("expected 12 fields, got %d: %s", len(back), b)
+	if len(back) != 13 {
+		t.Fatalf("expected 13 fields, got %d: %s", len(back), b)
 	}
 }
 
@@ -199,13 +199,30 @@ func TestHardUnconfirmed(t *testing.T) {
 	write("design-docs/_index.md", "## Decisions\n\n5. personal, because the app keeps names\n")
 	d, _ = Build(m, rt)
 	b, _ = d.JSON()
-	if d.HardUnconfirmed != nil || bytes.Contains(b, []byte("hard_unconfirmed")) {
-		t.Fatalf("the field is present with nothing waiting: %s", b)
+	if !bytes.Contains(b, []byte(`"hard_unconfirmed":[]`)) {
+		t.Fatalf("the field must be written as [] with nothing waiting: %s", b)
+	}
+
+	// BuildIn reads the root it is given, whatever the working directory.
+	t.Chdir(t.TempDir())
+	write("app.yaml", appYAML)
+	d, err = BuildIn(dir, m, rt)
+	if err != nil || len(d.HardUnconfirmed) != 0 {
+		t.Fatalf("BuildIn(dir) = %q, %v", d.HardUnconfirmed, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(appYAML+"# provisional: HARD: health\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = BuildIn(dir, m, rt); strings.Join(d.HardUnconfirmed, "|") != "app.yaml: health" {
+		t.Fatalf("BuildIn(dir) = %q", d.HardUnconfirmed)
+	}
+	if _, err := BuildIn(t.TempDir(), m, rt); err == nil {
+		t.Fatal("BuildIn accepted a directory with no app.yaml")
 	}
 }
 
 // Outside an app's root, such as in a library's own tests, Build reads no
-// files.
+// files and writes an empty list.
 func TestHardUnconfirmedOnlyInAppRoot(t *testing.T) {
 	m, rt := build(t)
 	dir := t.TempDir()
@@ -214,7 +231,7 @@ func TestHardUnconfirmedOnlyInAppRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := Build(m, rt)
-	if d.HardUnconfirmed != nil {
+	if d.HardUnconfirmed == nil || len(d.HardUnconfirmed) != 0 {
 		t.Fatalf("HardUnconfirmed = %q outside an app root", d.HardUnconfirmed)
 	}
 }
@@ -236,7 +253,7 @@ func TestUnconfirmedLimits(t *testing.T) {
 			t.Fatalf("item out of bounds: %d bytes %q", len(s), s[:20])
 		}
 	}
-	if Unconfirmed(nil) != nil {
-		t.Fatal("no decisions must give nil, so the field is left out")
+	if u := Unconfirmed(nil); u == nil || len(u) != 0 {
+		t.Fatal("no decisions must give an empty list, written as []")
 	}
 }

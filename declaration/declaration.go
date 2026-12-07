@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -60,10 +61,11 @@ type Declaration struct {
 	DataClass string `json:"data_class"`
 	// HardUnconfirmed are the hard-to-undo decisions still marked
 	// provisional: HARD: in the app's source, each as "file: decision". A
-	// server refuses an image whose declaration lists any. The field is left
-	// out when there are none, so the declaration of an app with nothing
-	// waiting is the same as before the field existed.
-	HardUnconfirmed []string `json:"hard_unconfirmed,omitempty"`
+	// server refuses an image whose declaration lists any. The field is
+	// always written, as [] when nothing waits, and a server requires it, so
+	// a declaration from a kit that could not list these decisions is not
+	// mistaken for one with nothing waiting.
+	HardUnconfirmed []string `json:"hard_unconfirmed"`
 	// Members are the gateway groups whose members the app reads.
 	Members []string `json:"members"`
 	// Name is the app's folder and service name in the server repo.
@@ -105,18 +107,31 @@ func Site(m *manifest.Manifest) router.Site {
 // refuses an app whose Caddy snippet could not be generated, so that a
 // declaration exists only for an app the server could run.
 //
-// When the working directory is the app's root (it holds app.yaml), as it is
-// under make generate and kitlint, Build also lists the hard-to-undo
-// decisions still marked provisional (HardUnconfirmed), so that every app on
-// this kit carries them without a change to its own code.
+// Build reads the hard-to-undo decisions still marked provisional
+// (HardUnconfirmed) from the working directory when it is the app's root (it
+// holds app.yaml), as it is under make generate and kitlint, so that every
+// app on this kit carries them without a change to its own code. BuildIn
+// names the root instead.
 func Build(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
+	if _, err := os.Stat("app.yaml"); err == nil {
+		return BuildIn(".", m, rt)
+	}
+	return assemble(m, rt)
+}
+
+// BuildIn is Build for the app whose source is under root: it lists the
+// hard-to-undo decisions still marked provisional there. It refuses a root
+// that holds no app.yaml, so that a declaration is never built from the
+// wrong directory with nothing listed.
+func BuildIn(root string, m *manifest.Manifest, rt *router.Router) (Declaration, error) {
+	if _, err := os.Stat(filepath.Join(root, "app.yaml")); err != nil {
+		return Declaration{}, fmt.Errorf("declaration: %s is not the app's root: %w", root, err)
+	}
 	d, err := assemble(m, rt)
 	if err != nil {
 		return d, err
 	}
-	if _, err := os.Stat("app.yaml"); err == nil {
-		d.HardUnconfirmed = Unconfirmed(provisional.Hard("."))
-	}
+	d.HardUnconfirmed = Unconfirmed(provisional.Hard(root))
 	return d, nil
 }
 
@@ -132,9 +147,9 @@ const (
 // Unconfirmed returns the declaration's list for the hard-to-undo decisions
 // in hard: one "file: decision" item each, cut to MaxUnconfirmedText bytes
 // on a rune boundary, with control characters removed, and at most
-// MaxUnconfirmed items. It returns nil for none.
+// MaxUnconfirmed items. It returns an empty list for none.
 func Unconfirmed(hard []provisional.Decision) []string {
-	var out []string
+	out := []string{}
 	for i, h := range hard {
 		if i == MaxUnconfirmed-1 && len(hard) > MaxUnconfirmed {
 			out = append(out, fmt.Sprintf("and %d more", len(hard)-i))
@@ -165,7 +180,7 @@ func assemble(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
 	d := Declaration{
 		CardPages: []string{}, CardRoles: []string{}, Members: []string{}, Network: []string{},
 		Outbound: []string{}, Public: []Route{}, Roles: []string{}, Webhooks: []Route{},
-		DataClass: string(m.DataClass), Name: m.Name, Schema: Schema,
+		DataClass: string(m.DataClass), Name: m.Name, Schema: Schema, HardUnconfirmed: []string{},
 	}
 	for _, r := range m.Roles {
 		if r.Card {
