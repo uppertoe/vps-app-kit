@@ -1109,7 +1109,7 @@ it has merged.
 
 When an app adopts the check, a migration that has already run on a server
 and destroyed data cannot gain the marker. Set `MigrationOptions.From` to the
-first migration to check, once, and never move it. If the app has never been
+number after the newest migration, such as `"0003"`, once, and never move it. If the app has never been
 deployed, change the migration that made the table instead of adding one
 that drops it.
 

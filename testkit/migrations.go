@@ -27,10 +27,12 @@ type MigrationOptions struct {
 	// next runs. db holds the schema the migrations in applied built, in
 	// order. testkit's generated rows are added after.
 	Seed func(t *testing.T, db *sql.DB, applied []string, next string)
-	// From names the first migration checked, such as "0004_x.sql". The
-	// migrations before it still run, but are not checked, because they ran
-	// on a server before the app adopted the check. Set it once, when the
-	// app adopts the check, and never move it. Default: every migration.
+	// From is the first migration checked, by name or number, such as
+	// "0004" or "0004_x.sql": migrations whose names sort before it still
+	// run, but are not checked, because they ran on a server before the app
+	// adopted the check. Set it once, when the app adopts the check, to the
+	// number after its newest migration, and never move it. Default: every
+	// migration.
 	From string
 	// Decisions is the file that records each migration allowed to destroy
 	// data, such as "../../design-docs/_index.md", the app's decisions log.
@@ -94,15 +96,6 @@ func Migrations(t *testing.T, fsys fs.FS, o MigrationOptions) {
 		}
 	}
 	sort.Strings(names)
-	if o.From != "" {
-		found := false
-		for _, n := range names {
-			found = found || n == o.From
-		}
-		if !found {
-			t.Fatalf("migrations: From names %s, which is not a migration", o.From)
-		}
-	}
 	files := map[string][]byte{}
 	for _, n := range names {
 		b, err := fs.ReadFile(fsys, n)
@@ -111,12 +104,8 @@ func Migrations(t *testing.T, fsys fs.FS, o MigrationOptions) {
 		}
 		files[n] = b
 	}
-	checking := o.From == ""
 	for i, n := range names {
-		if n == o.From {
-			checking = true
-		}
-		if !checking {
+		if n < o.From {
 			continue
 		}
 		checkMigration(t, files, names[:i], n, o)
