@@ -1,0 +1,16 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+tenancy:
+  label: Workspace
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    tenant: workspace
+    read: managed:admin
+    change: managed:admin

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	"github.com/uppertoe/vps-app-kit/manifest"
@@ -98,7 +99,12 @@ func newRouter(t *testing.T, mode gateway.AssertionMode, k signedid.Key, log *sl
 	if err != nil {
 		t.Fatal(err)
 	}
-	return router.New(router.Options{PublicOrigin: origin, App: app, Assertion: v, Log: log})
+	// An app with workspaces gives the router its device Jar (workspaces C3).
+	jar, err := device.NewJar("0123456789abcdef0123456789abcdef-c1reviewer", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return router.New(router.Options{PublicOrigin: origin, App: app, Assertion: v, Log: log, Jar: jar})
 }
 
 // echo answers with the identity's tenant and whatever Remote-Tenant the

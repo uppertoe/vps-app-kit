@@ -128,6 +128,11 @@ func describe(who gateway.Identity) string {
 		name = "a break-glass card"
 	case who.Named():
 		name = who.Email
+		// The same address in another workspace is another account, so
+		// the report names the workspace too.
+		if who.Tenant != "" {
+			name += " in " + who.Tenant
+		}
 	case len(who.Roles) > 0:
 		name = "the network"
 	}

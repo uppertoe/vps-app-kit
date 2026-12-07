@@ -72,3 +72,21 @@ func TestOwnershipVisibleUnderIsForReading(t *testing.T) {
 		t.Fatalf("want one warning, in rewrite:\n%s", all)
 	}
 }
+
+// A Network or card cell other than no in a tenanted matrix is a failure,
+// not a warning.
+func TestWorkspaceMatrixCellsFail(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "app.yaml", "name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\ntenancy:\n  label: Workspace\nrecords:\n  - table: notes\n    label: Notes\n    owner: author_email\n    tenant: workspace\n    read: private\n    change: private\n")
+	write(t, root, "design-docs/access-matrix.md", "# Access matrix\n\n| Action | Owner | Another person | Administrator | Another tenant | Not signed in | Network | Break-glass card |\n|---|---|---|---|---|---|---|---|\n| Notes `note.list` | own | own | own | no | no | yes | no |\n")
+	fs, _, err := lintAll(root, options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fs {
+		if f.rule == "workspaces" {
+			return
+		}
+	}
+	t.Errorf("no workspaces failure among %v", fs)
+}

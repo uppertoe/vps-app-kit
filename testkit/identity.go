@@ -48,6 +48,11 @@ const (
 	// otherwise, and every cell in it reads no: nothing the outsider does
 	// reaches a record of the tenant the other identities share.
 	Outsider = "outsider"
+	// OwnerElsewhere is the Owner's own address and roles in another
+	// tenant, for an app whose app.yaml declares tenancy: the same address
+	// in another workspace is another account. It has no column; testkit.Run
+	// checks it on every row as though its cell read no.
+	OwnerElsewhere = "owner-in-another-tenant"
 )
 
 // The tenants the fixture identities act in, for an app that declares

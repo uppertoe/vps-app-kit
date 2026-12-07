@@ -6,6 +6,13 @@
 // parses the body, refuses a stale timestamp where the scheme carries one,
 // and refuses a replayed delivery. Every refusal gets the same response, and
 // refusals are rate limited.
+//
+// In an app with workspaces a delivery carries no identity and no
+// workspace, and no tenant claim ever reaches it. The handler finds the
+// workspace a delivery belongs to through the app's own verified means,
+// such as the sender's signature or a stored mapping from the sender's key
+// to a workspace, and acts through ownership.Unrestricted's ScopeIn,
+// GrantIn and CreateForTenant with that workspace.
 package webhook
 
 import (

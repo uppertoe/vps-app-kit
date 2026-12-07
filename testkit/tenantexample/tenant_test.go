@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
@@ -87,7 +88,13 @@ func TestTenantMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := router.New(router.Options{PublicOrigin: origin, App: "example", Assertion: verifier})
+	// An app with workspaces gives the router its device Jar, which ends
+	// the browser's cookies when the workspace changes.
+	jar, err := device.NewJar("0123456789abcdef0123456789abcdef-example", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := router.New(router.Options{PublicOrigin: origin, App: "example", Assertion: verifier, Jar: jar})
 	list := func(table string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			sc, err := own.Visible(r.Context(), table)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/gateway"
 )
 
 // Site describes where the app is served, for the generated snippet.
@@ -187,6 +188,17 @@ func (rt *Router) Caddy(site Site) (string, error) {
 	if err := rt.checkCardPages(site.CardPages, matches); err != nil {
 		return "", err
 	}
+	tenanted := gateway.TenancyRequired()
+	if tenanted {
+		if len(site.CardPages) > 0 || len(cardRoles) > 0 {
+			return "", fmt.Errorf("router: an app with workspaces admits only signed-in members of a workspace, so it declares no card roles or card pages; a break-glass card belongs to no workspace")
+		}
+		for _, m := range matches {
+			if m.level.AdmitsCards() {
+				return "", fmt.Errorf("router: %s is %s, but an app with workspaces admits only signed-in members of a workspace; a network or a break-glass card belongs to none", m.from[0], m.level)
+			}
+		}
+	}
 	if !gated {
 		w(0, "# scaffold-lint: public -- "+strings.Join(reasons, "; "))
 	} else {
@@ -201,6 +213,12 @@ func (rt *Router) Caddy(site Site) (string, error) {
 				return "", fmt.Errorf("router: Options.App is %q but the site is named %q; both must be app.yaml's name, which the gateway signs as the audience", rt.opts.App, site.Name)
 			}
 			w(0, "# scaffold-signed-identity -- checks the gateway's signed identity on gated requests")
+		}
+		if tenanted {
+			// The server's route renderer turns this into the gateway's
+			// @tenant line, so the gateway signs the person's workspace in
+			// the identity note for this app alone.
+			w(0, "# scaffold-tenant -- signs the workspace in the identity note")
 		}
 		if site.Label != "" {
 			if strings.ContainsAny(site.Label, "\"{}\r\n") {

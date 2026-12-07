@@ -227,6 +227,10 @@ func ParseMatrix(src string) (*Matrix, error) {
 					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, flagged or own or flagged", cols[j], row.ID, c)
 					continue
 				}
+				if (cols[j] == Network || cols[j] == Card) && v != No && tenantedCols(cols) {
+					bad(n, "the %s cell of `%s` reads %q; it must read no, because an app with workspaces (its matrix has an Another tenant column) admits only signed-in members of a workspace, and a network or a break-glass card belongs to none", cols[j], row.ID, c)
+					continue
+				}
 				if cols[j] == Outsider && v != No {
 					bad(n, "the Another tenant cell of `%s` reads %q; it must read no, because no page reaches another tenant's records (the only way across is ownership.Unrestricted, whose reason is published)", row.ID, c)
 					continue
@@ -241,6 +245,17 @@ func ParseMatrix(src string) (*Matrix, error) {
 		errs = append(errs, errors.New("access-matrix.md holds no matrix: a table whose header names the action and the identities (Owner, Another person, Not signed in, Network, Break-glass card), with Administrator or a column for each of the app's privileged roles"))
 	}
 	return m, errors.Join(errs...)
+}
+
+// tenantedCols reports whether the header has the Another tenant column,
+// which an app with workspaces carries and testkit.Run requires of it.
+func tenantedCols(cols []string) bool {
+	for _, c := range cols {
+		if c == Outsider {
+			return true
+		}
+	}
+	return false
 }
 
 // identityColumns is cols without the Route column.

@@ -72,6 +72,15 @@ func TestRemoteTenantHeaderIsDeletedAndIgnoredOnGatedRoutes(t *testing.T) {
 			r.Header.Add(gateway.HeaderTenant, h)
 		}
 		w := serve(rt, r)
+		if c.claim == "" {
+			// Workspaces C2: with no claim the request names no
+			// workspace, and an app with workspaces refuses it, whatever
+			// the header says.
+			if w.Code != 401 {
+				t.Errorf("%s: %d, want 401: no claim names no workspace, whatever the header says", c.name, w.Code)
+			}
+			continue
+		}
 		if w.Code != 200 {
 			t.Errorf("%s: %d; a Remote-Tenant header must be ignored, not compared", c.name, w.Code)
 			continue
@@ -197,7 +206,9 @@ func TestTenantClaimIsReadByItsExactNameOnly(t *testing.T) {
 		{"exact and title-case", with(`,"tenant":"alpha","Tenant":"beta"`), []int{200, 401}, "alpha"},
 		{"title-case and exact", with(`,"Tenant":"beta","tenant":"alpha"`), []int{200, 401}, "alpha"},
 		{"two exact members", with(`,"tenant":"alpha","tenant":"beta"`), []int{401}, ""},
-		{"tenant in an unknown nested claim", with(`,"ext":{"tenant":"beta"}`), []int{200}, ""},
+		// Workspaces C2: a nested member is no tenant claim, so the
+		// request names no workspace and is refused.
+		{"tenant in an unknown nested claim", with(`,"ext":{"tenant":"beta"}`), []int{401}, ""},
 	} {
 		r := signed(k, "GET", "/mine", ann, "user", "")
 		r.Header.Set(gateway.HeaderAssertion, mint(k, c.body))

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	"github.com/uppertoe/vps-app-kit/webhook"
@@ -623,7 +624,11 @@ func TestTenancyFollowsTheManifest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v})
+		jar, err := device.NewJar("0123456789abcdef0123456789abcdef-router", origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v, Jar: jar})
 		var out sent
 		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 			id, _ := gateway.From(r.Context())
@@ -663,8 +668,10 @@ func TestTenancyFollowsTheManifest(t *testing.T) {
 			if got := send(enf, "ws-a", h...); got.code != 200 || got.tenant != "ws-a" || got.hdr != "" || got.public != "" {
 				t.Errorf("claim ws-a with Remote-Tenant %q: %+v; want 200, ws-a and no header", h, got)
 			}
-			if got := send(enf, "", h...); got.code != 200 || got.tenant != "" || got.hdr != "" {
-				t.Errorf("no claim with Remote-Tenant %q: %+v; want 200 and no tenant", h, got)
+			// No claim names no workspace, and an app with workspaces
+			// admits only members of one, whatever the header says.
+			if got := send(enf, "", h...); got.code != 401 || got.tenant != "" || got.hdr != "" {
+				t.Errorf("no claim with Remote-Tenant %q: %+v; want 401", h, got)
 			}
 		}
 		// A claim that is not a tenant identifier is refused.

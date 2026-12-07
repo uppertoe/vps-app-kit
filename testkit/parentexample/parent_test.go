@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
@@ -222,7 +223,13 @@ func TestParentApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &app{db: db, own: own}
-	rt := router.New(router.Options{PublicOrigin: origin, App: "example", Assertion: verifier})
+	// An app with workspaces gives the router its device Jar, which ends
+	// the browser's cookies when the workspace changes.
+	jar, err := device.NewJar("0123456789abcdef0123456789abcdef-example", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := router.New(router.Options{PublicOrigin: origin, App: "example", Assertion: verifier, Jar: jar})
 	user := access.Role("user")
 	rt.HandleFunc("GET /requests", user, a.list)
 	rt.HandleFunc("POST /requests", user, a.add)

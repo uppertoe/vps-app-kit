@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
@@ -36,7 +37,12 @@ func appRouter(t *testing.T) *router.Router {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := router.New(router.Options{PublicOrigin: origin, App: "lifedemo", Assertion: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// An app with workspaces gives the router its device Jar (workspaces C3).
+	jar, err := device.NewJar("0123456789abcdef0123456789abcdef-c4reviewer", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := router.New(router.Options{PublicOrigin: origin, App: "lifedemo", Assertion: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Jar: jar})
 	rt.HandleFunc("/", access.Public("catch-all page"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"tenant":"app-router","tables":{},"total":0}`)

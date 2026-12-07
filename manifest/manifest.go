@@ -535,6 +535,17 @@ func (m *Manifest) validateTenancy(bad func(string, ...any)) {
 		if len(m.Records) == 0 {
 			bad("tenancy is declared, but records declares no table to keep apart")
 		}
+		// An app with workspaces admits only signed-in members of a
+		// workspace, and a break-glass card or a network names nobody, so
+		// it belongs to no workspace.
+		for i, r := range m.Roles {
+			if r.Card {
+				bad("roles[%d]: %s is a card role, but an app with workspaces admits only signed-in members of a workspace, and a break-glass card belongs to none", i, r.Name)
+			}
+		}
+		if len(m.CardPages) > 0 {
+			bad("card_pages: an app with workspaces admits only signed-in members of a workspace, and a break-glass card belongs to none, so it lists no card pages")
+		}
 	}
 	for i, r := range m.Records {
 		where := fmt.Sprintf("records[%d]", i)

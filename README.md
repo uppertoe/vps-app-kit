@@ -817,9 +817,57 @@ gateway's signed assertion, verified with its published key. The router
 reads the claim only once `ownership.New` has loaded an `app.yaml` that
 declares tenancy, so there is nothing to set by hand, and an app without
 tenancy never reads it. A `Remote-Tenant` header is deleted on every route
-and never read, whatever it holds. An absent claim means no tenant, and a
-claim that is not a tenant identifier (a lower-case letter, then up to 63
-lower-case letters, digits, hyphens or underscores) is refused with 401.
+and never read, whatever it holds. Every gated request must name a
+workspace: the router refuses with 401, before any handler runs, a request
+whose claim is absent, and one whose claim is not a tenant identifier (a
+lower-case letter, then up to 63 lower-case letters, digits, hyphens or
+underscores). The gateway admits only members of a workspace to such an app.
+The generated snippet carries the marker
+`# scaffold-tenant -- signs the workspace in the identity note`, from which
+the server's route renderer tells the gateway to sign the workspace for this
+app.
+
+An app with workspaces admits only signed-in members of a workspace, so it
+may not declare `access.UserOrNetwork` or `access.CardRole` routes, card
+roles or card pages: the router panics at registration, the snippet is
+refused, `manifest.Parse` refuses card roles and card pages, and the
+matrix's Network and Break-glass card cells must read `no`, which the matrix
+parser and kitlint check. Public and webhook routes stay allowed. They carry
+no identity and no workspace, so ownership gives them the shared baseline
+only. A webhook handler finds the workspace a delivery belongs to through
+the app's own verified means, such as the sender's signature or a stored
+mapping from the sender's key to a workspace, never from a tenant claim, and
+acts through `Unrestricted`'s `ScopeIn`, `GrantIn` and `CreateForTenant`
+with that workspace.
+
+The same address in two workspaces is two accounts, and the gateway can
+switch a browser from one to the other between two requests without
+clearing the app's cookies. An app with workspaces therefore gives the
+router its device cookie Jar (`router.Options.Jar`; `router.New` panics
+without it), and two locks keep one account's state from reaching another:
+
+- The router keeps a marker cookie, `kit_ws` (`__Host-kit_ws` over HTTPS),
+  naming, as a keyed hash, the app, the workspace and the person the
+  browser's state belongs to. On every gated request, after the identity is
+  verified and before the route's level or any handler, it compares the
+  marker with the request. With no marker it writes one. When the marker
+  names someone else, is invalid, or is sent more than once, it expires
+  every cookie made from the Jar and the marker, deletes them from the
+  request so no handler can read them, and writes a fresh marker. A `GET`
+  or `HEAD` is then served as the new account, with no device state; any
+  other method runs no handler and is answered 303 to `/`, so a form built
+  for the previous account is never applied to the new one. Two tabs on two
+  workspaces keep resetting each other, which fails safe. Public and
+  webhook routes neither read nor reset the marker.
+- Every device cookie is sealed for the workspace and person it was
+  written for, and opens for nobody else. A cookie written on a public
+  page, for nobody, opens only on public pages. A cookie that does not open
+  for the signed-in person is cleared; cookies written before this release
+  read as absent once. `Write` finds the person through the writer the
+  router passed to the handler, so write through that writer, or through a
+  wrapper whose `Unwrap` method returns it; otherwise `Write` returns
+  `device.ErrUnbound` and writes nothing, rather than seal the cookie for
+  nobody.
 Declare each tenant column `TEXT`:
 `ownership.New` refuses any other affinity, because SQLite would store
 tenants such as `100` and `0100` as one number. Store a new record's tenant
@@ -865,9 +913,23 @@ sharing the database during a deploy is unaffected.
 
 `testkit.Keys` now lists seven identities, the administrator in another
 tenant (`testkit.Outsider`) among them; code that loops over it sees the
-outsider too.
+outsider too. On every row, testkit also tries the Owner's own address and
+roles in the other tenant (`testkit.OwnerElsewhere`), which has no column and
+must reach none of the Owner's records: the same address in another
+workspace is another account. kitmutate's report names the workspace after
+each address, such as `owner@example.org in tenant-b`.
 
-Key every cache with `id.TenantKey(...)`, which answers `ErrNoTenantKey`
+Key every cache and every per-person limit with `id.TenantKey(...)`, never
+the bare address, so the same person in two workspaces has two of each:
+
+```go
+key, err := id.TenantKey("limit", id.Email)
+if err != nil || !limiter.Allow(key) {
+	// answer 429
+}
+```
+
+`TenantKey` answers `ErrNoTenantKey`
 for an identity with no valid tenant, so such a request is answered without
 the cache rather than from a key every such identity would share. Each part
 is written with its length in front, so `TenantKey("a|b")` and
@@ -889,8 +951,8 @@ headed Another tenant, whose cells all read `no`. testkit then:
 The matrix of an app with tenancy runs signed: pass `Options.Signer` from
 `testkit.SignedIdentity`, whose assertions carry each identity's tenant.
 Every signed-in identity acts in `testkit.TenantA`, and the administrator in
-another tenant in `testkit.TenantB`. A visitor, the network and a card have
-no tenant, and so reach only baselines. `Seed` must handle every baseline
+another tenant in `testkit.TenantB`. A visitor has no tenant, and so reaches
+only baselines. `Seed` must handle every baseline
 table. kitmutate's `-ops` adds a `tenant`
 run that switches off only the tenant condition.
 
@@ -960,9 +1022,10 @@ their own, which Caddy does not join, for this listener. The coordinator
 revokes the tenant's sessions at the gateway before it calls `expire`, and
 calls it again for every evicted tenant after a backup is restored.
 
-The person always comes from `gateway.From`. A break-glass card and a request
-admitted by a network name nobody, so they never pass `private` or `managed`,
-and reach a declared table only where a rule is `public` or names a card role.
+The person always comes from `gateway.From`. In an app without workspaces, a
+break-glass card and a request admitted by a network name nobody, so they
+never pass `private` or `managed`, and reach a declared table only where a
+rule is `public` or names a card role.
 
 ### Records added for someone else
 

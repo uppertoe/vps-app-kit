@@ -135,7 +135,8 @@ func TestMutationVisibleUnderReplayedGrantWidens(t *testing.T) {
 	}
 	seen := false
 	for _, f := range reportLines(t, report, "comments") {
-		if f[2] != "admin-b@example.org" {
+		// The report names the workspace after the address (workspaces C4).
+		if !strings.HasPrefix(f[2], "admin-b@example.org") {
 			continue
 		}
 		seen = true

@@ -22,6 +22,12 @@ import (
 // no copy. The gateway serves it on its internal port (http://auth-members:8081),
 // reachable only over the app's own <app>_members network, which the
 // server's route renderer creates for apps whose app.yaml lists members.
+//
+// Members takes the workspace whose members to read. An app without
+// workspaces passes "". On an app with workspaces the gateway does not yet
+// read one workspace's members, so every call answers
+// ErrMembersNoWorkspaceRead and sends nothing; when it does, the same call
+// sends the workspace, with no change to the signature.
 
 // Errors from Members. ErrMembersRefused means the configuration is wrong,
 // not that the group is empty: the app may not read that group, or the
@@ -31,6 +37,12 @@ var (
 	ErrMembersUnauthorized  = errors.New("gateway: the members endpoint refused the token")
 	ErrMembersRefused       = errors.New("gateway: this app may not read that group, or the group does not exist")
 	ErrMembersUnavailable   = errors.New("gateway: the members endpoint is unavailable")
+	// ErrMembersNoWorkspaceRead is Members' answer on an app with
+	// workspaces: the gateway does not yet read one workspace's members,
+	// and a group read across every workspace would leak them. No request
+	// is sent. When the gateway offers the read, Members sends the
+	// workspace with the same signature.
+	ErrMembersNoWorkspaceRead = errors.New("gateway: the gateway cannot yet read the members of one workspace, so an app with workspaces reads no members")
 )
 
 // MembersClient reads group members from the gateway.
@@ -88,12 +100,27 @@ func internalOnly(network, address string, _ syscall.RawConn) error {
 // Members returns the addresses of a group's members, sorted, as the gateway
 // knows them now. It retries a rate limit or a server error a few times with
 // backoff. Read at the time of use; do not cache the answer.
-func (c *MembersClient) Members(ctx context.Context, group string) ([]string, error) {
+//
+// tenant is the workspace whose members to read. On an app without
+// workspaces it must be "". On an app with workspaces it must be a tenant
+// identifier, such as Identity.Tenant or a job's Tenant, and until the
+// gateway reads one workspace's members the call answers
+// ErrMembersNoWorkspaceRead and sends nothing, configured or not.
+func (c *MembersClient) Members(ctx context.Context, tenant, group string) ([]string, error) {
+	if TenancyRequired() {
+		if !ValidTenant(tenant) {
+			return nil, fmt.Errorf("gateway: Members on an app with workspaces needs the workspace's tenant identifier, and %q is not one", tenant)
+		}
+		return nil, ErrMembersNoWorkspaceRead
+	}
+	if tenant != "" {
+		return nil, errors.New("gateway: this app declares no workspaces, so Members takes no tenant; pass \"\"")
+	}
 	group = strings.ToLower(strings.TrimSpace(group))
 	if group == "" || strings.ContainsAny(group, "/?#% ") {
 		return nil, fmt.Errorf("gateway: %q is not a group name", group)
 	}
-	if c.base == nil {
+	if c == nil || c.base == nil {
 		return nil, ErrMembersNotConfigured
 	}
 	wait := time.Second
