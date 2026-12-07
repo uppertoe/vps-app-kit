@@ -1,0 +1,47 @@
+# Generated from the app's route list by vps-app-kit. Do not edit:
+# change the routes in the app, then run make generate.
+# Keep comments free of braces: the server's route renderer counts them.
+# scaffold-signed-identity -- checks the gateway's signed identity on gated requests
+# scaffold-app-label: "Notes"
+# scaffold-roles: admin "Administrator"
+# scaffold-card-pages: /desk "Desk"
+notes.{$DOMAIN} {
+	# GET /healthz: public (container health check)
+	@r1 path /healthz
+	handle @r1 {
+		# scaffold-lint: open-path -- /healthz: container health check
+		reverse_proxy notes:8080 {
+			import strip_public
+		}
+	}
+	# GET /about: public (the about page)
+	@r2 path /about
+	handle @r2 {
+		# scaffold-lint: open-path -- /about: the about page
+		reverse_proxy notes:8080 {
+			import strip_public
+		}
+	}
+	# GET /admin: role admin
+	@r3 path /admin
+	handle @r3 {
+		import role "notes" "admin" notes:8080
+	}
+	# GET /notes: role user
+	@r4 path /notes
+	handle @r4 {
+		import role "notes" "user" notes:8080
+	}
+	# GET /desk: role user or network
+	@r5 path /desk
+	handle @r5 {
+		import role "notes" "user" notes:8080
+	}
+	# Any path the app did not register: answered 404 by Caddy, so nothing
+	# undeclared reaches the app. On a site with roles it is answered only
+	# to a holder of the user role, as the renderer requires of a catch-all.
+	handle {
+		import role_gate "notes" "user"
+		respond 404
+	}
+}
