@@ -858,11 +858,15 @@ func siteName(s string) bool {
 // healthcheck to report. It names no key.
 const HeaderAssertionMode = "X-Gateway-Assertion"
 
-// effectiveMode is the mode of the router built most recently.
+// effectiveMode is the mode of the router that last served a request, or
+// was last built.
 var effectiveMode atomic.Int32
 
-// NoteRouterMode records the mode the app's router runs in. router.New
-// calls it; nothing else should.
+// NoteRouterMode records the mode a router runs in. The router calls it when
+// it is built and on every request it serves, so the health probes report
+// the mode of the router actually in use, however the app wraps it. An app
+// has one router; two serving at once with different modes would report
+// whichever served last.
 func NoteRouterMode(m AssertionMode) { effectiveMode.Store(int32(m)) }
 
 // EffectiveMode is the mode recorded by NoteRouterMode: off until a router

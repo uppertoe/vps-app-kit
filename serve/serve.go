@@ -232,8 +232,9 @@ func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(release.Header, rel)
 		if r.URL.Path == "/healthz" || r.URL.Path == ReadyPath {
-			// The mode the router actually runs in, for the healthcheck.
-			w.Header().Set(gateway.HeaderAssertionMode, gateway.EffectiveMode().String())
+			// The mode the router actually runs in, for the healthcheck,
+			// set as the response is written, after the router has run.
+			w = &modeWriter{ResponseWriter: w}
 		}
 		logged.ServeHTTP(w, r)
 	})
@@ -403,3 +404,23 @@ func HealthcheckTo(addr string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
+
+// modeWriter sets the assertion-mode header just before the response is
+// written.
+type modeWriter struct {
+	http.ResponseWriter
+	done bool
+}
+
+func (m *modeWriter) set() {
+	if !m.done {
+		m.done = true
+		m.Header().Set(gateway.HeaderAssertionMode, gateway.EffectiveMode().String())
+	}
+}
+
+func (m *modeWriter) WriteHeader(code int) { m.set(); m.ResponseWriter.WriteHeader(code) }
+
+func (m *modeWriter) Write(b []byte) (int, error) { m.set(); return m.ResponseWriter.Write(b) }
+
+func (m *modeWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
