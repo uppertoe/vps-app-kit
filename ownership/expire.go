@@ -175,9 +175,14 @@ func (p *Policy) Expire(ctx context.Context, tenant string) (Usage, error) {
 	p.hookMu.Lock()
 	hooks := append([]func(context.Context, string) error(nil), p.hooks...)
 	p.hookMu.Unlock()
+	// A hook acts for nobody: its context carries the caller's deadline and
+	// cancellation, and no identity.
+	hctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
 	var errs []error
 	for _, h := range hooks {
-		if err := h(ctx, tenant); err != nil {
+		if err := h(hctx, tenant); err != nil {
 			errs = append(errs, err)
 		}
 	}

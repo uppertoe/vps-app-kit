@@ -112,7 +112,7 @@ type handler struct {
 
 // refused lists the headers a browser or the proxy adds, which the
 // coordinator, calling container to container, never sends.
-var refused = []string{"Origin", "Cookie", "Referer", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded",
+var refused = []string{"Origin", "Cookie", "Referer", "Upgrade-Insecure-Requests", "Via", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded",
 	gateway.HeaderAssertion, gateway.HeaderUser, gateway.HeaderEmail, gateway.HeaderRoles, gateway.HeaderGroups, gateway.HeaderTenant,
 	gateway.HeaderReader, "Remote-Name"}
 
@@ -139,7 +139,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for name := range r.Header {
-		if strings.HasPrefix(strings.ToLower(name), "sec-fetch-") {
+		if strings.HasPrefix(strings.ToLower(name), "sec-") {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
