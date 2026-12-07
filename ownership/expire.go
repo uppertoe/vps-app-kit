@@ -2,9 +2,11 @@ package ownership
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/jobs"
@@ -21,10 +23,11 @@ type Usage struct {
 // declares no tenancy.
 var ErrNotTenanted = errors.New("ownership: app.yaml declares no tenancy, so there is no tenant to count or expire")
 
-// ErrChildElsewhere means Expire found a child record stored in another
-// tenant, or in none, under one of the tenant's records. Deleting the parent
-// would delete it too through ON DELETE CASCADE, or fail for good without
-// it, so Expire deletes nothing and names the table.
+// ErrChildElsewhere means Expire found a record outside the tenant that a
+// foreign key ties to one of the tenant's records: a child record stored in
+// another tenant or in none, or a row of any table whose key into a
+// tenanted table would cascade, or be set to NULL or a default, when the
+// tenant's record goes. Expire deletes nothing and names the table.
 var ErrChildElsewhere = errors.New("ownership: a child record in another tenant, or in none, belongs to one of the tenant's records")
 
 // OnExpire registers a function that Expire runs, after its transaction
@@ -71,6 +74,9 @@ func (p *Policy) tenantTables() []table {
 	})
 	return out
 }
+
+// Tenanted reports whether the policy's app declares tenancy.
+func (p *Policy) Tenanted() bool { return p != nil && len(p.tenantTables()) > 0 }
 
 func (p *Policy) checkTenant(tenant string) error {
 	if p == nil {
@@ -132,6 +138,9 @@ func (p *Policy) Expire(ctx context.Context, tenant string) (Usage, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck // a committed transaction ignores it
 	tables := p.tenantTables()
+	if err := p.foreignRows(ctx, tx, tenant); err != nil {
+		return Usage{}, err
+	}
 	for _, t := range tables {
 		if t.parent == "" {
 			continue
@@ -187,4 +196,92 @@ func (p *Policy) Expire(ctx context.Context, tenant string) (Usage, error) {
 		}
 	}
 	return u, errors.Join(errs...)
+}
+
+// querier is what foreignRows needs of a transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// foreignRows refuses, with ErrChildElsewhere, when deleting the tenant's
+// records would reach a row outside the tenant through a foreign key other
+// than a declared child_of link (which Expire checks itself): a key from any
+// table, declared or not, that references a tenanted table with ON DELETE
+// CASCADE, SET NULL or SET DEFAULT. A row of the tenant's own, in a declared
+// tenanted table, is not counted, since Expire deletes it anyway. A key of
+// more than one column into a tenanted table is refused whenever it can act,
+// since the kit cannot tell which rows it reaches. NO ACTION and RESTRICT
+// need nothing: SQLite refuses the delete and the transaction rolls back.
+func (p *Policy) foreignRows(ctx context.Context, tx querier, tenant string) error {
+	type fk struct {
+		from, onDelete string
+		n              int
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.name, f.id, f."table", f."from", f.on_delete
+		FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f
+		WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, f.id, f.seq`)
+	if err != nil {
+		return err
+	}
+	type key struct {
+		table string
+		id    int
+	}
+	keys := map[key]*fk{}
+	targets := map[key]string{}
+	var order []key
+	for rows.Next() {
+		var table, target, from, onDelete string
+		var id int
+		if err := rows.Scan(&table, &id, &target, &from, &onDelete); err != nil {
+			rows.Close()
+			return err
+		}
+		k := key{table, id}
+		if keys[k] == nil {
+			keys[k] = &fk{from: from, onDelete: strings.ToUpper(onDelete)}
+			targets[k] = target
+			order = append(order, k)
+		}
+		keys[k].n++
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, k := range order {
+		f, target := keys[k], targets[k]
+		pt, ok := p.tables[target]
+		if !ok || pt.tenant == "" {
+			continue
+		}
+		switch f.onDelete {
+		case "CASCADE", "SET NULL", "SET DEFAULT":
+		default:
+			continue
+		}
+		ref, declared := p.tables[k.table]
+		if declared && ref.parent == pt.name && ref.parentCol == f.from && f.n == 1 {
+			continue // the declared child_of link, checked by Expire itself
+		}
+		if f.n != 1 {
+			return fmt.Errorf("%w: %s has a foreign key of %d columns into %s with ON DELETE %s, whose reach the kit cannot check", ErrChildElsewhere, k.table, f.n, pt.name, f.onDelete)
+		}
+		where := ``
+		args := []any{tenant}
+		if declared && ref.tenant != "" {
+			where = ` AND r.` + q(ref.tenant) + ` IS NOT ?`
+			args = append(args, tenant)
+		}
+		var n int64
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+q(k.table)+` r WHERE r.`+q(f.from)+` IN (SELECT p.`+q(pt.id)+` FROM `+q(pt.name)+` p WHERE p.`+q(pt.tenant)+` = ?)`+where, args...).Scan(&n)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d in %s, through its foreign key into %s with ON DELETE %s; correct them, then expire again", ErrChildElsewhere, n, k.table, pt.name, f.onDelete)
+		}
+	}
+	return nil
 }

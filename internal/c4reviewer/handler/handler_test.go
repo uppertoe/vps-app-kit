@@ -18,7 +18,6 @@ import (
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
 )
 
-
 // The happy path: usage reports and changes nothing; expire deletes exactly
 // the tenant's rows and reports them; both answer JSON with no-store.
 func TestUsageThenExpireThroughTheHandler(t *testing.T) {

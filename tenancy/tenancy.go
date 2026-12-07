@@ -79,6 +79,9 @@ func FromEnv(p *ownership.Policy, log *slog.Logger) (http.Handler, error) {
 		}
 		return nil, nil
 	}
+	if !p.Tenanted() {
+		return nil, ownership.ErrNotTenanted
+	}
 	return Handler(p, Options{Token: tok, Log: log})
 }
 
@@ -170,8 +173,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.o.Log.Error("tenant lifecycle failed", "op", r.URL.Path, "tenant", tenant, "err", err)
 		status := http.StatusInternalServerError
-		if errors.Is(err, ownership.ErrNoTenant) {
+		switch {
+		case errors.Is(err, ownership.ErrNoTenant):
 			status = http.StatusBadRequest
+		case errors.Is(err, ownership.ErrChildElsewhere):
+			// Retrying will not help until the records are corrected.
+			status = http.StatusConflict
 		}
 		http.Error(w, http.StatusText(status), status)
 		return

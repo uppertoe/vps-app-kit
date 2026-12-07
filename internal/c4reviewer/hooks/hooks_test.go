@@ -124,8 +124,7 @@ func TestHookErrorIsReturnedAndARepeatRetriesTheHook(t *testing.T) {
 
 // When one registered hook fails, the others still run, so a failing cache
 // hook cannot leave the tenant's jobs behind. (Stricter reading; see
-// findings.) Two raw hooks are registered for the rest of this binary, so
-// each checks a switch that only this test turns on.
+// findings.)
 
 func TestEveryHookRunsWhenOneFails(t *testing.T) {
 	p, _ := fixture.Setup(t)
@@ -141,9 +140,8 @@ func TestEveryHookRunsWhenOneFails(t *testing.T) {
 }
 
 // Hooks registered for one app's policy must not run for another policy
-// on another database in the same process. The design's package-level
-// OnExpire cannot tell them apart. (Finding: make OnExpire a Policy method,
-// or pass the policy to the hook.)
+// on another database in the same process. (Finding 2: OnExpire is now a
+// Policy method.)
 func TestAHookIsScopedToItsPolicy(t *testing.T) {
 	p1, _ := fixture.Setup(t) // whose hook this is
 	p2, _ := fixture.Setup(t)

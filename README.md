@@ -834,6 +834,13 @@ is `KIT_INTERNAL_ADDR`, `:8081` by default; with `KIT_TENANT_TOKEN` unset
 there is no listener at all. The router answers 404 for every path under
 `/_kit` and refuses to register one, so no app route can be reached there.
 
+`Expire` also refuses (`ErrChildElsewhere`, answered 409 by the handler)
+when any other foreign key, from a declared table or not, would cascade
+into, or set NULL or a default on, a row outside the tenant. It stops the
+tenant's running jobs in this process only; during a blue/green overlap the
+other release's running job of the tenant stops when its lock renewal finds
+the job gone, within a third of the lock time.
+
 The server must put the coordinator and the app on an internal network of
 their own, which Caddy does not join, for this listener. The coordinator
 revokes the tenant's sessions at the gateway before it calls `expire`, and

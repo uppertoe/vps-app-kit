@@ -435,6 +435,12 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	if j.Tenant != "" {
 		done := trackRunning(q.db, j.Tenant, cancel)
 		defer done()
+		// An expiry between the claim and the line above found nothing to
+		// cancel; the job's row is then gone, so the job does not run.
+		var held int
+		if err := q.db.QueryRowContext(ctx, `SELECT count(*) FROM kit_jobs WHERE id = ? AND locked_by = ?`, j.ID, worker).Scan(&held); err != nil || held == 0 {
+			return
+		}
 	}
 	renewDone := make(chan struct{})
 	go func() {
