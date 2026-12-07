@@ -25,6 +25,7 @@ func TestExpireRefusesACascadeOutsideChildOf(t *testing.T) {
 		{"undeclared set null", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE SET NULL, body TEXT)", "INSERT INTO attachments VALUES (1, 1, 'x')", true},
 		{"declared, another tenant", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 2", true},
 		{"declared, the same tenant", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 1", false},
+		{"undeclared cascade on a unique column", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_body TEXT REFERENCES requests(body) ON DELETE CASCADE)", "INSERT INTO attachments VALUES (1, 'r-a')", true},
 		{"undeclared, other tenant's request only", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE CASCADE, body TEXT)", "INSERT INTO attachments VALUES (1, 2, 'x')", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -34,9 +35,9 @@ func TestExpireRefusesACascadeOutsideChildOf(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if _, err := db.Exec(`CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ws TEXT, body TEXT);
+			if _, err := db.Exec(`CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ws TEXT, body TEXT UNIQUE);
 				CREATE TABLE notes (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ws TEXT, request_id INTEGER REFERENCES requests(id) ON DELETE CASCADE);
-				INSERT INTO requests VALUES (1, 'a@example.org', 'ws-a', 'r'), (2, 'a@example.org', 'ws-b', 'r');
+				INSERT INTO requests VALUES (1, 'a@example.org', 'ws-a', 'r-a'), (2, 'a@example.org', 'ws-b', 'r-b');
 				INSERT INTO notes VALUES (1, 'a@example.org', 'ws-a', NULL), (2, 'a@example.org', 'ws-b', NULL);
 				` + c.ddl + `; ` + c.rows); err != nil {
 				t.Fatal(err)

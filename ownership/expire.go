@@ -215,10 +215,10 @@ type querier interface {
 // need nothing: SQLite refuses the delete and the transaction rolls back.
 func (p *Policy) foreignRows(ctx context.Context, tx querier, tenant string) error {
 	type fk struct {
-		from, onDelete string
-		n              int
+		from, to, onDelete string
+		n                  int
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.name, f.id, f."table", f."from", f.on_delete
+	rows, err := tx.QueryContext(ctx, `SELECT m.name, f.id, f."table", f."from", coalesce(f."to", ''), f.on_delete
 		FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f
 		WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, f.id, f.seq`)
 	if err != nil {
@@ -232,15 +232,15 @@ func (p *Policy) foreignRows(ctx context.Context, tx querier, tenant string) err
 	targets := map[key]string{}
 	var order []key
 	for rows.Next() {
-		var table, target, from, onDelete string
+		var table, target, from, to, onDelete string
 		var id int
-		if err := rows.Scan(&table, &id, &target, &from, &onDelete); err != nil {
+		if err := rows.Scan(&table, &id, &target, &from, &to, &onDelete); err != nil {
 			rows.Close()
 			return err
 		}
 		k := key{table, id}
 		if keys[k] == nil {
-			keys[k] = &fk{from: from, onDelete: strings.ToUpper(onDelete)}
+			keys[k] = &fk{from: from, to: to, onDelete: strings.ToUpper(onDelete)}
 			targets[k] = target
 			order = append(order, k)
 		}
@@ -261,8 +261,14 @@ func (p *Policy) foreignRows(ctx context.Context, tx querier, tenant string) err
 		default:
 			continue
 		}
+		// The key names the column it references, or none for the
+		// primary key.
+		toCol := f.to
+		if toCol == "" {
+			toCol = pt.id
+		}
 		ref, declared := p.tables[k.table]
-		if declared && ref.parent == pt.name && ref.parentCol == f.from && f.n == 1 {
+		if declared && ref.parent == pt.name && ref.parentCol == f.from && f.n == 1 && toCol == pt.id {
 			continue // the declared child_of link, checked by Expire itself
 		}
 		if f.n != 1 {
@@ -275,7 +281,7 @@ func (p *Policy) foreignRows(ctx context.Context, tx querier, tenant string) err
 			args = append(args, tenant)
 		}
 		var n int64
-		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+q(k.table)+` r WHERE r.`+q(f.from)+` IN (SELECT p.`+q(pt.id)+` FROM `+q(pt.name)+` p WHERE p.`+q(pt.tenant)+` = ?)`+where, args...).Scan(&n)
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+q(k.table)+` r WHERE r.`+q(f.from)+` IN (SELECT p.`+q(toCol)+` FROM `+q(pt.name)+` p WHERE p.`+q(pt.tenant)+` = ?)`+where, args...).Scan(&n)
 		if err != nil {
 			return err
 		}
