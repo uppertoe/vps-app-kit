@@ -146,7 +146,8 @@ func addTenant(ctx context.Context, db *sql.DB) error {
 }
 
 // tenantSep separates a tenant from a Key in idem_key. No tenant
-// identifier can contain it.
+// identifier can contain it, and Enqueue refuses a Key that does, so a job
+// with no tenant can never take a key a tenant's job holds.
 const tenantSep = "\x1f"
 
 // New returns a queue on db, creating kit_jobs if needed.
@@ -263,7 +264,7 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 		return 0, false, fmt.Errorf("%w: kind %q", ErrInvalid, kind)
 	case len(payload) > MaxPayload:
 		return 0, false, fmt.Errorf("%w: payload of %d bytes is over %d", ErrInvalid, len(payload), MaxPayload)
-	case len(e.key) > 200 || strings.ContainsAny(e.key, "\x00\r\n"):
+	case len(e.key) > 200 || strings.ContainsAny(e.key, "\x00\r\n"+tenantSep):
 		return 0, false, fmt.Errorf("%w: key", ErrInvalid)
 	case e.maxAttempts < 1 || e.maxAttempts > 100:
 		return 0, false, fmt.Errorf("%w: max attempts %d", ErrInvalid, e.maxAttempts)

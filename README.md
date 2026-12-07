@@ -744,7 +744,14 @@ seed data.
 A job enqueued from a request keeps the person's tenant in a column of its
 own, never in the payload. The worker runs the handler with an identity that
 names only that tenant, so its `Check` and `Visible` calls are confined to
-it, and a `Key` is unique within a tenant.
+it, and a `Key` is unique within a tenant. A `Key` may not hold the unit
+separator (`\x1f`). In every app, tenanted or not, `jobs.New` adds a
+nullable `tenant` column to an existing `kit_jobs` table; an older release
+sharing the database during a deploy is unaffected.
+
+`testkit.Keys` now lists seven identities, the administrator in another
+tenant (`testkit.Outsider`) among them; code that loops over it sees the
+outsider too.
 
 Key every cache with `id.TenantKey(...)`, which answers `ErrNoTenantKey`
 for an identity with no valid tenant, so such a request is answered without

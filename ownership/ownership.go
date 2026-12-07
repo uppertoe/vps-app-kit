@@ -60,7 +60,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -356,9 +355,10 @@ func columnTypes(ctx context.Context, db *sql.DB, tbl string, cols []string) (ma
 // plainTenantColumn refuses a tenant column that compares with a collation
 // other than BINARY, under which two different tenants could compare equal
 // (NOCASE makes Alpha equal alpha, RTRIM makes "alpha " equal alpha), and a
-// generated column, whose value could be computed from a column a request
-// writes. SQLite reports neither through pragma_table_info, so the column's
-// definition is read from the table's own CREATE statement.
+// generated or hidden column, whose value could be computed from a column
+// a request writes. The collation is asked of SQLite itself, through an
+// index built inside a transaction that is always rolled back, so nothing
+// in the table's CREATE statement, comments included, can mislead it.
 func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 	var hidden int
 	if err := db.QueryRowContext(ctx, `SELECT hidden FROM pragma_table_xinfo(?) WHERE name = ?`, tbl, col).Scan(&hidden); err != nil {
@@ -367,70 +367,23 @@ func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 	if hidden != 0 {
 		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must be an ordinary column, not a generated or hidden one", tbl, col)
 	}
-	var ddl string
-	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`, tbl).Scan(&ddl); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	def := columnDefinition(ddl, col)
-	if m := collateRe.FindStringSubmatch(def); m != nil && !strings.EqualFold(strings.Trim(m[1], "\"'`[]"), "BINARY") {
-		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must compare exactly (its collation is %s): under another collation two different tenants could compare as equal", tbl, col, m[1])
+	defer tx.Rollback() //nolint:errcheck // the probe is never kept
+	const probe = "kit_tenant_collation_probe"
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX `+q(probe)+` ON `+q(tbl)+`(`+q(col)+`)`); err != nil {
+		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
 	}
-	if generatedRe.MatchString(def) {
-		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must be an ordinary column, not a generated one", tbl, col)
+	var coll string
+	if err := tx.QueryRowContext(ctx, `SELECT coll FROM pragma_index_xinfo(?) WHERE name = ?`, probe, col).Scan(&coll); err != nil {
+		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
+	}
+	if !strings.EqualFold(coll, "BINARY") {
+		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must compare exactly (its collation is %s): under another collation two different tenants could compare as equal", tbl, col, coll)
 	}
 	return nil
-}
-
-var (
-	collateRe   = regexp.MustCompile(`(?i)\bCOLLATE\s+("[^"]*"|'[^']*'|` + "`[^`]*`" + `|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*)`)
-	generatedRe = regexp.MustCompile(`(?i)\b(GENERATED\s+ALWAYS|AS\s*\()`)
-)
-
-// columnDefinition returns the text of one column's definition in a CREATE
-// TABLE statement: from the column's name to the next comma or closing
-// parenthesis at the top level of the column list. It returns "" when the
-// column is not found.
-func columnDefinition(ddl, col string) string {
-	open := strings.Index(ddl, "(")
-	if open < 0 {
-		return ""
-	}
-	depth, start := 0, open+1
-	var parts []string
-	inQuote := rune(0)
-	for i, r := range ddl[open+1:] {
-		pos := open + 1 + i
-		switch {
-		case inQuote != 0:
-			if r == inQuote {
-				inQuote = 0
-			}
-		case r == '\'' || r == '"' || r == '`':
-			inQuote = r
-		case r == '[':
-			inQuote = ']'
-		case r == '(':
-			depth++
-		case r == ')' && depth == 0:
-			parts = append(parts, ddl[start:pos])
-			start = -1
-		case r == ')':
-			depth--
-		case r == ',' && depth == 0:
-			parts = append(parts, ddl[start:pos])
-			start = pos + 1
-		}
-		if start < 0 {
-			break
-		}
-	}
-	for _, p := range parts {
-		f := strings.Fields(p)
-		if len(f) > 0 && strings.EqualFold(strings.Trim(f[0], "\"'`[]"), col) {
-			return p
-		}
-	}
-	return ""
 }
 
 // textAffinity reports whether a column declared with this type has TEXT

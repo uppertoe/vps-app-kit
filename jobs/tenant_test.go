@@ -110,3 +110,21 @@ func TestOldQueueGainsTheTenantColumn(t *testing.T) {
 	}
 	newQueue(t, db, Options{}) // a second start finds the column already there
 }
+
+// A job with no tenant cannot take the key a tenant's job holds: a Key that
+// holds the separator is refused.
+func TestAKeyCannotReachAcrossTheTenantSeparator(t *testing.T) {
+	db := openDB(t, dbPath(t))
+	q := newQueue(t, db, Options{})
+	a, _, err := q.Enqueue(inTenant("alpha"), "sync", nil, Key("weekly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, created, err := q.Enqueue(context.Background(), "sync", nil, Key("alpha\x1fweekly"))
+	if err == nil && (!created || id == a) {
+		t.Fatalf("a job with no tenant reached alpha's job %d through its key (got %d, created %v)", a, id, created)
+	}
+	if err == nil {
+		t.Fatal("a key holding the tenant separator was accepted")
+	}
+}

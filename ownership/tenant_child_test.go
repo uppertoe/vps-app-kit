@@ -295,3 +295,32 @@ func TestTenantPage(t *testing.T) {
 		t.Error("the records page of an app without tenancy mentions tenancy")
 	}
 }
+
+// A comment in the CREATE statement cannot hide a collation: SQLite is
+// asked, not the statement parsed.
+func TestTenantCollationBehindComments(t *testing.T) {
+	tenancyEnv(t)
+	for _, ddl := range []string{
+		"CREATE TABLE requests (id INTEGER PRIMARY KEY, -- the request's key\n author_email TEXT NOT NULL, workspace TEXT COLLATE NOCASE, body TEXT NOT NULL)",
+		"CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT /* tenant, opaque */ COLLATE NOCASE, body TEXT NOT NULL)",
+		"CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL, CONSTRAINT c CHECK (1)); DROP TABLE requests; CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, \"workspace\" TEXT COLLATE RTRIM, body TEXT NOT NULL)",
+	} {
+		db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ddl + "; CREATE TABLE resources (id INTEGER PRIMARY KEY, workspace TEXT, body TEXT NOT NULL);"); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := manifest.Parse([]byte(tenantManifest))
+		if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "collation") {
+			t.Errorf("%s: %v, want the collation refused", ddl, err)
+		}
+		var n int
+		_ = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name LIKE 'kit_%'`).Scan(&n)
+		if n != 0 {
+			t.Errorf("the probe index was left behind")
+		}
+		db.Close()
+	}
+}
