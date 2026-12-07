@@ -79,3 +79,17 @@ func TestProxyAddressOnly(t *testing.T) {
 		t.Errorf("no proxy set: err = %v, want a refusal", err)
 	}
 }
+
+func TestProxyEnvAcceptsOnlyPrivateUnicast(t *testing.T) {
+	for v, want := range map[string]bool{
+		"10.231.0.2": true, "172.18.0.2": true, "192.168.5.2": true, "fd12:3456::2": true,
+		"::ffff:10.231.0.2": true,
+		"0.0.0.0":           false, "127.0.0.1": false, "::": false, "::1": false, "169.254.169.254": false,
+		"fe80::1": false, "fe80::1%eth0": false, "100.64.0.1": false, "1.1.1.1": false, "": false,
+		"10.231.0.2:443": false, "not an address": false,
+	} {
+		if got := parseProxy(v).IsValid(); got != want {
+			t.Errorf("parseProxy(%q) valid = %v, want %v", v, got, want)
+		}
+	}
+}

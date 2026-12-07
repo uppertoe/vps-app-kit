@@ -46,13 +46,23 @@ var allowPrivate = false
 const ProxyEnv = "VPS_EGRESS_PROXY"
 
 // proxyAddr is the egress proxy's address, or the zero Addr.
-var proxyAddr = func() netip.Addr {
-	a, err := netip.ParseAddr(strings.TrimSpace(os.Getenv(ProxyEnv)))
+var proxyAddr = parseProxy(os.Getenv(ProxyEnv))
+
+// parseProxy accepts only a private unicast address (RFC 1918, or an IPv6
+// unique local address), which is where a server's proxy lives. Anything
+// else, such as loopback, an unspecified, link-local or metadata address,
+// counts as unset, so the variable can never open the client to them.
+func parseProxy(v string) netip.Addr {
+	a, err := netip.ParseAddr(strings.TrimSpace(v))
 	if err != nil {
 		return netip.Addr{}
 	}
-	return a.Unmap()
-}()
+	a = a.Unmap()
+	if !a.IsPrivate() || a.Zone() != "" {
+		return netip.Addr{}
+	}
+	return a
+}
 
 // New returns a client that connects only to the given hosts, over HTTPS on
 // port 443, and never to a private, loopback, link-local or metadata address
