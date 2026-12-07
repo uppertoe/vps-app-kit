@@ -49,7 +49,7 @@ var (
 	provisionalInSQL = regexp.MustCompile(`(?:^|[\s#/*<!-])provisional:`)
 	// decisionRe is a decision line in the decisions log naming a
 	// migration, provisional and hard, or confirmed.
-	decisionRe = regexp.MustCompile(`(?:^|[\s#/*<!(-])(provisional:\s*HARD:\s*)?destroys-data:\s*(\d{4}_[a-z0-9_]+\.sql)\b\s*(?::|—|–|-)?\s*(\S.*)?$`)
+	decisionRe = regexp.MustCompile(`(?:^|[\s#/*<!(-])(provisional:\s*HARD:\s*)?destroys-data:\s*(\d{4}_[a-z0-9_]+\.sql)(?:\s*(?::|—|–|-)\s*|\s+)(\S.*)$`)
 )
 
 // Migrations checks every migration in fsys (NNNN_name.sql files at its
@@ -199,9 +199,11 @@ func checkMigration(t *testing.T, files map[string][]byte, before []string, next
 }
 
 // markerReason returns the reason on the migration's destroys-data line,
-// or "" when it has none.
+// or "" when it has none. Only a line that starts outside any string
+// literal or block comment counts, so a marker cannot be smuggled in as
+// data.
 func markerReason(src string) string {
-	for _, line := range strings.Split(src, "\n") {
+	for _, line := range commentLines(src) {
 		if m := destroysMarker.FindStringSubmatch(line); m != nil {
 			if r := strings.TrimSpace(m[1]); r != "" {
 				return r
@@ -209,6 +211,46 @@ func markerReason(src string) string {
 		}
 	}
 	return ""
+}
+
+// commentLines returns the lines of src that begin outside a string
+// literal, a quoted identifier and a block comment.
+func commentLines(src string) []string {
+	var out []string
+	var quote byte // ' or " while inside one
+	block := false
+	lines := strings.Split(src, "\n")
+	for _, line := range lines {
+		if quote == 0 && !block {
+			out = append(out, line)
+		}
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			switch {
+			case block:
+				if c == '*' && i+1 < len(line) && line[i+1] == '/' {
+					block = false
+					i++
+				}
+			case quote != 0:
+				if c == quote {
+					if i+1 < len(line) && line[i+1] == quote {
+						i++
+					} else {
+						quote = 0
+					}
+				}
+			case c == '-' && i+1 < len(line) && line[i+1] == '-':
+				i = len(line) // the rest of the line is a comment
+			case c == '/' && i+1 < len(line) && line[i+1] == '*':
+				block = true
+				i++
+			case c == '\'' || c == '"':
+				quote = c
+			}
+		}
+	}
+	return out
 }
 
 // findDecision returns the decisions log's line naming the migration.

@@ -193,7 +193,7 @@ func parseRouteTable(table string) ([]declaredRoute, error) {
 		}
 		l, err := access.ParseLevel(strings.Join(f[2:], " "))
 		if err != nil {
-			return nil, fmt.Errorf("the app's route table, line %d: %v", i+1, err)
+			return nil, fmt.Errorf("the app's route table, line %d, %s %s: %v", i+1, f[0], f[1], err)
 		}
 		out = append(out, declaredRoute{method: f[0], path: f[1], level: l})
 	}

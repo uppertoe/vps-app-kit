@@ -1065,7 +1065,11 @@ rows to every table, runs the migration, and fails when a table that existed
 is gone, holds fewer rows, can no longer be read, or a column is gone or holds
 fewer values. It also fails a migration that fails on a database holding rows,
 such as one that adds a `NOT NULL` column without a default. A table rebuilt
-in place, or a table or column renamed, keeps its rows and passes.
+in place, or a table or column renamed, keeps its rows and passes. A value
+changed to another value is not a loss, so a migration may still rewrite
+data. Foreign keys are on inside every migration, so rebuilding a parent
+table whose children say `ON DELETE CASCADE` deletes the children, and the
+check fails it.
 
 ```go
 func TestMigrationsKeepData(t *testing.T) {
