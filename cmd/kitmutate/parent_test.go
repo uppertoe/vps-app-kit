@@ -9,7 +9,7 @@ import (
 )
 
 // A report line with a fifth field names the parent; one with any other
-// fifth field still counts, without a parent.
+// fifth field is kept, marked malformed.
 func TestReadReportParent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report")
 	if err := os.WriteFile(path, []byte("comments\ttenant\ta@example.org\tfalse\tparent:requests:read\n"+
@@ -21,7 +21,7 @@ func TestReadReportParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[0].parent != "requests:read" || got[1].parent != "" || !got[1].widened {
+	if len(got) != 3 || got[0].parent != "requests:read" || got[1].parent != "" || got[1].malformed != "something" || !got[1].widened {
 		t.Errorf("%+v", got)
 	}
 }
@@ -30,19 +30,39 @@ var errExit = errors.New("exit status 1")
 
 func TestClassifyUnderParent(t *testing.T) {
 	m := mutation{table: "comments", op: "tenant"}
-	r := classify(m, nil, "ok\n", []reached{{"list", "admin@example.org", false, "requests:read"}})
+	r := classify(m, nil, "ok\n", []reached{{op: "list", who: "admin@example.org", widened: false, parent: "requests:read"}})
 	if r.outcome != guardedByParent || len(r.under) != 1 || r.under[0] != "requests:read" {
 		t.Errorf("%+v", r)
 	}
 	// A widened line anywhere in the run is MISSED, whatever else it says.
-	r = classify(m, nil, "ok\n", []reached{{"list", "admin@example.org", false, "requests:read"}, {"list", "peer@example.org", true, ""}})
+	r = classify(m, nil, "ok\n", []reached{{op: "list", who: "admin@example.org", widened: false, parent: "requests:read"}, {op: "list", who: "peer@example.org", widened: true, parent: ""}})
 	if r.outcome != missed {
 		t.Errorf("a widened run was %s", r.outcome)
 	}
 	// A matrix failure is caught, whatever the report says.
-	r = classify(m, errExit, "access matrix: x\n", []reached{{"list", "admin@example.org", false, "requests:read"}})
+	r = classify(m, errExit, "access matrix: x\n", []reached{{op: "list", who: "admin@example.org", widened: false, parent: "requests:read"}})
 	if r.outcome != caught {
 		t.Errorf("a failed matrix was %s", r.outcome)
+	}
+}
+
+// Any fifth field that does not parse makes the run MISSED, even with no
+// line widened: never guarded, never guarded by parent.
+func TestClassifyMalformedFieldIsMissed(t *testing.T) {
+	m := mutation{table: "comments", op: "list"}
+	for _, bad := range []string{"parent:requests", "parent:requests:delete", "parent::read", "parent:requests:read:extra", "Parent:requests:read", "requests:read", "something"} {
+		path := filepath.Join(t.TempDir(), "report")
+		if err := os.WriteFile(path, []byte("comments\tlist\tadmin@example.org\tfalse\t"+bad+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lines, err := readReport(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := classify(m, nil, "ok\n", lines)
+		if r.outcome != missed || !strings.Contains(r.message, bad) {
+			t.Errorf("%q: %s: %s, want MISSED naming the field", bad, r.outcome, r.message)
+		}
 	}
 }
 

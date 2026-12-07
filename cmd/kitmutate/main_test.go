@@ -174,12 +174,12 @@ func TestClassify(t *testing.T) {
 		want   outcome
 		says   string
 	}{
-		"caught":             {whole, fail, matrixFail, []reached{{"read", "peer@example.org", true, ""}}, caught, "1 matrix failures"},
+		"caught":             {whole, fail, matrixFail, []reached{{"read", "peer@example.org", true, "", ""}}, caught, "1 matrix failures"},
 		"failed elsewhere":   {whole, fail, "panic: boom\n", nil, missed, "not on the access matrix"},
 		"never reached":      {whole, nil, "ok\n", nil, missed, "register an Action"},
 		"operation unused":   {op, nil, "ok\n", nil, unused, "no page that does it"},
-		"guarded":            {op, nil, "ok\n", []reached{{"edit", "admin@example.org", false, ""}}, guarded, "route's guard already refuses"},
-		"widened, unnoticed": {op, nil, "ok\n", []reached{{"edit", "peer@example.org", true, ""}, {"edit", "peer@example.org", true, ""}, {"edit", "the network", true, ""}}, missed, "peer@example.org, the network reached records"},
+		"guarded":            {op, nil, "ok\n", []reached{{"edit", "admin@example.org", false, "", ""}}, guarded, "route's guard already refuses"},
+		"widened, unnoticed": {op, nil, "ok\n", []reached{{"edit", "peer@example.org", true, "", ""}, {"edit", "peer@example.org", true, "", ""}, {"edit", "the network", true, "", ""}}, missed, "peer@example.org, the network reached records"},
 	} {
 		r := classify(c.m, c.err, c.out, c.report)
 		if r.outcome != c.want || !strings.Contains(r.message, c.says) {

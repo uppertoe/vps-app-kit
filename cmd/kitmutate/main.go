@@ -278,6 +278,9 @@ type reached struct {
 	// ownership.VisibleUnder and the parent's key confined what switching
 	// it off would have widened; "" otherwise.
 	parent string
+	// malformed is the fifth field of a line whose fifth field is not a
+	// parent in its exact form; the run is then MISSED.
+	malformed string
 }
 
 // parentField is the exact form of a report line's fifth field.
@@ -298,11 +301,14 @@ func readReport(path string) ([]reached, error) {
 			continue
 		}
 		rp := reached{op: f[1], who: f[2], widened: f[3] == "true"}
-		// A fifth field names the parent only in its exact form; any
-		// other leaves the line counted, without a parent.
+		// A fifth field names the parent only in its exact form. Any other
+		// is kept, and makes the run MISSED: a report kitmutate cannot read
+		// never excuses a check.
 		if len(f) == 5 {
 			if m := parentField.FindStringSubmatch(f[4]); m != nil {
 				rp.parent = m[1]
+			} else {
+				rp.malformed = f[4]
 			}
 		}
 		out = append(out, rp)
@@ -320,7 +326,11 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 		}
 	}
 	seen, under := map[string]bool{}, map[string]bool{}
+	malformed := ""
 	for _, rp := range report {
+		if rp.malformed != "" && malformed == "" {
+			malformed = rp.malformed
+		}
 		if rp.widened && !seen[rp.who] {
 			seen[rp.who] = true
 			r.widened = append(r.widened, rp.who)
@@ -337,6 +347,9 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 	case testErr != nil:
 		r.outcome = missed
 		r.message = outsideMatrix(m, out)
+	case malformed != "":
+		r.outcome = missed
+		r.message = fmt.Sprintf("package ownership's report for %s has a line whose last field, %q, is not a parent in the form parent:<table>:<read|edit>, so kitmutate cannot tell what the check did; build the tests with the same kit version as kitmutate", m.what(), malformed)
 	case len(report) == 0 && m.signature:
 		r.outcome = unused
 		r.message = "no test checked a signed identity assertion, so the matrix proves nothing about the signature check; build the app's router after testkit.SignedIdentity and pass the signer to testkit.Run"
