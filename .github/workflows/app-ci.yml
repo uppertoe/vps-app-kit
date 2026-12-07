@@ -57,7 +57,7 @@ env:
   # The checks run at this version, named here, never at the version the
   # app's go.mod names: an app pins this workflow by commit, so it cannot
   # choose a weaker or forked checker. Raise both with each kit release.
-  KIT_TOOLS: v0.21.0
+  KIT_TOOLS: v0.22.0
   # The oldest vps-app-kit an app may build with.
   MIN_KIT: v0.8.0
   STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2

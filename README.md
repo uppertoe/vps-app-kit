@@ -471,6 +471,40 @@ Expiring a tenant (`ownership.Expire`) also drops its events already handed
 to the sender, and cancels one being sent. `e.Flush(ctx)` waits for the
 sender to finish what it holds, and `e.Close()` stops it, at shutdown.
 
+## Shown inside the Front desk
+
+`frame.FromEnv(opts.PublicOrigin, opts.App)` reads two optional settings,
+and the app passes the result as `router.Options.Frame`. With neither set,
+nothing changes.
+
+- `FRAME_ANCESTOR` is the one origin that may frame the app, such as
+  `https://frontdesk.example.org`: lower case, no path, not the app's own
+  origin, and on the app's own registrable domain. The CSP's
+  `frame-ancestors` then names it. `cfg.Tag(ctx)` gives the layout's
+  `<head>` an inline script, carrying the response's nonce, that tells the
+  parent frame the page's path, query and title by `postMessage` to that
+  origin only, and listens for nothing. A top-level visit (a GET the browser
+  marks as a document navigation) is sent with 303 to
+  `<origin>/<app>/<path>?<query>`, so a shared link opens beside the visit's
+  column; framed loads, other methods, requests without Sec-Fetch headers,
+  health probes, webhooks, paths over 400 characters, queries over 1024 and
+  paths `path.Clean` would change are served as they are. The query and
+  title reach the desk's address bar, so no page may put a secret in a
+  query string.
+- `BUILT_URL` is the "How this was built" page; `cfg.BuiltURL()` gives it
+  to the layout, which owns the link's words.
+
+A value that breaks a rule stops the app at start-up.
+
+## The signed-identity mode in the healthcheck
+
+The `-healthcheck` mode prints one line to stdout,
+`gateway-assertion=<off|warn|enforce>`, the mode of the router that serves
+the app, which the server reports in the `X-Gateway-Assertion` header on
+`/healthz` and `/readyz`. Docker keeps the line in the container's health
+log, where Monitor's collector reads it. An app has one router; two serving
+at once with different modes would report whichever served last.
+
 ## Records within a page
 
 An access level decides who may open a page. Within the page, a person should
@@ -1375,7 +1409,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.21.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.22.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
