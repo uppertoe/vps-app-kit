@@ -148,3 +148,32 @@ func TestRedirectCredentialCheckDetectsALeak(t *testing.T) {
 		t.Fatal("a client that copies credentials onto a redirect was not noticed")
 	}
 }
+
+// The check notices GO-2025-3420's own shape: credentials dropped on the
+// cross-domain hop and put back on the next hop within the new host, as Go
+// before 1.22.11 and 1.23.5 did. Only the chain's landing page sees them, so
+// this fails unless the chain case is in the check.
+func TestRedirectCredentialCheckDetectsTheChainLeak(t *testing.T) {
+	allowPrivate = true
+	defer func() { allowPrivate = false }()
+	srv, s := redirectServer(t)
+	c := clientFor(t, srv)
+	inner := c.CheckRedirect
+	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if prev := via[len(via)-1]; len(via) > 1 && prev.URL.Host == r.URL.Host {
+			for _, h := range []string{"Authorization", "Cookie"} {
+				r.Header.Set(h, via[0].Header.Get(h))
+			}
+		}
+		return inner(r, via)
+	}
+	leaked, _ := leaksAcrossHosts(t, c, srv, s)
+	if len(leaked) == 0 {
+		t.Fatal("a client that puts credentials back on a same-host hop after a cross-domain one was not noticed")
+	}
+	for _, l := range leaked {
+		if !strings.HasPrefix(l, "b.example.com/chain-land ") {
+			t.Errorf("the leak should reach only the chain's landing page, got %q", l)
+		}
+	}
+}
