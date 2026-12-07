@@ -865,7 +865,9 @@ var effectiveMode atomic.Int32
 // NoteRouterMode records the mode a router runs in. The router calls it when
 // it is built and on every request it serves, so the health probes report
 // the mode of the router actually in use, however the app wraps it. An app
-// has one router; two serving at once with different modes would report
+// has one router. /healthz is served by the router itself, so its header and
+// the healthcheck's line are always the serving router's mode; /readyz is
+// answered by package serve before any router, so with two routers it shows
 // whichever served last.
 func NoteRouterMode(m AssertionMode) { effectiveMode.Store(int32(m)) }
 

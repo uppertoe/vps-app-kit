@@ -92,7 +92,7 @@ func New(ancestor, publicOrigin, app, builtURL string) (Config, error) {
 	if err != nil || own.Scheme != "https" || own.Host == "" {
 		return Config{}, fmt.Errorf("frame: %s needs the app's https public origin (router.Options.PublicOrigin)", EnvAncestor)
 	}
-	if strings.EqualFold(own.Scheme+"://"+own.Host, ancestor) {
+	if strings.EqualFold(secure.CanonicalOrigin(publicOrigin), ancestor) || strings.EqualFold(own.Scheme+"://"+own.Host, ancestor) {
 		return Config{}, fmt.Errorf("frame: %s is the app's own origin, which would send every visit back to itself", EnvAncestor)
 	}
 	a, err1 := publicsuffix.EffectiveTLDPlusOne(host)

@@ -152,8 +152,12 @@ func New(opts Options) *Router {
 	}
 	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion}
 	gateway.NoteRouterMode(opts.Assertion.Mode())
-	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() && opts.Log != nil {
-		opts.Log.Warn("framing: FRAME_ANCESTOR is set, but the app passes no frame.Config in router.Options.Frame, so it refuses to be framed; build one with frame.FromEnv")
+	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() {
+		lg := opts.Log
+		if lg == nil {
+			lg = slog.Default()
+		}
+		lg.Warn("framing: FRAME_ANCESTOR is set, but the app passes no frame.Config in router.Options.Frame, so it refuses to be framed; build one with frame.FromEnv")
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

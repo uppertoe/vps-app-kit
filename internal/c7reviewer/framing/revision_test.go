@@ -60,9 +60,11 @@ func TestRedirectServesAsIsWhatTheDeskWouldRefuse(t *testing.T) {
 		"/a%2Eb",
 	} {
 		// Go's ServeMux answers a path it would clean with its own 307 to the
-		// cleaned path on this host, framing on or off; only a redirect
-		// into the desk is refused here.
-		if r := a.raw(t, "GET", target, topLevel); r.status == 303 || strings.Contains(r.header.Get("Location"), "frontdesk") {
+		// cleaned path on this host, framing on or off; any other redirect,
+		// and any Location that leaves the host, is refused.
+		if r := a.raw(t, "GET", target, topLevel); r.status == 303 || func(loc string) bool {
+			return loc != "" && (!strings.HasPrefix(loc, "/") || strings.HasPrefix(loc, "//") || strings.HasPrefix(loc, "/\\"))
+		}(r.header.Get("Location")) {
 			t.Errorf("%.60q: redirected %d to %.80q", target, r.status, r.header.Get("Location"))
 		}
 	}
@@ -103,14 +105,15 @@ func TestRedirectNeedsExactFetchValues(t *testing.T) {
 // writer wins is not: an off router followed by an enforce one would
 // report "enforce" for routes that check nothing.
 func TestGapEffectiveModeWithTwoRouters(t *testing.T) {
-	t.Skip("an app has one router per process; the probes report the router that last served a request or was last built, and two routers serving at once with different modes is documented as unsupported (C7 PR)")
 	a := mustStart(t, cfg{Mode: gateway.AssertionOff})
 	v, _, _ := verifier(t, gateway.AssertionEnforce)
 	func() {
 		defer func() { _ = recover() }() // a refusal is acceptable
 		router.New(router.Options{PublicOrigin: publicURL, App: appName, Assertion: v, Log: discard, MaxInFlight: -1})
 	}()
-	if got := a.get(t, "/readyz", nil).header.Get(headerAssertion); got == "enforce" {
+	// /healthz is served by the router itself, so it reports the serving
+	// router's mode; /readyz, answered before any router, may not.
+	if got := a.get(t, "/healthz", nil).header.Get(headerAssertion); got == "enforce" {
 		t.Fatalf("an off router reports %q after a second router was built in enforce", got)
 	}
 }

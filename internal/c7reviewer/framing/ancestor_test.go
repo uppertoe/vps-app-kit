@@ -220,6 +220,7 @@ func TestFrameAncestorRevisionRefusals(t *testing.T) {
 		"no app name":     {NoApp: true, FrameAncestor: val(desk)},
 		"own origin":      {FrameAncestor: val(publicURL)},
 		"own origin port": {PublicOrigin: "https://bookings.backbar.run:8443", FrameAncestor: val("https://bookings.backbar.run:8443")},
+		"own origin :443": {PublicOrigin: publicURL + ":443", FrameAncestor: val(publicURL)},
 		"explicit 443":    {FrameAncestor: val(desk + ":443")},
 		"spaces only":     {FrameAncestor: val("  ")},
 		"tab only":        {FrameAncestor: val("\t")},
