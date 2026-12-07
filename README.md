@@ -1132,7 +1132,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.16.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.17.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
@@ -1403,9 +1403,10 @@ release of the same name. Four steps fall to the person releasing.
    `.github/scripts/release-guard.sh vX.Y.Z`. It passes when the tag equals
    `KIT_TOOLS` in both workflows and `MIN_KIT` is a release no newer than the tag, and otherwise
    says which value to change.
-3. Tag the merged commit and publish the release, for example
-   `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`, then
-   `gh release create vX.Y.Z --title vX.Y.Z --notes-file notes.md`.
+3. Publish the release on the merged commit, and let GitHub create the tag:
+   `gh release create vX.Y.Z --target <merge commit> --title vX.Y.Z --notes-file notes.md`.
+   GitHub cuts the tag, so nobody's own signing key is needed, and the
+   release names the commit it was cut from.
 4. The `Release guard` workflow runs the same script on the tag push. A red
    run on the tag means the release was cut with a `KIT_TOOLS` that does not
    match it, so apps pinning the workflow at that commit would run an older
