@@ -735,7 +735,11 @@ to no tenant, or one every tenant would read. Use `CreateForTenant(owner,
 tenant)` or `CreateUnderForTenant(parentKey, owner, tenant)` with a tenant
 from the app's own data, such as `Job.Tenant`, never one from a request.
 `CreateUnderForTenant`'s `Under` also checks that the parent is in that
-tenant.
+tenant. To read or change one tenant's records outside a request, use
+`ScopeIn(tenant)` and `GrantIn(id, action, tenant)` rather than `Scope` and
+`Grant`, which cross every tenant. `Grant(id, ownership.Edit)` never
+reaches a baseline row: the baseline changes only through migrations and
+seed data.
 
 A job enqueued from a request keeps the person's tenant in a column of its
 own, never in the payload. The worker runs the handler with an identity that
@@ -743,8 +747,10 @@ names only that tenant, so its `Check` and `Visible` calls are confined to
 it, and a `Key` is unique within a tenant.
 
 Key every cache with `id.TenantKey(...)`, which answers `ErrNoTenantKey`
-for an identity with no tenant, so such a request is answered without the
-cache rather than from a key every such identity would share. The access matrix needs a column
+for an identity with no valid tenant, so such a request is answered without
+the cache rather than from a key every such identity would share. Each part
+is written with its length in front, so `TenantKey("a|b")` and
+`TenantKey("a", "b")` never collide. The access matrix needs a column
 headed Another tenant, whose cells all read `no`. testkit then:
 
 - seeds records in a second tenant and fails any response that carries
@@ -769,7 +775,11 @@ run that switches off only the tenant condition.
 
 An app that declares tenancy refuses to start unless the server sets
 `GATEWAY_SENDS_TENANT=true`, which means that the gateway signs a tenant
-claim for this app, and `GATEWAY_ASSERTION=enforce` (tests need neither).
+claim for this app, and `GATEWAY_ASSERTION=enforce`. Tests need both too;
+`testkit.SignedIdentity` sets them, so call it before `ownership.New`. The
+tenant column must be declared `TEXT` with the default collation: `COLLATE
+NOCASE` or `RTRIM`, or a generated column, is refused, because two
+different tenants could then compare as equal.
 A forgotten change on the server is therefore a refused start rather than an
 open one.
 
