@@ -64,6 +64,8 @@ type Job struct {
 	// Tenant is the tenant of the person whose request enqueued the job,
 	// or "" for none. The handler's context carries it as the identity.
 	Tenant string
+	// ephemeral is true for a job enqueued with Ephemeral.
+	ephemeral bool
 }
 
 // Handler does one job. It should stop promptly when ctx is done.
@@ -130,7 +132,8 @@ const schema = `CREATE TABLE IF NOT EXISTS kit_jobs (
 	last_error TEXT,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
-	tenant TEXT);
+	tenant TEXT,
+	ephemeral INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS kit_jobs_due ON kit_jobs (state, run_at);`
 
 // addTenant adds the tenant column to a kit_jobs table made before it
@@ -142,6 +145,17 @@ func addTenant(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `ALTER TABLE kit_jobs ADD COLUMN tenant TEXT`)
+	return err
+}
+
+// addEphemeral adds the ephemeral column to a kit_jobs table made before it
+// existed.
+func addEphemeral(ctx context.Context, db *sql.DB) error {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('kit_jobs') WHERE name = 'ephemeral'`).Scan(&n); err != nil || n == 1 {
+		return err
+	}
+	_, err := db.ExecContext(ctx, `ALTER TABLE kit_jobs ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0`)
 	return err
 }
 
@@ -177,6 +191,9 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
 		return nil, err
 	}
 	if err := addTenant(ctx, db); err != nil {
+		return nil, err
+	}
+	if err := addEphemeral(ctx, db); err != nil {
 		return nil, err
 	}
 	b := make([]byte, 6)
@@ -216,6 +233,31 @@ type enqueue struct {
 	key         string
 	delay       time.Duration
 	maxAttempts int
+	ephemeral   bool
+}
+
+// Ephemeral marks a job whose payload holds what must not be kept, such as
+// an email's address and text (package mail). When the job finishes, done or
+// failed, its payload is emptied; and every error it records or logs, at
+// every attempt, is only its class (temporary, permanent, panic or
+// interrupted), never the error's text, which can echo the payload. The
+// payload is emptied with SQLite's secure delete on for that statement, so
+// the old bytes are overwritten rather than left in free pages.
+func Ephemeral() Option { return func(e *enqueue) { e.ephemeral = true } }
+
+// permanentError marks an error that retrying cannot cure.
+type permanentError struct{ err error }
+
+func (p permanentError) Error() string { return p.err.Error() }
+func (p permanentError) Unwrap() error { return p.err }
+
+// Permanent wraps err so that the queue marks the job failed at once,
+// without using its remaining attempts. Permanent(nil) is nil.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentError{err}
 }
 
 // Option adjusts one Enqueue.
@@ -292,11 +334,11 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 	now := q.now().UnixMilli()
 	var id int64
 	err := db.QueryRowContext(ctx, `INSERT INTO kit_jobs
-		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at, tenant)
-		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at, tenant, ephemeral)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (idem_key) DO NOTHING
 		RETURNING id`,
-		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now, tenant).Scan(&id)
+		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now, tenant, e.ephemeral).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -397,8 +439,8 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 			WHERE kind IN (`+marks+`)
 			AND ((state = 'queued' AND run_at <= ?) OR (state = 'running' AND locked_until <= ?))
 			ORDER BY run_at, id LIMIT 1)
-		RETURNING id, kind, payload, idem_key, attempts, max_attempts, tenant`, args...).
-		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts, &tenant)
+		RETURNING id, kind, payload, idem_key, attempts, max_attempts, tenant, ephemeral`, args...).
+		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts, &tenant, &j.ephemeral)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -480,8 +522,9 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 		if e := q.db.QueryRowContext(context.WithoutCancel(ctx), `SELECT max_attempts FROM kit_jobs WHERE id = ?`, j.ID).Scan(&maxAttempts); e != nil {
 			maxAttempts = j.Attempt + 1
 		}
-		msg := err.Error()
-		if j.Attempt >= maxAttempts {
+		msg := errText(j, err)
+		var perm permanentError
+		if j.Attempt >= maxAttempts || errors.As(err, &perm) {
 			q.finish(worker, j, "failed", 0, msg)
 			q.o.Log.Error("job failed", "job", j.ID, "kind", j.Kind, "attempts", j.Attempt, "err", msg)
 			return
@@ -492,11 +535,33 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	}
 }
 
+// errText is what the queue records and logs of a job's error: the text,
+// or for an Ephemeral job only its class.
+func errText(j Job, err error) string {
+	if !j.ephemeral {
+		return err.Error()
+	}
+	var perm permanentError
+	var pan panicError
+	switch {
+	case errors.As(err, &perm):
+		return "permanent"
+	case errors.As(err, &pan):
+		return "panic"
+	}
+	return "temporary"
+}
+
+// panicError is a handler's panic.
+type panicError struct{ v any }
+
+func (p panicError) Error() string { return fmt.Sprintf("jobs: handler panicked: %v", p.v) }
+
 // call runs the handler, turning a panic into an error.
 func call(ctx context.Context, h Handler, j Job) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("jobs: handler panicked: %v", r)
+			err = panicError{r}
 		}
 	}()
 	return h(ctx, j)
@@ -519,11 +584,30 @@ func (q *Queue) finish(worker string, j Job, state string, attemptDelta int, msg
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	now := q.now().UnixMilli()
+	// An Ephemeral job's payload is emptied once it is done or failed, with
+	// secure_delete on for that statement, so that SQLite overwrites the old
+	// bytes rather than leaving them in free pages.
+	if j.ephemeral && (state == "done" || state == "failed") {
+		if conn, err := q.db.Conn(ctx); err == nil {
+			defer conn.Close()
+			if _, err := conn.ExecContext(ctx, `PRAGMA secure_delete = ON`); err == nil {
+				defer conn.ExecContext(context.Background(), `PRAGMA secure_delete = OFF`) //nolint:errcheck
+			}
+			_, err = conn.ExecContext(ctx, `UPDATE kit_jobs
+		SET state = ?, attempts = attempts + ?, last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = ?, payload = X''
+		WHERE id = ? AND locked_by = ?`, state, attemptDelta, last, now, j.ID, worker)
+			if err != nil {
+				q.o.Log.Error("could not record a job's outcome; it will run again when its lock lapses", "job", j.ID, "kind", j.Kind, "err", err)
+			}
+			return
+		}
+	}
 	_, err := q.db.ExecContext(ctx, `UPDATE kit_jobs
 		SET state = ?, attempts = attempts + ?, last_error = ?, locked_by = NULL, locked_until = NULL,
-			run_at = CASE WHEN ? = 'queued' THEN ? ELSE run_at END, updated_at = ?
+			run_at = CASE WHEN ? = 'queued' THEN ? ELSE run_at END, updated_at = ?,
+			payload = CASE WHEN ephemeral = 1 AND ? IN ('done', 'failed') THEN X'' ELSE payload END
 		WHERE id = ? AND locked_by = ?`,
-		state, attemptDelta, last, state, now, now, j.ID, worker)
+		state, attemptDelta, last, state, now, now, state, j.ID, worker)
 	if err != nil {
 		q.o.Log.Error("could not record a job's outcome; it will run again when its lock lapses", "job", j.ID, "kind", j.Kind, "err", err)
 	}

@@ -32,7 +32,7 @@ app should be built some other way.
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
 | `jobs` | A small job queue in the app's SQLite database, and the default way to do work outside a request: a fixed number of workers, retries with a growing delay, recovery of jobs a crash left running, and idempotency keys. |
-| `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
+| `mail` | Sends plain-text email through SES over SMTP with STARTTLS, to a demonstration's capture listener, or prints it to the log in development, chosen with `FromEnv`; `NewQueue` sends through the job queue. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
@@ -402,6 +402,40 @@ both run workers against one database.
 
 The payload and any error text are stored in the database. Keep the payload
 to identifiers, never a person's details or a secret.
+
+## Email through the job queue
+
+`mail.FromEnv(log)` chooses the transport from the server's settings:
+`MAIL_TRANSPORT=ses` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
+`SMTP_PASSWORD`), `MAIL_TRANSPORT=capture` (`MAIL_CAPTURE_ADDR`,
+`MAIL_CAPTURE_DOMAIN`) or `MAIL_TRANSPORT=log`. Unset, it is `ses` when
+`SMTP_HOST` is set and `log` otherwise; it refuses an unknown value, capture
+settings without `MAIL_TRANSPORT=capture`, and settings the transport would
+refuse. An app that builds `mail.SMTP` itself is unchanged.
+
+`mail.NewQueue(queue, sender)` registers the `kit.mail` job and returns a
+`Mailer`. `Mailer.Send(ctx, msg)`, or `Mailer.SendTx(ctx, tx, msg)` to queue
+it in the same transaction as the write that calls for it, checks the message in the request
+(including the capture transport's rules) and enqueues it, so the request
+never waits on the mail server. The job keeps the request's tenant, so
+expiring a tenant deletes its unsent mail and the message is sent as that
+tenant. A temporary failure is retried; a 5xx reply or a refusal is not
+(`jobs.Permanent`). The job is `jobs.Ephemeral`: once it is done or failed
+its payload is emptied (with SQLite's secure delete for that statement),
+and every error it records or logs is only its class.
+
+The capture transport (`mail.Capture`) is for a demonstration whose inbox
+is a capture listener on an internal Docker network. It sends plain SMTP
+with no STARTTLS and no credential, and refuses before connecting: an
+address that is not a single service name or a private IP; a domain not
+under `.invalid`, `.test`, `.example` or `.localhost`; any address not
+exactly at that domain in plain ASCII; more than one recipient; at
+`demo.example.invalid`, a recipient that is not a persona's address
+(`first.last.suffix`); a message over 64 KiB; and in an app with tenancy,
+a message with no tenant. It writes the sending tenant as
+`X-Backbar-Workspace`, which the listener checks against the recipient's
+workspace. A 250 to the message's data counts as delivered, whatever
+happens to the closing QUIT.
 
 ## Records within a page
 
@@ -1307,7 +1341,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.19.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.20.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
