@@ -97,6 +97,16 @@ so the router refuses everyone before the checks are reached. The run
 reports such a check as guarded and passes, because there is nothing for the
 matrix to catch.
 
+A child table's list read through `VisibleUnder`, under one parent record
+whose grant came from `Check`, holds the parent's key in its own condition.
+When switching off a check on the child would have widened the list over the
+whole table but not under that parent, the parent's check is what confines
+the list. The run reports the check as guarded by parent and passes, but only
+when the run that switches off the parent's own check is caught. Otherwise
+the run is missed, and the message names the parent's run. A list built from
+`Visible` with the app's own `AND request_id = ?` proves nothing about the
+parent, so it is reported as missed.
+
 An app can also ask its ordinary CI to run the mutation on a pull request
 that changes the access rules, by passing `mutation-on-access-changes: true`
 to the shared workflow. A change to `app.yaml`, to the access matrix, to

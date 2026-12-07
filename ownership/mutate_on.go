@@ -28,6 +28,12 @@
 // check off let them reach a record the check would have refused. A check
 // that was reached but never widened anyone's reach is one the route's guard
 // already covers, and cmd/kitmutate reports it as guarded rather than missed.
+//
+// A list read through VisibleUnder adds a fifth field, parent:<table>:<action>,
+// when switching the check off would have widened the person's reach over
+// the whole table, but not over the records under the parent record the
+// Grant names. cmd/kitmutate reports such a check as guarded by the parent,
+// but only when its run of the parent's own check is caught.
 
 package ownership
 
@@ -75,6 +81,17 @@ var noted sync.Map
 // ignored: kitmutate then reads the check as never reached, which fails
 // the run rather than excusing it.
 func noteMutation(table, op string, who gateway.Identity, widened bool) {
+	noteMutationUnder(table, op, who, widened, "")
+}
+
+// noteMutationUnder is noteMutation with a fifth field, parent, for a list
+// read through VisibleUnder: "" when the parent's key changed nothing, and
+// otherwise the parent table and the grant's action, such as
+// "requests:read", when switching the check off widened the person's reach
+// over the whole table but not over the records under the parent the
+// Grant names. cmd/kitmutate reads such a line as guarded by the parent's
+// check, and accepts it only when switching that check off is caught.
+func noteMutationUnder(table, op string, who gateway.Identity, widened bool, parent string) {
 	tt, to := target()
 	if tt == "" || tt != table || (to != "" && to != op && to != opRole) {
 		return
@@ -83,7 +100,11 @@ func noteMutation(table, op string, who gateway.Identity, widened bool) {
 	if path == "" {
 		return
 	}
-	line := strings.Join([]string{table, op, describe(who), fmt.Sprint(widened)}, "\t") + "\n"
+	fields := []string{table, op, describe(who), fmt.Sprint(widened)}
+	if parent != "" {
+		fields = append(fields, "parent:"+parent)
+	}
+	line := strings.Join(fields, "\t") + "\n"
 	if _, seen := noted.LoadOrStore(path+"\x00"+line, true); seen {
 		return
 	}

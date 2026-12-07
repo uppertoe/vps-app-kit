@@ -103,9 +103,9 @@ func tableRefRe(table string) *regexp.Regexp {
 
 // proofMethods are the calls that tie a statement to the ownership
 // package's proof for one table, when one of their arguments names that
-// table: a policy's Visible, Check and Create calls, and a grant's or
+// table: a policy's Visible, VisibleUnder, Check and Create calls, and a grant's or
 // scope's Where, WhereAs, Owner and Record.
-var proofMethods = map[string]bool{"Visible": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true, "CreateForTenant": true,
+var proofMethods = map[string]bool{"Visible": true, "VisibleUnder": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true, "CreateForTenant": true,
 	"Grant": true, "Where": true, "WhereAs": true, "Owner": true, "Record": true}
 
 // aliasRe matches SQL that gives a table another name, such as
@@ -335,7 +335,8 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 			})
 		}
 		// The tables the function ties itself to. A scope that reads every
-		// record, from an Unrestricted variable or a policy's Visible, ties
+		// record, from an Unrestricted variable or a policy's Visible or
+		// VisibleUnder, ties
 		// the function to its table for reading only: it is no proof that
 		// the person may add or change a record there.
 		named, readNamed := map[string]bool{}, map[string]bool{}
@@ -349,7 +350,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 				if !ok {
 					return false
 				}
-				if sel.Sel.Name == "Visible" {
+				if sel.Sel.Name == "Visible" || sel.Sel.Name == "VisibleUnder" {
 					return true
 				}
 				id, ok := sel.X.(*ast.Ident)
@@ -383,7 +384,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 				}
 			}
 			if proofMethods[sel.Sel.Name] {
-				readOnly := sel.Sel.Name == "Visible" || isReadScope(sel.X)
+				readOnly := sel.Sel.Name == "Visible" || sel.Sel.Name == "VisibleUnder" || isReadScope(sel.X)
 				for _, a := range x.Args {
 					if table, ok := stringArg(a); ok {
 						if readOnly {

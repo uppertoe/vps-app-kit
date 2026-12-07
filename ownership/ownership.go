@@ -698,7 +698,7 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	if err != nil {
 		return Grant{}, err
 	}
-	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: c}, nil
+	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: c, checked: true}, nil
 }
 
 // note tells the mutation build that a check was reached, and whether
@@ -706,19 +706,44 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 // refused. A child table's link to its parent is noted as its own operation.
 // Outside the mutation build it does nothing.
 func (p *Policy) note(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTenant, read bool, where string, whereArgs ...any) {
+	p.noteUnder(ctx, t, op, who, held, used, link, inTenant, read, nil, where, whereArgs...)
+}
+
+// noteUnder is note for a list read through VisibleUnder, when under is
+// the parent's Grant: each check is then judged twice, over the records
+// under the parent the Grant names, which is what the person reaches, and
+// over the whole table. A check whose switching off widened the person's
+// reach over the whole table only is noted with the parent, and
+// cmd/kitmutate reports it as guarded by the parent's own check.
+func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTenant, read bool, under *Grant, where string, whereArgs ...any) {
 	if !mutationBuild {
 		return
 	}
 	full := p.fullCondition(t, read, held, who, true, true)
-	noteMutation(t.name, op, who, (held != used || !inTenant) &&
-		p.widened(ctx, t, p.fullCondition(t, read, used, who, true, inTenant), full, where, whereArgs...))
+	judge := func(off bool, c cond) (bool, string) {
+		if !off {
+			return false, ""
+		}
+		if under == nil {
+			return p.widened(ctx, t, c, full, where, whereArgs...), ""
+		}
+		if p.widened(ctx, t, c, full, q(t.name)+"."+q(t.parentCol)+" = ?", under.id) {
+			return true, ""
+		}
+		if p.widened(ctx, t, c, full, where, whereArgs...) {
+			return false, under.table + ":" + under.action.String()
+		}
+		return false, ""
+	}
+	w, pg := judge(held != used || !inTenant, p.fullCondition(t, read, used, who, true, inTenant))
+	noteMutationUnder(t.name, op, who, w, pg)
 	if t.parent != "" {
-		noteMutation(t.name, opParent, who, !link &&
-			p.widened(ctx, t, p.fullCondition(t, read, used, who, false, true), full, where, whereArgs...))
+		w, pg := judge(!link, p.fullCondition(t, read, used, who, false, true))
+		noteMutationUnder(t.name, opParent, who, w, pg)
 	}
 	if t.tenant != "" {
-		noteMutation(t.name, opTenant, who, !inTenant &&
-			p.widened(ctx, t, p.fullCondition(t, read, used, who, link, false), full, where, whereArgs...))
+		w, pg := judge(!inTenant, p.fullCondition(t, read, used, who, link, false))
+		noteMutationUnder(t.name, opTenant, who, w, pg)
 	}
 }
 
@@ -858,6 +883,45 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 	return Scope{table: t.name, cond: c}, nil
 }
 
+// VisibleUnder returns the Scope of a child table's records under one
+// parent record that the person may read: Visible's scope, narrowed in its
+// own condition to the records whose parent column holds the key of the
+// record parent names. parent must be a Grant from Check on the child's
+// parent table, with Read or Edit; any other Grant, including one from
+// Unrestricted, Create or CreateUnder, is refused with an error. Use it for
+// a parent's page that lists the records under it:
+//
+//	g, err := own.Check(ctx, "requests", id, ownership.Read)
+//	comments, err := own.VisibleUnder(ctx, "comments", g)
+//	cond, args, err := comments.Where("comments")
+//	rows, err := db.QueryContext(ctx, `SELECT body FROM comments WHERE `+cond+` ORDER BY id`, args...)
+//
+// Because the parent's key is part of the scope, cmd/kitmutate can prove
+// that the parent's check confines the list, and reports a child's check
+// that the parent's grant already covers as guarded by the parent rather
+// than missed, provided switching off the parent's own check is caught. A
+// list built from Visible with the app's own "AND request_id = ?" cannot be
+// proved this way.
+func (p *Policy) VisibleUnder(ctx context.Context, tableName string, parent Grant) (Scope, error) {
+	t, err := p.table(tableName)
+	if err != nil {
+		return Scope{}, err
+	}
+	if t.parent == "" {
+		return Scope{}, fmt.Errorf("ownership: %s is not a child table; list its records with Visible", t.name)
+	}
+	if parent.table != t.parent || !parent.checked || (parent.action != Read && parent.action != Edit) {
+		return Scope{}, fmt.Errorf("ownership: VisibleUnder(%q) needs the Grant from Check on the %s record, with ownership.Read or ownership.Edit", t.name, t.parent)
+	}
+	who := identity(ctx)
+	held, used := p.decide(t, opList, t.read, who)
+	link, inTenant := linked(t), scoped(t, opList)
+	c := p.fullCondition(t, true, used, who, link, inTenant)
+	c = cond{sql: "(" + c.sql + ") AND " + self + "." + q(t.parentCol) + " = ?", args: append(append([]any(nil), c.args...), parent.id), chain: c.chain}
+	p.noteUnder(ctx, t, opList, who, held, used, link, inTenant, true, &parent, "1")
+	return Scope{table: t.name, cond: c}, nil
+}
+
 // Grant is the proof that a person may take one action on one record, or
 // add one record. Only Check, Create, CreateUnder and an Unrestricted value
 // make a valid Grant; the zero Grant allows nothing.
@@ -883,6 +947,8 @@ type Grant struct {
 	// allows nothing: every accessor answers ErrNoTenant.
 	tenant   string
 	noTenant bool
+	// checked marks a Grant from Check, the only kind VisibleUnder takes.
+	checked bool
 }
 
 // Record returns the key of the record the Grant allows, provided the Grant

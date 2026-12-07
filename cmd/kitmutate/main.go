@@ -42,13 +42,20 @@
 // an app that declares tenancy always has a check to switch off, the tenant
 // condition, even when it is public for reading and changing.
 //
-// Each run ends in one of four ways:
+// Each run ends in one of five ways:
 //
 //	caught   the matrix failed, as it should
 //	guarded  the checks were reached, but switching them off let nobody
 //	         reach a record they would have refused, because the route's
 //	         guard had already refused everyone they would refuse; there was
 //	         nothing for the matrix to catch, and the run passes
+//	guarded by parent
+//	         a child table's list, read through ownership.VisibleUnder with
+//	         the Grant from Check on its parent record, would have widened
+//	         over the whole table but not under that parent record, so the
+//	         parent's check is what confines it; the run passes only when
+//	         switching off that check of the parent's is caught (or is
+//	         itself guarded by its own parent's), and is MISSED otherwise
 //	unused   with -ops, no test reached that operation's check, which is
 //	         right when the app has no page that does it; the run passes
 //	MISSED   the matrix passed although switching the checks off let
@@ -145,10 +152,11 @@ const (
 	guarded
 	unused
 	missed
+	guardedByParent
 )
 
 func (o outcome) String() string {
-	return [...]string{"caught", "guarded", "unused", "MISSED"}[o]
+	return [...]string{"caught", "guarded", "unused", "MISSED", "guarded by parent"}[o]
 }
 
 type result struct {
@@ -158,6 +166,10 @@ type result struct {
 	// widened lists who reached a record the switched-off check would
 	// have refused.
 	widened []string
+	// under lists the parents, as "table:action", whose check confined a
+	// list that switching this check off would otherwise have widened; the
+	// outcome waits on those parents' runs (resolve).
+	under   []string
 	message string
 }
 
@@ -262,6 +274,10 @@ func goTest(o options, env []string, report string) (string, error) {
 type reached struct {
 	op, who string
 	widened bool
+	// parent is "table:action" when the check was reached through
+	// ownership.VisibleUnder and the parent's key confined what switching
+	// it off would have widened; "" otherwise.
+	parent string
 }
 
 func readReport(path string) ([]reached, error) {
@@ -275,10 +291,18 @@ func readReport(path string) ([]reached, error) {
 	var out []reached
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 4 {
+		if len(f) != 4 && len(f) != 5 {
 			continue
 		}
-		out = append(out, reached{op: f[1], who: f[2], widened: f[3] == "true"})
+		rp := reached{op: f[1], who: f[2], widened: f[3] == "true"}
+		if len(f) == 5 {
+			parent, ok := strings.CutPrefix(f[4], "parent:")
+			if !ok {
+				continue
+			}
+			rp.parent = parent
+		}
+		out = append(out, rp)
 	}
 	return out, nil
 }
@@ -292,11 +316,15 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 			r.failures = append(r.failures, strings.TrimSpace(line[i:]))
 		}
 	}
-	seen := map[string]bool{}
+	seen, under := map[string]bool{}, map[string]bool{}
 	for _, rp := range report {
 		if rp.widened && !seen[rp.who] {
 			seen[rp.who] = true
 			r.widened = append(r.widened, rp.who)
+		}
+		if rp.parent != "" && !under[rp.parent] {
+			under[rp.parent] = true
+			r.under = append(r.under, rp.parent)
 		}
 	}
 	switch {
@@ -315,6 +343,9 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 	case len(report) == 0:
 		r.outcome = missed
 		r.message = fmt.Sprintf("no test reached %s, so the access matrix proves nothing about them; register an Action for every page that reads or changes %s", m.what(), m.table)
+	case len(r.widened) == 0 && len(r.under) > 0:
+		// Decided by resolve, once the parents' runs are known.
+		r.outcome = guardedByParent
 	case len(r.widened) == 0:
 		obj, subj := m.it()
 		r.outcome = guarded
@@ -325,6 +356,65 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 		r.message = fmt.Sprintf("with %s switched off, %s reached records %s would have refused, and the access matrix still passed. Check the rows for the pages that reach %s: each cell for those identities should say no or own, and a page without a row needs one", m.what(), strings.Join(r.widened, ", "), subj, m.table)
 	}
 	return r
+}
+
+// parentRuns names the runs of a parent's checks that must be caught for a
+// child's run to be guarded by that parent: the run of every check on the
+// parent, the run of the check that made the Grant (read or edit), and,
+// when the child's tenant condition was switched off, the parent's tenant
+// run. A run that is not in the list is left out, so without -ops only the
+// run of every check on the parent counts.
+func parentRuns(m mutation, under string, listed map[string]bool) []string {
+	table, action, _ := strings.Cut(under, ":")
+	out := []string{table}
+	for _, name := range []string{table + " " + action, table + " " + opTenantName} {
+		if name == table+" "+opTenantName && m.op != "" && m.op != opTenantName {
+			continue
+		}
+		if listed[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// opTenantName is the tenant operation's name, as Ops spells it.
+const opTenantName = "tenant"
+
+// resolve decides a run that waits on its parents' runs: guarded by parent
+// when every parent run it needs was caught, or was itself guarded by its
+// own parent, and MISSED otherwise. It reports false when a run it needs
+// has not been decided yet.
+func resolve(r *result, done map[string]result, listed map[string]bool) bool {
+	var short []string
+	for _, under := range r.under {
+		for _, name := range parentRuns(r.mutation, under, listed) {
+			pr, ok := done[name]
+			if !ok {
+				if listed[name] {
+					return false
+				}
+				short = append(short, name+" (never run)")
+				continue
+			}
+			if pr.outcome != caught && pr.outcome != guardedByParent {
+				short = append(short, name+" ("+pr.outcome.String()+")")
+			}
+		}
+	}
+	parents := make([]string, len(r.under))
+	for i, u := range r.under {
+		parents[i], _, _ = strings.Cut(u, ":")
+	}
+	if len(short) > 0 {
+		r.outcome = missed
+		r.message = fmt.Sprintf("the tests reached %s only through ownership.VisibleUnder, under a %s record whose check confines the list, but switching that check off was not caught: %s. Fix the parent's rows in the access matrix first, and this run follows", r.what(), strings.Join(parents, ", "), strings.Join(short, ", "))
+		return true
+	}
+	r.outcome = guardedByParent
+	obj, _ := r.it()
+	r.message = fmt.Sprintf("switching %s off would have widened the %s list over the whole table, but the list is read through ownership.VisibleUnder under one %s record, whose own check the matrix catches, so nobody reached a record they would have been refused", obj, r.table, strings.Join(parents, ", "))
+	return true
 }
 
 // docsOutside is the kit's explanation of tests outside the matrix in the
@@ -382,28 +472,69 @@ func mutate(o options, w io.Writer) ([]result, error) {
 		return nil, errors.New("the tests ran nothing:\n" + out)
 	}
 	fmt.Fprintf(w, "kitmutate: the tests pass with every check in place\n")
+	listed := map[string]bool{}
+	for _, mu := range list {
+		listed[mu.String()] = true
+	}
 	var results []result
-	for i, mu := range list {
-		report := filepath.Join(tmp, fmt.Sprintf("report-%d", i))
-		out, testErr := goTest(o, mu.env(), report)
-		lines, err := readReport(report)
-		if err != nil {
-			return nil, err
-		}
-		r := classify(mu, testErr, out, lines)
-		results = append(results, r)
-		fmt.Fprintf(w, "%-8s %s: %s\n", r.outcome, mu, r.message)
+	done := map[string]result{}
+	var waiting []int
+	report := func(r result, out string, testErr error) {
+		fmt.Fprintf(w, "%-8s %s: %s\n", r.outcome, r.mutation, r.message)
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			switch r.outcome {
 			case missed:
-				fmt.Fprintf(w, "::error file=design-docs/access-matrix.md,title=kitmutate %s::%s\n", mu, annotation(r.message))
-			case guarded:
-				fmt.Fprintf(w, "::notice title=kitmutate %s::%s\n", mu, annotation(r.message))
+				fmt.Fprintf(w, "::error file=design-docs/access-matrix.md,title=kitmutate %s::%s\n", r.mutation, annotation(r.message))
+			case guarded, guardedByParent:
+				fmt.Fprintf(w, "::notice title=kitmutate %s::%s\n", r.mutation, annotation(r.message))
 			}
 		}
 		if r.outcome == missed && testErr != nil {
 			fmt.Fprintf(w, "%s\n", indent(out))
 		}
+	}
+	// settle decides every waiting run whose parents' runs are known, until
+	// none changes.
+	settle := func() {
+		for changed := true; changed; {
+			changed = false
+			var still []int
+			for _, i := range waiting {
+				if resolve(&results[i], done, listed) {
+					done[results[i].mutation.String()] = results[i]
+					report(results[i], "", nil)
+					changed = true
+				} else {
+					still = append(still, i)
+				}
+			}
+			waiting = still
+		}
+	}
+	for i, mu := range list {
+		path := filepath.Join(tmp, fmt.Sprintf("report-%d", i))
+		out, testErr := goTest(o, mu.env(), path)
+		lines, err := readReport(path)
+		if err != nil {
+			return nil, err
+		}
+		r := classify(mu, testErr, out, lines)
+		results = append(results, r)
+		if r.outcome == guardedByParent {
+			waiting = append(waiting, i)
+		} else {
+			done[mu.String()] = r
+			report(r, out, testErr)
+		}
+		settle()
+	}
+	// Whatever still waits names a parent run that never ends, which cannot
+	// happen with an acyclic chain of parents; it is MISSED rather than
+	// excused.
+	for _, i := range waiting {
+		results[i].outcome = missed
+		results[i].message = fmt.Sprintf("the tests reached %s only through ownership.VisibleUnder, but the parent's run could not be decided", results[i].what())
+		report(results[i], "", nil)
 	}
 	return results, nil
 }

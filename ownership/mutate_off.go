@@ -15,4 +15,7 @@ func switchedOff(string, string) bool { return false }
 // reached. Outside that build it does nothing.
 func noteMutation(string, string, gateway.Identity, bool) {}
 
+// noteMutationUnder is noteMutation for a list read through VisibleUnder.
+func noteMutationUnder(string, string, gateway.Identity, bool, string) {}
+
 func guardMutation() {}

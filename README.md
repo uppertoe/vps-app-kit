@@ -669,15 +669,26 @@ A child table cannot have a `read_flag`.
 
 `Check` and `Visible` work on a child table as on any other, and the
 condition they return also requires the parent, in the same single query. A
-page that shows one request's comments takes the comments' scope and adds the
-request's key:
+page that shows one request's comments passes the request's grant from
+`Check` to `VisibleUnder`, whose scope holds only the comments under that
+request:
 
 ```go
-sc, err := s.own.Visible(ctx, "comments")
+g, err := s.own.Check(ctx, "requests", r.PathValue("id"), ownership.Read)
+// ...
+sc, err := s.own.VisibleUnder(ctx, "comments", g)
 // ...
 cond, args, err := sc.Where("comments")
-rows, err := db.QueryContext(ctx, `SELECT id, body FROM comments WHERE `+cond+` AND request_id = ? ORDER BY id`, append(args, requestID)...)
+rows, err := db.QueryContext(ctx, `SELECT id, body FROM comments WHERE `+cond+` ORDER BY id`, args...)
 ```
+
+`VisibleUnder` takes only a grant from `Check` on the child's own parent, with
+`Read` or `Edit`, and refuses any other. Because the request's key is part of
+the scope, `kitmutate` can prove that the request's check confines the list.
+A comments check that only the request's check covers is then reported as
+guarded by the parent, not missed. The same page built from `Visible` with its
+own `AND request_id = ?` reads the same rows, but nothing proves the
+confinement, so `kitmutate` reports it as missed.
 
 A child record is added with `CreateUnder`, never `Create`, which refuses a
 child table. `CreateUnder` checks that the person may change the parent named
@@ -1548,7 +1559,7 @@ repository. It runs the checks below.
 | `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities | Every push and pull request |
 | `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
-| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes | Weekly and on each release, from the app's own `mutation.yml` |
+| `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes. A child table's check that only matters over the whole table, on a list read through `VisibleUnder` under a parent the matrix's run of the parent's own check catches, is reported as guarded by parent and passes | Weekly and on each release, from the app's own `mutation.yml` |
 
 `kitlint all` covers the code and templates, the app's direct dependencies (each declared in `app.yaml`, the kit neither replaced nor older than the workflow's minimum), the compose file's §5 block,
 `.env.example`, the design-docs contract, the vendored files (downloaded again
