@@ -1132,7 +1132,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.16.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.17.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
