@@ -15,6 +15,7 @@ package device
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -61,24 +62,35 @@ func (w *boundWriter) Flush() {
 }
 
 // bindingOfWriter finds the binding the router put on w, through any
-// writers wrapped round it, or none.
-func bindingOfWriter(w http.ResponseWriter) binding {
+// writers wrapped round it. ok is false when there is none: a writer the
+// router never bound, or a wrapper with no Unwrap method that hides it.
+// The caller then refuses to write rather than seal for nobody.
+func bindingOfWriter(w http.ResponseWriter) (b binding, ok bool) {
 	for w != nil {
-		if bw, ok := w.(*boundWriter); ok {
-			return bw.b
+		if bw, isBound := w.(*boundWriter); isBound {
+			return bw.b, true
 		}
-		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return binding{}
+		u, canUnwrap := w.(interface{ Unwrap() http.ResponseWriter })
+		if !canUnwrap {
+			return binding{}, false
 		}
 		w = u.Unwrap()
 	}
-	return binding{}
+	return binding{}, false
 }
 
+// ErrUnbound is Write's answer on an app with workspaces when it cannot
+// tell whom the cookie is for: the writer is not the one the router passed
+// to the handler, or is wrapped in a type without an Unwrap method that
+// returns the writer it wraps. Nothing is written, because a cookie sealed
+// for nobody would open on a public page for whoever holds the device.
+var ErrUnbound = errors.New("device: on an app with workspaces a cookie is written only through the router's ResponseWriter, or a wrapper with an Unwrap method returning it, so that it is sealed for the person it belongs to")
+
 // BindWriter returns w carrying the identity of r's context, for the router
-// of an app with workspaces to pass to a gated route's handler: Write then
-// seals each cookie for that workspace and person.
+// of an app with workspaces to pass to a route's handler: Write then seals
+// each cookie for that workspace and person. On a public or webhook route
+// the context names nobody, and the cookie is sealed, explicitly, for
+// nobody.
 func BindWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
 	return &boundWriter{ResponseWriter: w, b: bindingOf(r)}
 }

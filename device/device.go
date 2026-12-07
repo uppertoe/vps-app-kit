@@ -209,12 +209,18 @@ func (c *Cookie[T]) Read(w http.ResponseWriter, r *http.Request) (T, bool) {
 }
 
 // Write sets the cookie to v, signed and stamped with the time. It returns
-// ErrTooLarge rather than send a cookie the browser would drop.
+// ErrTooLarge rather than send a cookie the browser would drop. On an app
+// with workspaces it seals the cookie for the workspace and person the
+// router bound to w, and returns ErrUnbound, writing nothing, when w does
+// not lead back to the router's writer.
 func (c *Cookie[T]) Write(w http.ResponseWriter, v T) error {
 	tenanted := gateway.TenancyRequired()
 	var b binding
 	if tenanted {
-		b = bindingOfWriter(w)
+		var ok bool
+		if b, ok = bindingOfWriter(w); !ok {
+			return ErrUnbound
+		}
 	}
 	return c.write(w, v, tenanted, b)
 }

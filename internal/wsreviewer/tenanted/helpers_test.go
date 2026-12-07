@@ -199,7 +199,3 @@ func (a *app) prefFor(t *testing.T, p person) (mk, pref *http.Cookie) {
 	}
 	return mk, pref
 }
-
-type bytesBuffer = bytes.Buffer
-
-func signedidKey() signedid.Key { return signedid.Generate() }

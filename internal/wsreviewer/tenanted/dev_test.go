@@ -3,6 +3,7 @@
 package tenanted_test
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,8 +11,14 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/device"
+	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	"github.com/uppertoe/vps-app-kit/router"
 )
+
+// Used only by this file, which builds with -tags dev.
+type bytesBuffer = bytes.Buffer
+
+func signedidKey() signedid.Key { return signedid.Generate() }
 
 // C2: the dev stand-in refuses a gated request with no valid tenant on an
 // app with workspaces, as the router refuses the gateway's. Run with -tags dev.

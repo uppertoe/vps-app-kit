@@ -267,6 +267,11 @@ func dropTenantHeader(h http.Handler) http.Handler {
 func stripIdentity(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gateway.StripHeaders(r)
+		if gateway.TenancyRequired() {
+			// A public or webhook route names nobody, so a device cookie
+			// written here is sealed, explicitly, for nobody.
+			w = device.BindWriter(w, r)
+		}
 		h.ServeHTTP(w, r)
 	})
 }

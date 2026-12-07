@@ -49,6 +49,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, checkPrivacy(root, m)...)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
+	findings = append(findings, checkWorkspaceMatrix(root, m)...)
 	warnings = append(warnings, checkOwnership(root, m)...)
 	warnings = append(warnings, checkOwnerFromRequest(root, m)...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)

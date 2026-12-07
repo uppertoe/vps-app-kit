@@ -38,17 +38,17 @@ func checkOwnership(root string, m *manifest.Manifest) []finding {
 				"app.yaml declares records, but there is no access matrix saying who may read and change them; write design-docs/access-matrix.md with the author, and test it with the kit's testkit package"})
 		}
 		out = append(out, checkRecordsPage(root)...)
-		out = append(out, checkWorkspaceMatrix(root, m)...)
 	}
 	out = append(out, checkOwnershipCode(root, m)...)
 	out = append(out, checkOwnerColumns(root, m)...)
 	return out
 }
 
-// checkWorkspaceMatrix warns about a Network or Break-glass card cell other
-// than no in the access matrix of an app with workspaces, which admits only
+// checkWorkspaceMatrix fails a Network or Break-glass card cell other than
+// no in the access matrix of an app with workspaces, which admits only
 // signed-in members of a workspace: the app refuses such routes at start,
-// so the matrix must not promise them.
+// so the matrix must not promise them. Unlike the ownership warnings, this
+// is a failure, because no choice of the author's can make it right.
 func checkWorkspaceMatrix(root string, m *manifest.Manifest) []finding {
 	if !m.Tenanted() {
 		return nil
@@ -66,7 +66,7 @@ func checkWorkspaceMatrix(root string, m *manifest.Manifest) []finding {
 	if perr != nil {
 		for _, line := range strings.Split(perr.Error(), "\n") {
 			if strings.Contains(line, "members of a workspace") {
-				out = append(out, finding{rel, "ownership", line})
+				out = append(out, finding{rel, "workspaces", line})
 			}
 		}
 	}
@@ -76,7 +76,7 @@ func checkWorkspaceMatrix(root string, m *manifest.Manifest) []finding {
 	for _, row := range mx.Rows {
 		for _, key := range []string{testkit.Network, testkit.Card} {
 			if c, ok := row.Cells[key]; ok && c != testkit.No {
-				out = append(out, finding{fmt.Sprintf("%s:%d", rel, row.Line), "ownership",
+				out = append(out, finding{fmt.Sprintf("%s:%d", rel, row.Line), "workspaces",
 					fmt.Sprintf("`%s` allows a %s, but app.yaml declares workspaces, and an app with workspaces admits only signed-in members of a workspace; a network or a break-glass card belongs to none, so the cell must read no", row.ID, key)})
 			}
 		}
