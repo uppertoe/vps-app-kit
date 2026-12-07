@@ -9,11 +9,11 @@ import (
 )
 
 // A report line with a fifth field names the parent; one with any other
-// fifth field is ignored rather than misread.
+// fifth field still counts, without a parent.
 func TestReadReportParent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report")
 	if err := os.WriteFile(path, []byte("comments\ttenant\ta@example.org\tfalse\tparent:requests:read\n"+
-		"comments\ttenant\tb@example.org\tfalse\tsomething\n"+
+		"comments\ttenant\tb@example.org\ttrue\tsomething\n"+
 		"comments\tlist\tc@example.org\ttrue\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestReadReportParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].parent != "requests:read" || got[1].parent != "" || !got[1].widened {
+	if len(got) != 3 || got[0].parent != "requests:read" || got[1].parent != "" || !got[1].widened {
 		t.Errorf("%+v", got)
 	}
 }

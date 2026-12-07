@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func underKeys(t *testing.T, db *sql.DB, sc Scope, table string) string {
+func scopeKeys(t *testing.T, db *sql.DB, sc Scope, table string) string {
 	t.Helper()
 	cond, args, err := sc.Where(table)
 	if err != nil {
@@ -44,7 +44,7 @@ func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := underKeys(t, db, sc, "comments"); got != "1" {
+		if got := scopeKeys(t, db, sc, "comments"); got != "1" {
 			t.Errorf("%v: comments under request 1 are %q, want 1 (not 4, under request 3, nor 3, in another tenant)", a, got)
 		}
 		cond, _, _ := sc.Where("comments")
@@ -58,7 +58,7 @@ func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 }
 
 // VisibleUnder takes only a Grant from Check on the child's own parent.
-func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
+func TestVisibleUnderRefusesEveryOtherGrant(t *testing.T) {
 	resetRegistry(t)
 	p, _ := tenantChildSetup(t)
 	ctx := as(adminA)
@@ -88,7 +88,7 @@ func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 		"a Grant from CreateUnder":        {"comments", under},
 		"a Grant on another table":        {"comments", loan},
 		"a table that is not a child":     {"loans", checked},
-		"a Grant for the child's own row": {"comments", mustCheck(t, p, ctx, "comments", 1)},
+		"a Grant for the child's own row": {"comments", mustReadGrant(t, p, ctx, "comments", 1)},
 	} {
 		if sc, err := p.VisibleUnder(ctx, c.table, c.g); err == nil {
 			t.Errorf("%s: VisibleUnder answered a scope %+v", name, sc)
@@ -99,7 +99,7 @@ func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 	}
 }
 
-func mustCheck(t *testing.T, p *Policy, ctx context.Context, table string, id any) Grant {
+func mustReadGrant(t *testing.T, p *Policy, ctx context.Context, table string, id any) Grant {
 	t.Helper()
 	g, err := p.Check(ctx, table, id, Read)
 	if err != nil {

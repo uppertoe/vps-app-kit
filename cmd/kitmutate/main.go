@@ -280,6 +280,9 @@ type reached struct {
 	parent string
 }
 
+// parentField is the exact form of a report line's fifth field.
+var parentField = regexp.MustCompile(`^parent:([a-z][a-z0-9_]*:(?:read|edit))$`)
+
 func readReport(path string) ([]reached, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -295,12 +298,12 @@ func readReport(path string) ([]reached, error) {
 			continue
 		}
 		rp := reached{op: f[1], who: f[2], widened: f[3] == "true"}
+		// A fifth field names the parent only in its exact form; any
+		// other leaves the line counted, without a parent.
 		if len(f) == 5 {
-			parent, ok := strings.CutPrefix(f[4], "parent:")
-			if !ok {
-				continue
+			if m := parentField.FindStringSubmatch(f[4]); m != nil {
+				rp.parent = m[1]
 			}
-			rp.parent = parent
 		}
 		out = append(out, rp)
 	}
@@ -376,6 +379,29 @@ func parentRuns(m mutation, under string, listed map[string]bool) []string {
 		}
 	}
 	return out
+}
+
+// checkParent makes a run MISSED when a report line names a parent other
+// than the one app.yaml declares for the table (child_of): only the
+// table's own parent's check can confine its list, and ownership never
+// notes another, so such a line is not to be trusted.
+func checkParent(r *result, m *manifest.Manifest) {
+	want := ""
+	if rec, ok := m.RecordFor(r.table); ok {
+		want = rec.ChildOf
+	}
+	for _, under := range r.under {
+		table, _, _ := strings.Cut(under, ":")
+		if want == "" || table != want {
+			declared := "no parent for " + r.table
+			if want != "" {
+				declared = "its parent as " + want
+			}
+			r.outcome = missed
+			r.message = fmt.Sprintf("the report says %s was confined by a %s record, but app.yaml declares %s", r.what(), table, declared)
+			return
+		}
+	}
 }
 
 // opTenantName is the tenant operation's name, as Ops spells it.
@@ -519,6 +545,9 @@ func mutate(o options, w io.Writer) ([]result, error) {
 			return nil, err
 		}
 		r := classify(mu, testErr, out, lines)
+		if r.outcome == guardedByParent {
+			checkParent(&r, m)
+		}
 		results = append(results, r)
 		if r.outcome == guardedByParent {
 			waiting = append(waiting, i)
