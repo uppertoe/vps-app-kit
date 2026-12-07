@@ -39,6 +39,7 @@ app should be built some other way.
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths. `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
+| `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. |
 
@@ -1112,6 +1113,40 @@ and destroyed data cannot gain the marker. Set `MigrationOptions.From` to the
 number after the newest migration, such as `"0003"`, once, and never move it. If the app has never been
 deployed, change the migration that made the table instead of adding one
 that drops it.
+
+## Whether the previous release survives a rollback
+
+A server rolls a failed deploy back to the previous image when the app's
+server bundle declares `vps-scaffold.deploy.migration: compatible` on its
+service, and holds the deploy for a person when it declares `incompatible` or
+nothing. A rollback runs the previous release on a database that the new
+release has already migrated, so `compatible` is a promise that each
+release's schema change still works under the previous release's code. The
+usual way to keep it is to make a change in two releases: add what the new
+code needs now, and remove what the old code needs in a later release.
+
+`kitcompat` proves the promise. It exports the previous release (`-base`) to
+a temporary folder, gives it this release's migrations, and runs its tests
+there, so the previous release's reads and writes run against the new schema.
+CI runs it on every pull request, against the base branch.
+
+```
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.16.0 -base origin/main .
+```
+
+It fails when the previous release's tests fail, and also when a merged
+migration has been edited or removed, or when an app with migrations declares
+`none`, which is only for an app that keeps no data. A release that cannot
+keep the promise declares `incompatible` in that release, and kitcompat then
+says so and passes; the server holds a failed deploy instead of rolling it
+back. Set the label back to `compatible` in the next release.
+
+## Upgrading from v0.15
+
+Add `vps-scaffold.deploy.migration: compatible` under `labels:` on the app's
+service in `deploy/apps/<app>/docker-compose.yml`, and run
+`kitcompat -base origin/main .`. If the newest release cannot keep the
+promise, declare `incompatible` until the next one.
 
 ## Upgrading from v0.14
 

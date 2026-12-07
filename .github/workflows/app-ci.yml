@@ -57,7 +57,7 @@ env:
   # The checks run at this version, named here, never at the version the
   # app's go.mod names: an app pins this workflow by commit, so it cannot
   # choose a weaker or forked checker. Raise both with each kit release.
-  KIT_TOOLS: v0.15.0
+  KIT_TOOLS: v0.16.0
   # The oldest vps-app-kit an app may build with.
   MIN_KIT: v0.8.0
   STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -93,6 +93,19 @@ jobs:
           BASE: ${{ github.base_ref || github.event.repository.default_branch }}
         run: |
           go run "github.com/uppertoe/vps-app-kit/cmd/kitlint@${KIT_TOOLS}" all -upstream -min-kit "$MIN_KIT" -base "origin/${BASE}" .
+      # An app that declares vps-scaffold.deploy.migration: compatible
+      # promises that the previous release still works on this release's
+      # migrations, because a failed deploy rolls back to it. kitcompat runs
+      # the previous release's tests with this release's migrations.
+      - name: The previous release on this release's migrations (kitcompat)
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+            echo "kitcompat: there is no previous release to compare with"
+            exit 0
+          fi
+          go run "github.com/uppertoe/vps-app-kit/cmd/kitcompat@${KIT_TOOLS}" -base "$BASE" .
       - name: Secrets in the history (gitleaks)
         run: docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS" detect --source /repo --no-banner --redact
 
