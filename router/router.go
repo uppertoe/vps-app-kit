@@ -175,6 +175,9 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 		panic("router: " + pattern + " is a webhook route, so its handler must come from webhook.Handler, which verifies every delivery")
 	}
 	method, path := splitPattern(pattern)
+	if KitPath(path) {
+		panic("router: " + pattern + " is under /_kit, which the kit keeps for its internal listener")
+	}
 	if prev, ok := rt.levels[path]; ok && !prev.Equal(level) {
 		panic(fmt.Sprintf("router: %s is %s, but %s was already registered as %s; a path has one access level", pattern, level, path, prev))
 	}
@@ -296,6 +299,13 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.sealed.Store(true)
 	}
 	gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
+	if KitPath(r.URL.Path) {
+		// The kit's internal paths are served only on the internal
+		// listener (package tenancy), never on the app's router, whatever
+		// catch-all route the app registers.
+		rt.opts.Deny(w, r, http.StatusNotFound)
+		return
+	}
 	if rt.shed == nil || r.URL.Path == "/healthz" {
 		rt.mux.ServeHTTP(w, r)
 		return
@@ -326,4 +336,12 @@ func (rt *Router) Table() string {
 		fmt.Fprintf(&b, "%-6s %-40s %s\n", m, r.Path, r.Level)
 	}
 	return b.String()
+}
+
+// KitPath reports whether path is under /_kit, which the kit keeps for its
+// internal listener. The router answers 404 for every such request and
+// refuses to register a route there.
+func KitPath(path string) bool {
+	p := strings.ToLower(path)
+	return p == "/_kit" || strings.HasPrefix(p, "/_kit/")
 }
