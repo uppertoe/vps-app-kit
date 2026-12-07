@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"weak"
 )
 
@@ -43,6 +45,11 @@ type CounterSnapshot struct {
 	// WALBytes is the size of the database's WAL file: 0 when there is none,
 	// and -1 when sqlitex did not open the database and cannot know.
 	WALBytes int64
+	// Statements is the number of statements run on the database since it
+	// was opened, each run of a prepared statement counting once.
+	// Transaction control (BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE) and
+	// PRAGMA do not count. Reading it never resets it.
+	Statements int64
 }
 
 var busyRetries atomic.Int64
@@ -53,6 +60,43 @@ type txState struct {
 	mu      sync.Mutex
 	longest time.Duration
 	slow    atomic.Int64
+	stmts   atomic.Int64
+}
+
+// count adds one statement unless query is transaction control or a
+// PRAGMA.
+func (s *txState) count(query string) {
+	if !uncounted(query) {
+		s.stmts.Add(1)
+	}
+}
+
+func uncounted(query string) bool {
+	q := strings.TrimSpace(query)
+	for strings.HasPrefix(q, "/*") || strings.HasPrefix(q, "--") {
+		if strings.HasPrefix(q, "--") {
+			i := strings.IndexByte(q, '\n')
+			if i < 0 {
+				return true
+			}
+			q = strings.TrimSpace(q[i:])
+			continue
+		}
+		i := strings.Index(q, "*/")
+		if i < 0 {
+			return true
+		}
+		q = strings.TrimSpace(q[i+2:])
+	}
+	end := strings.IndexFunc(q, func(r rune) bool { return !unicode.IsLetter(r) })
+	if end < 0 {
+		end = len(q)
+	}
+	switch strings.ToUpper(q[:end]) {
+	case "BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE", "PRAGMA", "":
+		return true
+	}
+	return false
 }
 
 func (s *txState) done(d time.Duration) {
@@ -97,6 +141,7 @@ func Counters(db *sql.DB) CounterSnapshot {
 	c.LongestTx, st.longest = st.longest, 0
 	st.mu.Unlock()
 	c.SlowTx = st.slow.Load()
+	c.Statements = st.stmts.Load()
 	c.WALBytes = 0
 	if fi, err := os.Stat(st.path + "-wal"); err == nil {
 		c.WALBytes = fi.Size()
@@ -169,13 +214,24 @@ type timingConn struct {
 	st *txState
 }
 
-func (c *timingConn) Prepare(query string) (driver.Stmt, error) { return c.c.Prepare(query) }
+func (c *timingConn) Prepare(query string) (driver.Stmt, error) {
+	s, err := c.c.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	return &countedStmt{s: s, st: c.st, query: query}, nil
+}
 
 func (c *timingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	if p, ok := c.c.(driver.ConnPrepareContext); ok {
-		return p.PrepareContext(ctx, query)
+	p, ok := c.c.(driver.ConnPrepareContext)
+	if !ok {
+		return c.Prepare(query)
 	}
-	return c.c.Prepare(query)
+	s, err := p.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return &countedStmt{s: s, st: c.st, query: query}, nil
 }
 
 func (c *timingConn) Close() error { return c.c.Close() }
@@ -208,14 +264,22 @@ func (c *timingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 
 func (c *timingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if e, ok := c.c.(driver.ExecerContext); ok {
-		return e.ExecContext(ctx, query, args)
+		r, err := e.ExecContext(ctx, query, args)
+		if err != driver.ErrSkip {
+			c.st.count(query)
+		}
+		return r, err
 	}
 	return nil, driver.ErrSkip
 }
 
 func (c *timingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if q, ok := c.c.(driver.QueryerContext); ok {
-		return q.QueryContext(ctx, query, args)
+		r, err := q.QueryContext(ctx, query, args)
+		if err != driver.ErrSkip {
+			c.st.count(query)
+		}
+		return r, err
 	}
 	return nil, driver.ErrSkip
 }
@@ -267,4 +331,66 @@ func (t *timedTx) Rollback() error {
 	err := t.tx.Rollback()
 	t.end()
 	return err
+}
+
+// countedStmt counts each run of a prepared statement.
+type countedStmt struct {
+	s     driver.Stmt
+	st    *txState
+	query string
+}
+
+func (s *countedStmt) Close() error  { return s.s.Close() }
+func (s *countedStmt) NumInput() int { return s.s.NumInput() }
+
+func (s *countedStmt) Exec(args []driver.Value) (driver.Result, error) {
+	s.st.count(s.query)
+	return s.s.Exec(args) //lint:ignore SA1019 forwarded as is
+}
+
+func (s *countedStmt) Query(args []driver.Value) (driver.Rows, error) {
+	s.st.count(s.query)
+	return s.s.Query(args) //lint:ignore SA1019 forwarded as is
+}
+
+func (s *countedStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	s.st.count(s.query)
+	if e, ok := s.s.(driver.StmtExecContext); ok {
+		return e.ExecContext(ctx, args)
+	}
+	v, err := plainValues(args)
+	if err != nil {
+		return nil, err
+	}
+	return s.s.Exec(v) //lint:ignore SA1019 the driver has no ExecContext
+}
+
+func (s *countedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	s.st.count(s.query)
+	if q, ok := s.s.(driver.StmtQueryContext); ok {
+		return q.QueryContext(ctx, args)
+	}
+	v, err := plainValues(args)
+	if err != nil {
+		return nil, err
+	}
+	return s.s.Query(v) //lint:ignore SA1019 the driver has no QueryContext
+}
+
+func (s *countedStmt) CheckNamedValue(v *driver.NamedValue) error {
+	if n, ok := s.s.(driver.NamedValueChecker); ok {
+		return n.CheckNamedValue(v)
+	}
+	return driver.ErrSkip
+}
+
+func plainValues(args []driver.NamedValue) ([]driver.Value, error) {
+	out := make([]driver.Value, len(args))
+	for i, a := range args {
+		if a.Name != "" {
+			return nil, driver.ErrSkip
+		}
+		out[i] = a.Value
+	}
+	return out, nil
 }
