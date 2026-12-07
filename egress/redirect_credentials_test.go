@@ -50,6 +50,11 @@ func redirectServer(t *testing.T) (*httptest.Server, *seen) {
 			http.Redirect(w, r, "https://b.example.com:"+port+"/land", http.StatusFound)
 		case "/to-a":
 			http.Redirect(w, r, "https://a.example.com:"+port+"/land", http.StatusFound)
+		case "/to-b-hop":
+			// GO-2025-3420's shape: a cross-domain hop, then a same-domain one.
+			http.Redirect(w, r, "https://b.example.com:"+port+"/hop", http.StatusFound)
+		case "/hop":
+			http.Redirect(w, r, "/chain-land", http.StatusFound)
 		default:
 			s.record(r)
 			w.WriteHeader(http.StatusNoContent)
@@ -75,8 +80,9 @@ func clientFor(t *testing.T, srv *httptest.Server) *http.Client {
 }
 
 // leaksAcrossHosts sends a request with credentials to a.example.com that
-// redirects to b.example.com, and reports which credential headers
-// b.example.com received; sameHost reports what a.example.com received
+// redirects to b.example.com, and another that redirects to b.example.com
+// and then, within b, again (GO-2025-3420's chain), and reports which
+// credential headers b.example.com received at the end of either; sameHost reports what a.example.com received
 // after a redirect to itself, as the positive control.
 func leaksAcrossHosts(t *testing.T, c *http.Client, srv *httptest.Server, s *seen) (leaked []string, sameHost http.Header) {
 	t.Helper()
@@ -94,13 +100,16 @@ func leaksAcrossHosts(t *testing.T, c *http.Client, srv *httptest.Server, s *see
 	}
 	send("/to-b")
 	send("/to-a")
-	got := s.get("b.example.com/land")
-	if got == nil {
-		t.Fatal("the redirect to b.example.com never arrived, so the check proves nothing")
-	}
-	for _, h := range []string{"Authorization", "Cookie", "Www-Authenticate", "Proxy-Authorization"} {
-		if got.Get(h) != "" {
-			leaked = append(leaked, h)
+	send("/to-b-hop")
+	for _, key := range []string{"b.example.com/land", "b.example.com/chain-land"} {
+		got := s.get(key)
+		if got == nil {
+			t.Fatalf("the redirect to %s never arrived, so the check proves nothing", key)
+		}
+		for _, h := range []string{"Authorization", "Cookie", "Www-Authenticate", "Proxy-Authorization"} {
+			if got.Get(h) != "" {
+				leaked = append(leaked, key+" "+h)
+			}
 		}
 	}
 	return leaked, s.get("a.example.com/land")
