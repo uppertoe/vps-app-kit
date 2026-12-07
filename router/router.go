@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/device"
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/secure"
@@ -93,6 +94,13 @@ type Options struct {
 	// outside the limit, so it must not touch the database. The default
 	// writes the sentence as plain text.
 	Busy func(w http.ResponseWriter, r *http.Request, message string)
+
+	// Jar is the app's device.Jar. An app whose app.yaml declares tenancy
+	// must give it: the router keeps the workspace marker with it and ends
+	// every cookie made from it when a browser's workspace or person
+	// changes (device.Jar.CheckWorkspace). New panics without it on such an
+	// app. An app without tenancy may leave it nil.
+	Jar *device.Jar
 }
 
 // Route is one registered route.
@@ -133,6 +141,9 @@ func New(opts Options) *Router {
 		opts.Deny = func(w http.ResponseWriter, r *http.Request, status int) {
 			http.Error(w, http.StatusText(status), status)
 		}
+	}
+	if gateway.TenancyRequired() && opts.Jar == nil {
+		panic("router: app.yaml declares workspaces (tenancy), so Options.Jar must be the app's device.Jar; the router ends a browser's cookies with it when the workspace changes")
 	}
 	if opts.Assertion == nil {
 		v, err := gateway.VerifierFromEnv(opts.App, opts.Log)
@@ -198,6 +209,9 @@ func (rt *Router) Handle(pattern string, level access.Level, h http.Handler) {
 	}
 	if strings.HasPrefix(path, "/dev/") {
 		panic("router: /dev/ is reserved for the dev stand-in")
+	}
+	if level.AdmitsCards() && gateway.TenancyRequired() {
+		panic("router: " + pattern + " is " + level.String() + ", but an app with workspaces admits only signed-in members of a workspace; a network or a break-glass card belongs to none")
 	}
 	rt.levels[path] = level
 	rt.routes = append(rt.routes, Route{Pattern: pattern, Method: method, Path: path, Level: level})
@@ -272,6 +286,12 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 		if !id.Dev || !tenanted {
 			id.Tenant = ""
 		}
+		if tenanted && id.Dev && !gateway.ValidTenant(id.Tenant) {
+			// The dev stand-in, like the gateway, admits an app with
+			// workspaces only for a member of one.
+			rt.opts.Deny(w, r, http.StatusUnauthorized)
+			return
+		}
 		mode := rt.assert.Mode()
 		if mode != gateway.AssertionOff && !id.Dev {
 			a, err := rt.assert.Verify(r)
@@ -279,7 +299,10 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			case err == nil:
 				id.Reader = a.Reader
 				if tenanted {
-					if id.Tenant, err = a.Tenant(); err != nil {
+					if id.Tenant, err = a.Tenant(); err == nil && id.Tenant == "" {
+						err = gateway.ErrNoTenantClaim
+					}
+					if err != nil {
 						rt.assert.Report(r, err)
 						rt.opts.Deny(w, r, http.StatusUnauthorized)
 						return
@@ -298,13 +321,37 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
 		}
+		r = r.WithContext(gateway.WithIdentity(r.Context(), id))
+		if tenanted {
+			if rt.opts.Jar == nil {
+				// New refuses this; a router built before ownership.New
+				// recorded tenancy fails closed here.
+				rt.opts.Deny(w, r, http.StatusUnauthorized)
+				return
+			}
+			// The marker is compared before anything else reads the
+			// request, a refusal included, so no handler ever sees the
+			// cookies of the browser's previous workspace or person.
+			if rt.opts.Jar.CheckWorkspace(w, r, rt.assert.App(), id.Tenant, id.Email) && !safeMethod(r.Method) {
+				// A form built for the previous account is never applied
+				// to the new one: the browser goes to the start page.
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+			w = device.BindWriter(w, r)
+		}
 		if !level.Allows(id) {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), id)))
+		h.ServeHTTP(w, r)
 	})
 }
+
+// safeMethod reports whether a request only reads: GET or HEAD. Every other
+// method, whatever override header or field it carries, changes something.
+func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
 
 // ServeHTTP dispatches to the registered routes, through the shedder.
 // Webhooks are shed like any other request: a sender retries a delivery

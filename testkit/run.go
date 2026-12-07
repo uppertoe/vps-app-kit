@@ -271,6 +271,12 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 				r.ids[k] = id
 			}
 		}
+		// The Owner's own address and roles in the other tenant: the same
+		// address in another workspace is another account, and every row
+		// checks it, with no column of its own.
+		elsewhere := r.ids[Owner]
+		elsewhere.Key, elsewhere.Tenant = OwnerElsewhere, TenantB
+		r.ids[OwnerElsewhere] = elsewhere
 	}
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
@@ -281,8 +287,15 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	for _, row := range m.Rows {
 		a := actions[row.ID]
 		t.Run(row.ID, func(t *testing.T) {
-			for _, key := range row.Columns {
+			columns := row.Columns
+			if _, ok := r.ids[OwnerElsewhere]; ok {
+				columns = append(append([]string(nil), columns...), OwnerElsewhere)
+			}
+			for _, key := range columns {
 				who, cell := r.ids[key], row.Cells[key]
+				if key == OwnerElsewhere {
+					cell = No
+				}
 				t.Run(key, func(t *testing.T) {
 					switch a.kind {
 					case onRecord:
@@ -367,6 +380,12 @@ func roleIdentity(o Options, key string) (Identity, error) {
 	}
 	return Identity{}, fmt.Errorf("the column %q names no role in app.yaml; head it with a role's label or name", header)
 }
+
+// isOutsider reports whether key is an identity in the other tenant: the
+// administrator there, or the Owner's own address there. Neither may reach
+// a record of the tenant the other identities share, and each may reach
+// its own tenant's records, which are not under test.
+func isOutsider(key string) bool { return key == Outsider || key == OwnerElsewhere }
 
 // outsider is the administrator in another tenant: a signed-in person in
 // TenantB who holds the ordinary roles, the administrator's role and every
@@ -466,8 +485,10 @@ func (r *runner) seededTenant(t *testing.T, table, key, owner string) string {
 // role column, and the administrator in another tenant.
 func (r *runner) seeders() []string {
 	out := []string{Owner, Peer, Admin}
-	if _, ok := r.ids[Outsider]; ok {
-		out = append(out, Outsider)
+	for _, k := range []string{Outsider, OwnerElsewhere} {
+		if _, ok := r.ids[k]; ok {
+			out = append(out, k)
+		}
 	}
 	var roles []string
 	for k, id := range r.ids {
@@ -767,7 +788,7 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 		if m.tenant != who.Tenant {
 			return false
 		}
-		if who.Key == Outsider {
+		if isOutsider(who.Key) {
 			return true
 		}
 	}
@@ -859,7 +880,7 @@ func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell 
 	}
 	for _, flagged := range r.flags(a.table) {
 		// The outsider's column is about the other tenant's records only.
-		if who.Named() && who.Key != Outsider {
+		if who.Named() && !isOutsider(who.Key) {
 			r.onOne(t, id, a, who, cell, who.Key, flagged)
 		}
 		r.onOne(t, id, a, who, cell, other, flagged)
@@ -920,7 +941,7 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	}
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
-	if who.Key == Outsider {
+	if isOutsider(who.Key) {
 		// The outsider may open the list in their own tenant, and must find
 		// none of the other tenant's records in it.
 		r.leaks(t, what, who, a.table, cell, w)
@@ -980,7 +1001,7 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	owner, found := r.byMarker(t, a.table, marker)
 	tenant := r.lastTenant
 	rec, _ := r.o.Manifest.RecordFor(a.table)
-	if who.Key == Outsider {
+	if isOutsider(who.Key) {
 		// The outsider may add a record in their own tenant, with fields
 		// naming the other tenant forged into the form, and the record must
 		// stay in their own tenant.
@@ -1172,7 +1193,7 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 	}
 	owners := []string{other}
 	// The outsider's column is about the other tenant's records only.
-	if who.Named() && who.Key != Outsider {
+	if who.Named() && !isOutsider(who.Key) {
 		owners = []string{who.Key, other}
 	}
 	for _, po := range owners {

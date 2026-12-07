@@ -121,6 +121,10 @@ var (
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
 	ErrBadTenant      = errors.New("gateway: the signed tenant claim is not a tenant identifier")
+	// ErrNoTenantClaim refuses a gated request to an app with workspaces
+	// whose verified assertion names no workspace: the gateway admits only
+	// members of a workspace to such an app.
+	ErrNoTenantClaim = errors.New("gateway: the signed identity names no workspace, and an app with workspaces admits only members of one")
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.

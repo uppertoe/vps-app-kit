@@ -43,7 +43,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
 	owner, found := r.byMarker(t, a.table, marker)
 	tenant := r.lastTenant
-	if who.Key == Outsider {
+	if isOutsider(who.Key) {
 		// The outsider holds the role in their own tenant, and names a
 		// person of the other tenant: the record must stay in the
 		// outsider's tenant.

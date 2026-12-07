@@ -27,8 +27,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
 
@@ -54,6 +56,30 @@ type Jar struct {
 	key    []byte
 	secure bool
 	now    func() time.Time
+	// names holds the name each Cookie made from the Jar is sent under,
+	// so that the router can end them all when the workspace changes.
+	mu    sync.Mutex
+	names []string
+}
+
+// register records a cookie's name.
+func (j *Jar) register(name string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, n := range j.names {
+		if n == name {
+			return
+		}
+	}
+	j.names = append(j.names, name)
+}
+
+// Names lists the names, as the browser sees them, of every cookie made
+// from the Jar, in the order they were made.
+func (j *Jar) Names() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]string(nil), j.names...)
 }
 
 // NewJar returns a Jar that signs with a key derived from secret, a setting
@@ -118,6 +144,7 @@ func New[T any](j *Jar, name string, maxAge time.Duration, opts ...Option) *Cook
 	if c.legacy != nil && c.legacy.cookie == c.name {
 		panic("device: the legacy cookie must have a different name from the cookie that replaces it")
 	}
+	j.register(c.name)
 	return c
 }
 
@@ -136,17 +163,29 @@ func (c *Cookie[T]) Name() string { return c.name }
 // read without writing.
 func (c *Cookie[T]) Read(w http.ResponseWriter, r *http.Request) (T, bool) {
 	var zero T
+	tenanted := gateway.TenancyRequired()
+	var b binding
+	if tenanted {
+		b = bindingOf(r)
+	}
 	if hc, err := r.Cookie(c.name); err == nil {
-		v, issued, ok := c.open(hc.Value)
+		v, issued, ok := c.open(hc.Value, tenanted, b)
 		if !ok {
+			// On an app with workspaces, a cookie sealed for another
+			// person or workspace, or in the format from before, is
+			// cleared when a person is signed in, so it never reaches
+			// them. A public page leaves it for its owner.
+			if tenanted && w != nil && b.sub != "" {
+				c.Clear(w)
+			}
 			return zero, false
 		}
 		if w != nil && c.jar.now().Sub(issued) > c.maxAge/2 {
-			_ = c.Write(w, v)
+			_ = c.write(w, v, tenanted, b)
 		}
 		return v, true
 	}
-	if c.legacy == nil {
+	if c.legacy == nil || tenanted {
 		return zero, false
 	}
 	hc, err := r.Cookie(c.legacy.cookie)
@@ -172,7 +211,16 @@ func (c *Cookie[T]) Read(w http.ResponseWriter, r *http.Request) (T, bool) {
 // Write sets the cookie to v, signed and stamped with the time. It returns
 // ErrTooLarge rather than send a cookie the browser would drop.
 func (c *Cookie[T]) Write(w http.ResponseWriter, v T) error {
-	value, err := c.seal(v, c.jar.now())
+	tenanted := gateway.TenancyRequired()
+	var b binding
+	if tenanted {
+		b = bindingOfWriter(w)
+	}
+	return c.write(w, v, tenanted, b)
+}
+
+func (c *Cookie[T]) write(w http.ResponseWriter, v T, tenanted bool, b binding) error {
+	value, err := c.seal(v, c.jar.now(), tenanted, b)
 	if err != nil {
 		return err
 	}
@@ -196,20 +244,29 @@ func (c *Cookie[T]) Clear(w http.ResponseWriter) {
 // The value is "1.<issued unix seconds>.<base64url JSON>.<base64url MAC>".
 // The MAC covers the cookie's name as well, so a value signed for one cookie
 // is refused by another.
-func (c *Cookie[T]) seal(v T, now time.Time) (string, error) {
+//
+// On an app with workspaces the value is "2.<issued>.<JSON>.<MAC>", and the
+// MAC also covers the workspace and the person the cookie was written for
+// (binding), so it opens only for them. A cookie written on a public page,
+// for nobody, opens only for nobody.
+func (c *Cookie[T]) seal(v T, now time.Time, tenanted bool, b binding) (string, error) {
 	js, err := json.Marshal(v)
 	if err != nil {
 		return "", fmt.Errorf("device: cookie %s: %w", c.base, err)
 	}
-	body := "1." + strconv.FormatInt(now.Unix(), 10) + "." + b64.EncodeToString(js)
-	out := body + "." + b64.EncodeToString(c.mac(body))
+	version := "1."
+	if tenanted {
+		version = "2."
+	}
+	body := version + strconv.FormatInt(now.Unix(), 10) + "." + b64.EncodeToString(js)
+	out := body + "." + b64.EncodeToString(c.macFor(body, tenanted, b))
 	if len(out) > MaxValue {
 		return "", ErrTooLarge
 	}
 	return out, nil
 }
 
-func (c *Cookie[T]) open(value string) (T, time.Time, bool) {
+func (c *Cookie[T]) open(value string, tenanted bool, b binding) (T, time.Time, bool) {
 	var zero T
 	if len(value) > MaxValue {
 		return zero, time.Time{}, false
@@ -220,11 +277,15 @@ func (c *Cookie[T]) open(value string) (T, time.Time, bool) {
 	}
 	body := value[:i]
 	sig, err := b64.DecodeString(value[i+1:])
-	if err != nil || !hmac.Equal(sig, c.mac(body)) {
+	if err != nil || !hmac.Equal(sig, c.macFor(body, tenanted, b)) {
 		return zero, time.Time{}, false
 	}
+	version := "1"
+	if tenanted {
+		version = "2"
+	}
 	parts := strings.Split(body, ".")
-	if len(parts) != 3 || parts[0] != "1" {
+	if len(parts) != 3 || parts[0] != version {
 		return zero, time.Time{}, false
 	}
 	secs, err := strconv.ParseInt(parts[1], 10, 64)
@@ -252,5 +313,22 @@ func (c *Cookie[T]) mac(body string) []byte {
 	m.Write([]byte(c.base))
 	m.Write([]byte{0})
 	m.Write([]byte(body))
+	return m.Sum(nil)
+}
+
+// macFor is mac, followed on an app with workspaces by the binding, so
+// that the format of an app without workspaces is unchanged.
+func (c *Cookie[T]) macFor(body string, tenanted bool, b binding) []byte {
+	if !tenanted {
+		return c.mac(body)
+	}
+	m := hmac.New(sha256.New, c.jar.key)
+	m.Write([]byte(c.base))
+	m.Write([]byte{0})
+	m.Write([]byte(body))
+	m.Write([]byte{0})
+	m.Write([]byte(b.tenant))
+	m.Write([]byte{0})
+	m.Write([]byte(b.sub))
 	return m.Sum(nil)
 }

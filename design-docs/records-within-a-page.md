@@ -147,8 +147,13 @@ published key. It never comes from a header, a form, a query or a cookie the
 app sets: the router deletes any `Remote-Tenant` header on every route, and
 reads the claim only once the kit has loaded a manifest that declares
 tenancy, so the app has nothing to set by hand and every other app is
-unaffected by it. A person whose assertion carries no tenant reaches no
-tenant's records, and a claim that is not a tenant identifier is refused.
+unaffected by it. A gated request whose assertion names no workspace is
+refused, as is a claim that is not a tenant identifier, because the gateway
+admits only members of a workspace to such an app. For the same reason the
+app may not open a page to the organisation's network or to a break-glass
+card, neither of which belongs to a workspace. Public and webhook pages stay
+open, and reach only the shared baseline. A webhook finds its workspace
+through the app's own verified means, never from a tenant claim.
 An app that declares tenancy refuses to start until the server confirms,
 with the setting `GATEWAY_SENDS_TENANT=true`, that its gateway signs a
 tenant claim for this app, and until it enforces the signed assertion with
@@ -173,6 +178,17 @@ built from one record's grant. Keys for a cache
 or any other store outside the database are built with the identity's
 `TenantKey`, so one tenant's cached answer is never served to another.
 
+The same address in two workspaces is two accounts. The gateway can switch a
+browser from one workspace to the other between two requests, and cannot
+clear the app's cookies when it does. The router therefore keeps a marker
+cookie naming the workspace and person the browser's state belongs to. When
+a request names someone else, the router ends every cookie the app keeps
+before any page runs: a page that only reads is shown to the new account
+with nothing carried over, and a form sent for the previous account is not
+applied, and the browser goes to the app's start page instead. Each cookie
+is also sealed for the workspace and person it was written for, so it can
+never be read by anyone else even if the marker were bypassed.
+
 ## The access matrix
 
 Each app keeps an access matrix, `design-docs/access-matrix.md`, which is
@@ -182,7 +198,9 @@ draft", and each column is one of six kinds of reader: the record's owner,
 another person with the same role, an administrator, a visitor who is not
 signed in, a device on the organisation's network, and a break-glass card.
 An app that declares tenancy adds a seventh column for an administrator in
-another tenant, every cell of which reads `no`.
+another tenant, every cell of which reads `no`, and its network and card
+cells all read `no`. Its tests also try the record owner's own address in
+the other tenant on every row, which must reach none of the owner's records.
 Each cell reads `yes`, `no` or `own`. `own` means that the action is allowed on
 the reader's own record and refused on anyone else's.
 

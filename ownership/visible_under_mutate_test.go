@@ -30,7 +30,7 @@ func TestMutationReportNamesTheParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\tfalse\tparent:requests:read\n") {
+	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org in ws-a\tfalse\tparent:requests:read\n") {
 		t.Errorf("the report does not name the parent:\n%s", b)
 	}
 	// The same list through Visible widens.
@@ -38,7 +38,7 @@ func TestMutationReportNamesTheParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\ttrue\n") {
+	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org in ws-a\ttrue\n") {
 		t.Errorf("the report does not show Visible widened:\n%s", b)
 	}
 }
@@ -59,7 +59,7 @@ func TestMutationReportUnderParentStillWidens(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\ttrue\n") || strings.Contains(string(b), "parent:") {
+	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org in ws-a\ttrue\n") || strings.Contains(string(b), "parent:") {
 		t.Errorf("the report does not show the list widened under its parent:\n%s", b)
 	}
 }

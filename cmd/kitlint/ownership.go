@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/testkit"
 )
 
 // The ownership checks are warnings, never failures: which records a person
@@ -37,9 +38,49 @@ func checkOwnership(root string, m *manifest.Manifest) []finding {
 				"app.yaml declares records, but there is no access matrix saying who may read and change them; write design-docs/access-matrix.md with the author, and test it with the kit's testkit package"})
 		}
 		out = append(out, checkRecordsPage(root)...)
+		out = append(out, checkWorkspaceMatrix(root, m)...)
 	}
 	out = append(out, checkOwnershipCode(root, m)...)
 	out = append(out, checkOwnerColumns(root, m)...)
+	return out
+}
+
+// checkWorkspaceMatrix warns about a Network or Break-glass card cell other
+// than no in the access matrix of an app with workspaces, which admits only
+// signed-in members of a workspace: the app refuses such routes at start,
+// so the matrix must not promise them.
+func checkWorkspaceMatrix(root string, m *manifest.Manifest) []finding {
+	if !m.Tenanted() {
+		return nil
+	}
+	rel := filepath.Join("design-docs", "access-matrix.md")
+	src, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		rel = "access-matrix.md"
+		if src, err = os.ReadFile(filepath.Join(root, rel)); err != nil {
+			return nil
+		}
+	}
+	mx, perr := testkit.ParseMatrix(string(src))
+	var out []finding
+	if perr != nil {
+		for _, line := range strings.Split(perr.Error(), "\n") {
+			if strings.Contains(line, "members of a workspace") {
+				out = append(out, finding{rel, "ownership", line})
+			}
+		}
+	}
+	if mx == nil {
+		return out
+	}
+	for _, row := range mx.Rows {
+		for _, key := range []string{testkit.Network, testkit.Card} {
+			if c, ok := row.Cells[key]; ok && c != testkit.No {
+				out = append(out, finding{fmt.Sprintf("%s:%d", rel, row.Line), "ownership",
+					fmt.Sprintf("`%s` allows a %s, but app.yaml declares workspaces, and an app with workspaces admits only signed-in members of a workspace; a network or a break-glass card belongs to none, so the cell must read no", row.ID, key)})
+			}
+		}
+	}
 	return out
 }
 
