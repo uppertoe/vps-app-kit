@@ -76,8 +76,19 @@ func build(t *testing.T) (*manifest.Manifest, *router.Router) {
 	return m, rt
 }
 
+// inAppRoot runs the rest of the test from an empty app root: a directory
+// that holds an app.yaml and no provisional decision.
+func inAppRoot(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("app.yaml", []byte(appYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBuild(t *testing.T) {
 	m, rt := build(t)
+	inAppRoot(t)
 	d, err := Build(m, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +130,7 @@ func TestDeterministic(t *testing.T) {
 // An app with nothing to declare still writes every field, with empty lists
 // rather than null, so a server reads one shape.
 func TestEmptyListsNotNull(t *testing.T) {
+	inAppRoot(t)
 	m, err := manifest.Parse([]byte("name: plain\ntitle: Plain\nsubdomain: plain\ndata_class: none\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +234,8 @@ func TestHardUnconfirmed(t *testing.T) {
 }
 
 // Outside an app's root, such as in a library's own tests, Build reads no
-// files and writes an empty list.
+// files and writes null, which a server refuses, so that a declaration built
+// from the wrong directory never reads as one with nothing waiting.
 func TestHardUnconfirmedOnlyInAppRoot(t *testing.T) {
 	m, rt := build(t)
 	dir := t.TempDir()
@@ -231,8 +244,9 @@ func TestHardUnconfirmedOnlyInAppRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := Build(m, rt)
-	if d.HardUnconfirmed == nil || len(d.HardUnconfirmed) != 0 {
-		t.Fatalf("HardUnconfirmed = %q outside an app root", d.HardUnconfirmed)
+	b, _ := d.JSON()
+	if d.HardUnconfirmed != nil || !bytes.Contains(b, []byte(`"hard_unconfirmed":null`)) {
+		t.Fatalf("HardUnconfirmed = %q outside an app root: %s", d.HardUnconfirmed, b)
 	}
 }
 

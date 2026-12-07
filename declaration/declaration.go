@@ -64,7 +64,8 @@ type Declaration struct {
 	// server refuses an image whose declaration lists any. The field is
 	// always written, as [] when nothing waits, and a server requires it, so
 	// a declaration from a kit that could not list these decisions is not
-	// mistaken for one with nothing waiting.
+	// mistaken for one with nothing waiting. It is null when the source was
+	// not read (Build outside the app's root), which a server also refuses.
 	HardUnconfirmed []string `json:"hard_unconfirmed"`
 	// Members are the gateway groups whose members the app reads.
 	Members []string `json:"members"`
@@ -110,8 +111,10 @@ func Site(m *manifest.Manifest) router.Site {
 // Build reads the hard-to-undo decisions still marked provisional
 // (HardUnconfirmed) from the working directory when it is the app's root (it
 // holds app.yaml), as it is under make generate and kitlint, so that every
-// app on this kit carries them without a change to its own code. BuildIn
-// names the root instead.
+// app on this kit carries them without a change to its own code. Anywhere
+// else HardUnconfirmed is nil, written as null, so that a declaration built
+// from the wrong directory is refused by a server rather than read as one
+// with nothing waiting. BuildIn names the root instead.
 func Build(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
 	if _, err := os.Stat("app.yaml"); err == nil {
 		return BuildIn(".", m, rt)
@@ -180,7 +183,7 @@ func assemble(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
 	d := Declaration{
 		CardPages: []string{}, CardRoles: []string{}, Members: []string{}, Network: []string{},
 		Outbound: []string{}, Public: []Route{}, Roles: []string{}, Webhooks: []Route{},
-		DataClass: string(m.DataClass), Name: m.Name, Schema: Schema, HardUnconfirmed: []string{},
+		DataClass: string(m.DataClass), Name: m.Name, Schema: Schema,
 	}
 	for _, r := range m.Roles {
 		if r.Card {
