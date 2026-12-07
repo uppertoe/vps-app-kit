@@ -1,8 +1,10 @@
 // Package egress is the only HTTP client an app should use for outside
 // services. It reaches only the hosts the app's manifest declares.
 //
-// The server's container firewall is the boundary actually enforced: it
-// allows outbound traffic only to a short list of ports, not to named hosts.
+// The server is the boundary actually enforced: its container firewall
+// allows outbound traffic only to a short list of ports, and a server that
+// enforces outbound access lets the app reach only the hosts it grants,
+// through its egress proxy (ProxyEnv).
 // This client is a guard on the calls made through it, and the manifest is
 // the reviewed record of which services the app talks to. kitlint fails on
 // the usual ways app code makes another client or connection (http.Get and
@@ -21,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +35,34 @@ var ErrRefused = errors.New("egress: refused")
 
 // allowPrivate is set only by this package's tests, which serve on loopback.
 var allowPrivate = false
+
+// ProxyEnv names the environment variable through which the server names
+// its egress proxy. When the server enforces outbound access, the app's
+// networks are internal and each declared host resolves, through the app's
+// /etc/hosts, to the proxy's address on the app's own network. That one
+// private address may then be dialled on port 443; the proxy forwards only
+// to the hosts the server grants the app (vps-base-template, docs/04
+// "Outbound access").
+const ProxyEnv = "VPS_EGRESS_PROXY"
+
+// proxyAddr is the egress proxy's address, or the zero Addr.
+var proxyAddr = parseProxy(os.Getenv(ProxyEnv))
+
+// parseProxy accepts only a private unicast address (RFC 1918, or an IPv6
+// unique local address), which is where a server's proxy lives. Anything
+// else, such as loopback, an unspecified, link-local or metadata address,
+// counts as unset, so the variable can never open the client to them.
+func parseProxy(v string) netip.Addr {
+	a, err := netip.ParseAddr(strings.TrimSpace(v))
+	if err != nil {
+		return netip.Addr{}
+	}
+	a = a.Unmap()
+	if !a.IsPrivate() || a.Zone() != "" {
+		return netip.Addr{}
+	}
+	return a
+}
 
 // New returns a client that connects only to the given hosts, over HTTPS on
 // port 443, and never to a private, loopback, link-local or metadata address
@@ -105,7 +136,7 @@ func controlAddress(network, address string, _ syscall.RawConn) error {
 		if ap.Port() != 443 {
 			return fmt.Errorf("%w: port %d", ErrRefused, ap.Port())
 		}
-		if !Public(ap.Addr()) {
+		if !Public(ap.Addr()) && !(proxyAddr.IsValid() && ap.Addr().Unmap() == proxyAddr) {
 			return fmt.Errorf("%w: %s is not a public address", ErrRefused, ap.Addr())
 		}
 	}
