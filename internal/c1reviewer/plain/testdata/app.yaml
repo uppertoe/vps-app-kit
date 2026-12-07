@@ -1,0 +1,50 @@
+# Reviewer fixture for C1: the same app with NO tenancy declared.
+name: tenantdemo
+title: Tenant demo
+subdomain: tenantdemo
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    read: managed:admin
+    change: managed:admin
+  - table: comments
+    label: Comments
+    child_of: requests
+    parent: request_id
+  - table: resources
+    label: Resources
+    read: public
+    change: role:admin
+    reason: Everyone in a workspace sees the resources they may book
+  - table: bookings
+    label: Bookings
+    owner: booker_email
+    child_of: resources
+    parent: resource_id
+    read: private
+    change: private
+  - table: recipes
+    label: Recipes
+    owner: author_email
+    read: private
+    change: private
+    read_flag: shared
+    reason: An author may share a recipe with everyone in the workspace
+  - table: notices
+    label: Notices
+    read: public
+    change: role:admin
+    create: public
+    reason: Every member reads the notices, and anyone may post one
+  - table: loans
+    label: Loans
+    owner: borrower_email
+    read: managed:admin
+    change: role:admin
+    create: on_behalf:admin
+    recorded_by: lent_by

@@ -1,0 +1,120 @@
+drafts owner check read: <nil> | "\"drafts\".\"id\" = ? AND (\"drafts\".\"author_email\" = ?)" [1 owner@example.org] <nil>
+drafts owner check edit: <nil> | "\"drafts\".\"id\" = ? AND (\"drafts\".\"author_email\" = ?)" [1 owner@example.org] <nil>
+drafts owner visible: <nil> | "\"drafts\".\"author_email\" = ?" [owner@example.org] <nil>
+drafts peer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts peer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts peer visible: <nil> | "\"drafts\".\"author_email\" = ?" [peer@example.org] <nil>
+drafts admin check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts admin check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts admin visible: <nil> | "\"drafts\".\"author_email\" = ?" [admin@example.org] <nil>
+drafts reviewer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts reviewer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts reviewer visible: <nil> | "\"drafts\".\"author_email\" = ?" [rev@example.org] <nil>
+drafts network check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts network check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts network visible: <nil> | "0" [] <nil>
+drafts card check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts card check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts card visible: <nil> | "0" [] <nil>
+drafts wardCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts wardCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts wardCard visible: <nil> | "0" [] <nil>
+drafts adminCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts adminCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+drafts adminCard visible: <nil> | "0" [] <nil>
+cases owner check read: <nil> | "\"cases\".\"id\" = ? AND (\"cases\".\"created_by\" = ?)" [1 owner@example.org] <nil>
+cases owner check edit: <nil> | "\"cases\".\"id\" = ? AND (\"cases\".\"created_by\" = ?)" [1 owner@example.org] <nil>
+cases owner visible: <nil> | "\"cases\".\"created_by\" = ?" [owner@example.org] <nil>
+cases peer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases peer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases peer visible: <nil> | "\"cases\".\"created_by\" = ?" [peer@example.org] <nil>
+cases admin check read: <nil> | "\"cases\".\"id\" = ? AND (1)" [1] <nil>
+cases admin check edit: <nil> | "\"cases\".\"id\" = ? AND (1)" [1] <nil>
+cases admin visible: <nil> | "1" [] <nil>
+cases reviewer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases reviewer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases reviewer visible: <nil> | "\"cases\".\"created_by\" = ?" [rev@example.org] <nil>
+cases network check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases network check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases network visible: <nil> | "0" [] <nil>
+cases card check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases card check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases card visible: <nil> | "0" [] <nil>
+cases wardCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases wardCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases wardCard visible: <nil> | "0" [] <nil>
+cases adminCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases adminCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+cases adminCard visible: <nil> | "0" [] <nil>
+reviews owner check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews owner check edit: <nil> | "\"reviews\".\"id\" = ? AND (\"reviews\".\"reviewer_email\" = ?)" [1 owner@example.org] <nil>
+reviews owner visible: <nil> | "0" [] <nil>
+reviews peer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews peer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews peer visible: <nil> | "0" [] <nil>
+reviews admin check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews admin check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews admin visible: <nil> | "0" [] <nil>
+reviews reviewer check read: <nil> | "\"reviews\".\"id\" = ? AND (1)" [1] <nil>
+reviews reviewer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews reviewer visible: <nil> | "1" [] <nil>
+reviews network check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews network check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews network visible: <nil> | "0" [] <nil>
+reviews card check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews card check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews card visible: <nil> | "0" [] <nil>
+reviews wardCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews wardCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews wardCard visible: <nil> | "0" [] <nil>
+reviews adminCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews adminCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+reviews adminCard visible: <nil> | "0" [] <nil>
+wardlist owner check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist owner check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist owner visible: <nil> | "0" [] <nil>
+wardlist peer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist peer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist peer visible: <nil> | "0" [] <nil>
+wardlist admin check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist admin check edit: <nil> | "\"wardlist\".\"id\" = ? AND (1)" [1] <nil>
+wardlist admin visible: <nil> | "0" [] <nil>
+wardlist reviewer check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist reviewer check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist reviewer visible: <nil> | "0" [] <nil>
+wardlist network check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist network check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist network visible: <nil> | "0" [] <nil>
+wardlist card check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist card check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist card visible: <nil> | "0" [] <nil>
+wardlist wardCard check read: <nil> | "\"wardlist\".\"id\" = ? AND (1)" [1] <nil>
+wardlist wardCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist wardCard visible: <nil> | "1" [] <nil>
+wardlist adminCard check read: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist adminCard check edit: ownership: no such record | "" [] ownership: the grant or scope is not for this table and action
+wardlist adminCard visible: <nil> | "0" [] <nil>
+notes owner check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes owner check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes owner visible: <nil> | "1" [] <nil>
+notes peer check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes peer check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes peer visible: <nil> | "1" [] <nil>
+notes admin check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes admin check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes admin visible: <nil> | "1" [] <nil>
+notes reviewer check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes reviewer check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes reviewer visible: <nil> | "1" [] <nil>
+notes network check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes network check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes network visible: <nil> | "1" [] <nil>
+notes card check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes card check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes card visible: <nil> | "1" [] <nil>
+notes wardCard check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes wardCard check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes wardCard visible: <nil> | "1" [] <nil>
+notes adminCard check read: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes adminCard check edit: <nil> | "\"notes\".\"id\" = ? AND (1)" [1] <nil>
+notes adminCard visible: <nil> | "1" [] <nil>

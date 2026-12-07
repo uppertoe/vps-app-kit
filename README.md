@@ -258,10 +258,10 @@ removes a key finished cleanly before relying on the removal.
 
 The assertion's identity claims are bound to their headers through one table
 in `gateway/assertion.go`. A claim the assertion does not carry binds its
-header to empty. When the gateway signs the tenant, tenancy adds the row
-`{"tenant", "Remote-Tenant"}` there, and the tenant is then checked exactly as
-the address is, with nothing else to change. The verifier ignores claims it
-does not know, `uid` among them.
+header to empty. The `tenant` claim has no header: the gateway sends the
+tenant only inside the assertion, and the router deletes any `Remote-Tenant`
+header on every route (see "Records kept apart for each tenant"). The
+verifier ignores claims it does not know, `uid` among them.
 
 ### Testing with signed identity
 
@@ -647,8 +647,8 @@ an empty owner for a signed-in reader.
 
 The handler still takes its `Grant` from `s.own.Create(ctx, "suggestions")`,
 as for any other record, and the store's function takes the grant. Do not
-use `Unrestricted` for this: `Everyone.CreateFor` needs an address the
-gateway gave, and an empty one gives a `Grant` that allows nothing.
+use `Unrestricted` for this: `s.own.CreateFor(everyone, owner)` needs an
+address the gateway gave, and an empty one is refused.
 
 A public form needs a limit on how often it can be sent. `secure.Limiter`
 counts attempts per key in memory, and `secure.AddrKey` keys a visitor's
@@ -670,6 +670,125 @@ Everyone on an organisation's network shares one address, so set the limit
 for the whole site rather than one person, and add a second limiter keyed on
 the device cookie where the app sets one. Never log the address with what
 the visitor sent.
+
+### Records kept apart for each tenant
+
+An app that serves several groups who must never see one another's records,
+such as the workspaces of a demonstration, declares `tenancy` and names each
+table's tenant column:
+
+```yaml
+tenancy:
+  label: Workspace
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    tenant: workspace       # the tenant the gateway named when the record was added
+    read: managed:admin
+    change: managed:admin
+  - table: resources
+    label: Resources
+    tenant: workspace
+    baseline: true          # rows with a NULL workspace are seed data every tenant reads
+    read: public
+    change: role:admin
+    reason: Everyone in a workspace sees the resources they may book
+```
+
+`Check`, `Visible`, `Create`, `CreateUnder`, `CreateOnBehalf` and
+`Grant.Where` then confine every statement to the tenant in
+`gateway.From(ctx).Tenant`, which comes only from the `tenant` claim of the
+gateway's signed assertion, verified with its published key. The router
+reads the claim only once `ownership.New` has loaded an `app.yaml` that
+declares tenancy, so there is nothing to set by hand, and an app without
+tenancy never reads it. A `Remote-Tenant` header is deleted on every route
+and never read, whatever it holds. An absent claim means no tenant, and a
+claim that is not a tenant identifier (a lower-case letter, then up to 63
+lower-case letters, digits, hyphens or underscores) is refused with 401.
+Declare each tenant column `TEXT`:
+`ownership.New` refuses any other affinity, because SQLite would store
+tenants such as `100` and `0100` as one number. Store a new record's tenant
+from the grant, beside its owner:
+
+```go
+g, err := s.own.Create(ctx, "requests")
+owner, _ := g.Owner("requests")
+tenant, err := g.Tenant("requests") // the person's tenant, never the form's
+_, err = db.ExecContext(ctx, `INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner, tenant, body)
+```
+
+A `Scope` is for reading only. Never build an `UPDATE` or `DELETE` from one:
+it admits rows no grant may change, such as the shared baseline, and kitlint
+warns about a function that takes a `Scope` and changes rows.
+
+A child table (`child_of`) names a tenant column of its own. `CreateUnder`
+checks the parent in the person's tenant, and the grant's `Tenant` is that
+tenant, so a child is always stored in its parent's tenant. A record added
+with `CreateOnBehalf` is stored in the tenant of the person who adds it,
+whatever address they name.
+
+Outside a request, `Unrestricted`'s `CreateFor` and `CreateUnderFor` give a
+grant that allows nothing on a tenanted table (its accessors answer
+`ErrNoTenant`), so a webhook or a command cannot add a record that belongs
+to no tenant, or one every tenant would read. Use `CreateForTenant(owner,
+tenant)` or `CreateUnderForTenant(parentKey, owner, tenant)` with a tenant
+from the app's own data, such as `Job.Tenant`, never one from a request.
+`CreateUnderForTenant`'s `Under` also checks that the parent is in that
+tenant. To read or change one tenant's records outside a request, use
+`ScopeIn(tenant)` and `GrantIn(id, action, tenant)` rather than `Scope` and
+`Grant`, which cross every tenant. `Grant(id, ownership.Edit)` never
+reaches a baseline row: the baseline changes only through migrations and
+seed data.
+
+A job enqueued from a request keeps the person's tenant in a column of its
+own, never in the payload. The worker runs the handler with an identity that
+names only that tenant, so its `Check` and `Visible` calls are confined to
+it, and a `Key` is unique within a tenant. A `Key` may not hold the unit
+separator (`\x1f`). In every app, tenanted or not, `jobs.New` adds a
+nullable `tenant` column to an existing `kit_jobs` table; an older release
+sharing the database during a deploy is unaffected.
+
+`testkit.Keys` now lists seven identities, the administrator in another
+tenant (`testkit.Outsider`) among them; code that loops over it sees the
+outsider too.
+
+Key every cache with `id.TenantKey(...)`, which answers `ErrNoTenantKey`
+for an identity with no valid tenant, so such a request is answered without
+the cache rather than from a key every such identity would share. Each part
+is written with its length in front, so `TenantKey("a|b")` and
+`TenantKey("a", "b")` never collide. The access matrix needs a column
+headed Another tenant, whose cells all read `no`. testkit then:
+
+- seeds records in a second tenant and fails any response that carries
+  another tenant's record;
+- forges tenant fields into every form and checks the stored tenant;
+- seeds one baseline row in every baseline table and fails any request that
+  changes it;
+- sends a `Remote-Tenant` header naming the other tenant with every request,
+  which must change nothing;
+- tries signed tenant claims that are not tenant identifiers, which must be
+  refused with 401;
+- checks that `Seed` and `SeedUnder` stored the seeding identity's tenant,
+  and that a child is in its parent's tenant.
+
+The matrix of an app with tenancy runs signed: pass `Options.Signer` from
+`testkit.SignedIdentity`, whose assertions carry each identity's tenant.
+Every signed-in identity acts in `testkit.TenantA`, and the administrator in
+another tenant in `testkit.TenantB`. A visitor, the network and a card have
+no tenant, and so reach only baselines. `Seed` must handle every baseline
+table. kitmutate's `-ops` adds a `tenant`
+run that switches off only the tenant condition.
+
+An app that declares tenancy refuses to start unless the server sets
+`GATEWAY_SENDS_TENANT=true`, which means that the gateway signs a tenant
+claim for this app, and `GATEWAY_ASSERTION=enforce`. Tests need both too;
+`testkit.SignedIdentity` sets them, so call it before `ownership.New`. The
+tenant column must be declared `TEXT` with the default collation: `COLLATE
+NOCASE` or `RTRIM`, or a generated column, is refused, because two
+different tenants could then compare as equal.
+A forgotten change on the server is therefore a refused start rather than an
+open one.
 
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
@@ -1132,7 +1251,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.17.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.18.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged
@@ -1405,8 +1524,10 @@ release of the same name. Four steps fall to the person releasing.
    says which value to change.
 3. Publish the release on the merged commit, and let GitHub create the tag:
    `gh release create vX.Y.Z --target <merge commit> --title vX.Y.Z --notes-file notes.md`.
-   GitHub cuts the tag, so nobody's own signing key is needed, and the
-   release names the commit it was cut from.
+   The pull request is squash-merged, so the commit is signed by GitHub, and
+   no other pull request to the kit merges in between. GitHub cuts the tag,
+   so nobody's own signing key is needed, and the release names the commit
+   it was cut from.
 4. The `Release guard` workflow runs the same script on the tag push. A red
    run on the tag means the release was cut with a `KIT_TOOLS` that does not
    match it, so apps pinning the workflow at that commit would run an older

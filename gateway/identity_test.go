@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -120,13 +121,16 @@ func TestDevBuildAbsent(t *testing.T) {
 }
 
 func FuzzFromRequest(f *testing.F) {
-	f.Add("a@x.org", "user,admin")
-	f.Add("a@gmail.com@example.org", "admin")
-	f.Add("", "user")
-	f.Fuzz(func(t *testing.T, email, roles string) {
+	f.Add("a@x.org", "user,admin", "")
+	f.Add("a@gmail.com@example.org", "admin", "")
+	f.Add("", "user", "")
+	f.Add("a@x.org", "user", "tenant-a")
+	f.Add("a@x.org", "user", "Tenant A")
+	f.Fuzz(func(t *testing.T, email, roles, tenant string) {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set(HeaderEmail, email)
 		r.Header.Set(HeaderRoles, roles)
+		r.Header.Set(HeaderTenant, tenant)
 		id, err := FromRequest(r)
 		if err != nil {
 			return
@@ -142,5 +146,69 @@ func FuzzFromRequest(f *testing.F) {
 		if id.Email != "" && id.Domain() == "" {
 			t.Fatalf("accepted address %q without a domain", id.Email)
 		}
+		if id.Tenant != "" {
+			t.Fatalf("FromRequest read the tenant %q", id.Tenant)
+		}
 	})
+}
+
+func TestValidTenantAndHeaderIgnored(t *testing.T) {
+	req := func(tenants ...string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set(HeaderEmail, "a@example.org")
+		r.Header.Set(HeaderRoles, "user")
+		for _, v := range tenants {
+			r.Header.Add(HeaderTenant, v)
+		}
+		return r
+	}
+	for _, good := range []string{"a", "ws-7f3a", "w0123456789abcdefghijklmnop", "t" + strings.Repeat("a", 63)} {
+		if !ValidTenant(good) {
+			t.Errorf("%q: refused", good)
+		}
+	}
+	// Anything SQLite could read as a number is refused, so that no column
+	// affinity can make two tenants equal.
+	for _, bad := range []string{"", "100", "0100", "1e2", "0x64", "-1", "inf", "infinity", "nan", "Tenant-A", "a b", "a/b", strings.Repeat("a", 65), "-a", "_a", "a\x1fb", "a\x00", "{http.reverse_proxy.header.Remote-Tenant}", "а"} {
+		if ValidTenant(bad) {
+			t.Errorf("%q: accepted", bad)
+		}
+	}
+	// FromRequest never reads the tenant, so the header means nothing,
+	// even a malformed or repeated one.
+	for _, v := range [][]string{{"ws-7f3a"}, {"100"}, {"a", "b"}, {""}} {
+		id, err := FromRequest(req(v...))
+		if err != nil || id.Tenant != "" {
+			t.Fatalf("FromRequest with Remote-Tenant %q: %+v, %v", v, id, err)
+		}
+	}
+	r := req("ws-7f3a")
+	StripHeaders(r)
+	if r.Header.Get(HeaderTenant) != "" {
+		t.Fatal("StripHeaders left Remote-Tenant")
+	}
+}
+
+func TestTenantKeySeparatesTenants(t *testing.T) {
+	key := func(id Identity, parts ...string) string {
+		k, err := id.TenantKey(parts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	a, b := key(Identity{Tenant: "a"}, "list", "x"), key(Identity{Tenant: "b"}, "list", "x")
+	if a == b {
+		t.Fatalf("keys collide: %q %q", a, b)
+	}
+	if key(Identity{Tenant: "a"}, "b|c") == key(Identity{Tenant: "a"}, "b", "c") {
+		t.Fatal("parts are ambiguous")
+	}
+	// An identity with no tenant gets no key, so no two such identities can
+	// share a cache entry.
+	for _, id := range []Identity{{}, {Email: "a@example.org", Roles: []string{"user"}}, {Tenant: "0100"}} {
+		if k, err := id.TenantKey("list"); err != ErrNoTenantKey || k != "" {
+			t.Fatalf("%+v: %q, %v; want ErrNoTenantKey", id, k, err)
+		}
+	}
 }

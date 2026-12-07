@@ -106,6 +106,26 @@ func Page(m *manifest.Manifest) string {
 	}
 	w("")
 	w("A break-glass card and a device on the organisation's network name nobody, so they never reach records kept for one person.")
+	if m.Tenanted() {
+		// The wording was approved by the owner on 2026-12-07 (STRINGS.md),
+		// with the tenancy label in place of "workspace" and the app's
+		// record names in place of "Resources".
+		label := strings.ToLower(cell(m.Tenancy.Label))
+		w("")
+		w("## Records kept apart for each " + label)
+		w("")
+		w("Every kind of record above belongs to one " + label + ". Nobody reaches the records of another " + label + ", whatever role they hold, except where the app reads across everyone's records, as listed below.")
+		var shared []string
+		for _, r := range m.Records {
+			if r.Baseline {
+				shared = append(shared, cell(r.Label))
+			}
+		}
+		if len(shared) > 0 {
+			w("")
+			w("These records also hold a shared baseline that every " + label + " can read and none can change: " + strings.Join(shared, ", ") + ".")
+		}
+	}
 	var reasons []string
 	for _, r := range m.Records {
 		if r.Read == manifest.ModePublic || r.Change == manifest.ModePublic || r.Create == manifest.ModePublic || r.ReadFlag != "" {

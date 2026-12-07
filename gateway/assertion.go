@@ -166,19 +166,35 @@ type Assertion struct {
 	Expires  time.Time
 	ID       string
 	KeyID    string
+	// tenant is the tenant claim, and tenantBad records a tenant claim that
+	// is present but not a tenant identifier. Read both through Tenant.
+	tenant    string
+	tenantBad bool
+}
+
+// Tenant returns the tenant the gateway signed in the assertion's tenant
+// claim, or "" when the claim is absent, which means the person acts in no
+// tenant. A claim that is present but is not a string matching TenantRe,
+// including null and "", answers ErrBadTenant: it is never read as no
+// tenant. The router reads it only for an app that declares tenancy, so a
+// malformed claim cannot refuse a request to an app without tenancy.
+func (a Assertion) Tenant() (string, error) {
+	if a.tenantBad {
+		return "", ErrBadTenant
+	}
+	return a.tenant, nil
 }
 
 // claimBindings pairs each identity claim with the header that must carry
 // exactly the same bytes. A request is refused when any pair differs, so the
 // app never acts on a header the gateway did not sign.
 //
-// This table is the hook for later claims. Once the gateway signs a tenant
-// claim (kit #48 reads the tenant from Remote-Tenant), add the row
-// {"tenant", HeaderTenant} here. StripHeaders already deletes Remote-Tenant
-// on public and webhook routes.
-// A claim absent from the assertion binds its header to empty, so a gateway
-// that does not yet sign the tenant admits only requests with no tenant
-// header, and one that signs it is checked like Remote-User.
+// A claim absent from the assertion binds its header to empty.
+//
+// The tenant claim has no row. The gateway sends the tenant only in the
+// assertion, never as a header, and the router deletes any Remote-Tenant a
+// request carries on every route before anything reads it (see
+// Assertion.Tenant).
 var claimBindings = []struct{ claim, header string }{
 	{"sub", HeaderUser},
 	{"sub", HeaderEmail},
@@ -683,6 +699,14 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 	a.Issuer, _ = claimString(claims, "iss")
 	a.Reader, _ = claimString(claims, "reader")
 	a.ID, _ = claimString(claims, "jti")
+	if _, ok := claims["tenant"]; ok {
+		t, ok := claimString(claims, "tenant")
+		if ok && ValidTenant(t) {
+			a.tenant = t
+		} else {
+			a.tenantBad = true
+		}
+	}
 	a.IssuedAt, a.Expires, a.KeyID = time.Unix(iat, 0), time.Unix(exp, 0), kid
 	return a, claims, nil
 }

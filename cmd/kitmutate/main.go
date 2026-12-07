@@ -34,9 +34,13 @@
 //	parent  a child table's link to its parent (child_of in app.yaml), so
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
+//	tenant  the tenant condition, on a table of an app that declares
+//	        tenancy, so that every person reaches every tenant's records
 //
 // A child table that leaves a mode to its parent has no check of its own
-// for that mode, so only its parent link is switched off for it.
+// for that mode, so only its parent link is switched off for it. A table of
+// an app that declares tenancy always has a check to switch off, the tenant
+// condition, even when it is public for reading and changing.
 //
 // Each run ends in one of four ways:
 //
@@ -80,7 +84,7 @@ const Tag = "ownership_mutate"
 const marker = "access matrix: "
 
 // Ops are the operations -ops switches off one at a time, in order.
-var Ops = []string{"read", "list", "edit", "create", "role", "parent"}
+var Ops = []string{"read", "list", "edit", "create", "role", "parent", "tenant"}
 
 type options struct {
 	dir, manifest, pkg, run string
@@ -184,7 +188,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Tenant != "" {
 			out = append(out, r.Table)
 		}
 	}
@@ -227,6 +231,8 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 				has = roles(rk) || roles(ck) || roles(nk)
 			case "parent":
 				has = r.IsChild()
+			case "tenant":
+				has = r.Tenant != ""
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})

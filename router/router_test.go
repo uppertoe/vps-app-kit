@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	"github.com/uppertoe/vps-app-kit/webhook"
 )
 
@@ -596,5 +599,106 @@ func TestCaddyRoleDeclarations(t *testing.T) {
 		if _, err := newTestRouter().Caddy(s); err == nil {
 			t.Errorf("declaration %+v accepted", bad)
 		}
+	}
+}
+
+// The router takes the tenant only from the verified assertion's tenant
+// claim, and only once ownership.New has loaded an app.yaml that declares
+// tenancy, which it records with gateway.RequireTenancy. That record is set
+// once for the process, so the half of this test that needs it runs in a
+// child process. A Remote-Tenant header is deleted on every route and never
+// read.
+func TestTenancyFollowsTheManifest(t *testing.T) {
+	k := signedid.Generate()
+	type sent struct {
+		code                int
+		tenant, hdr, public string
+	}
+	send := func(mode gateway.AssertionMode, claim string, headers ...string) sent {
+		var v *gateway.Verifier
+		if mode != gateway.AssertionOff {
+			var err error
+			v, err = gateway.NewVerifier(gateway.VerifierOptions{Mode: mode, App: "notes", Keys: gateway.KeySet{k.KID: k.Public()}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v})
+		var out sent
+		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
+			id, _ := gateway.From(r.Context())
+			out.tenant, out.hdr = id.Tenant, r.Header.Get(gateway.HeaderTenant)
+		})
+		rt.HandleFunc("GET /open", access.Public("a test page anyone may open"), func(w http.ResponseWriter, r *http.Request) {
+			out.public = strings.Join(r.Header.Values(gateway.HeaderTenant), ",")
+		})
+		req := func(path string) *http.Request {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set(gateway.HeaderEmail, "u@example.net")
+			r.Header.Set(gateway.HeaderUser, "u@example.net")
+			r.Header.Set(gateway.HeaderRoles, "user")
+			c := signedid.NewClaims("notes", "u@example.net", "user", "person", time.Now())
+			c.Tenant = claim
+			r.Header.Set(gateway.HeaderAssertion, k.Mint(c))
+			for _, h := range headers {
+				r.Header.Add(gateway.HeaderTenant, h)
+			}
+			return r
+		}
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, req("/home"))
+		out.code = w.Code
+		rt.ServeHTTP(httptest.NewRecorder(), req("/open"))
+		return out
+	}
+	if os.Getenv("ROUTER_TENANCY_CHILD") == "1" {
+		gateway.RequireTenancy()
+		enf := gateway.AssertionEnforce
+		// The normal case: a claim and no header.
+		if got := send(enf, "ws-a"); got.code != 200 || got.tenant != "ws-a" {
+			t.Errorf("a tenant claim: %+v; want 200 and ws-a", got)
+		}
+		// A header never names the tenant, and never reaches the handler.
+		for _, h := range [][]string{{"ws-b"}, {""}, {"{http.reverse_proxy.header.Remote-Tenant}"}, {"ws-a", "ws-b"}} {
+			if got := send(enf, "ws-a", h...); got.code != 200 || got.tenant != "ws-a" || got.hdr != "" || got.public != "" {
+				t.Errorf("claim ws-a with Remote-Tenant %q: %+v; want 200, ws-a and no header", h, got)
+			}
+			if got := send(enf, "", h...); got.code != 200 || got.tenant != "" || got.hdr != "" {
+				t.Errorf("no claim with Remote-Tenant %q: %+v; want 200 and no tenant", h, got)
+			}
+		}
+		// A claim that is not a tenant identifier is refused.
+		for _, bad := range []string{"100", "Ws-A", "{http.reverse_proxy.header.Remote-Tenant}"} {
+			if got := send(enf, bad); got.code != 401 {
+				t.Errorf("claim %q: %d, want 401", bad, got.code)
+			}
+		}
+		// Without enforce there is no tenant, and every gated request is
+		// refused.
+		for _, mode := range []gateway.AssertionMode{gateway.AssertionOff, gateway.AssertionWarn} {
+			if got := send(mode, "ws-a"); got.code != 401 {
+				t.Errorf("mode %v with tenancy: %d, want 401", mode, got.code)
+			}
+		}
+		return
+	}
+	if gateway.TenancyRequired() {
+		t.Fatal("tenancy was required before the test; nothing in the router's tests may require it")
+	}
+	// Without tenancy neither the claim nor the header is read: a malformed
+	// claim or header changes nothing, and the identity names no tenant.
+	for _, mode := range []gateway.AssertionMode{gateway.AssertionOff, gateway.AssertionWarn, gateway.AssertionEnforce} {
+		for _, claim := range []string{"", "ws-a", "100"} {
+			for _, h := range [][]string{nil, {"ws-a"}, {"100"}, {"ws-a", "ws-b"}} {
+				if got := send(mode, claim, h...); got.code != 200 || got.tenant != "" || got.hdr != "" || got.public != "" {
+					t.Errorf("without tenancy, mode %v, claim %q, Remote-Tenant %q: %+v; want 200 and no tenant", mode, claim, h, got)
+				}
+			}
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTenancyFollowsTheManifest$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "ROUTER_TENANCY_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("with tenancy required:\n%s", out)
 	}
 }

@@ -171,4 +171,6 @@ tools' version in the workflow, and raises the minimum only when every app
 must move. The kit's release guard checks each release tag against the tools'
 version that the workflow names, and a mismatch turns the tag's run red, so
 the next patch release corrects it. Every change to the kit is
-reviewed by its maintainer.
+reviewed before it merges. A release is a GitHub release on a GitHub-signed
+squash-merge commit, cut with `gh release create`, so no maintainer's own
+key is needed; the README's "Cutting a release" gives the steps.

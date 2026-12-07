@@ -219,7 +219,17 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 		inner = secure.NoStore(secure.LimitBody(rt.opts.MaxBody,
 			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, h))))
 	}
-	return secure.Headers(inner)
+	return secure.Headers(dropTenantHeader(inner))
+}
+
+// dropTenantHeader deletes Remote-Tenant on every route. The gateway never
+// sends it (the tenant travels only in the signed assertion), so any copy
+// came from somewhere else, and nothing may read it.
+func dropTenantHeader(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
+		h.ServeHTTP(w, r)
+	})
 }
 
 func stripIdentity(h http.Handler) http.Handler {
@@ -236,17 +246,39 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
 		}
-		if mode := rt.assert.Mode(); mode != gateway.AssertionOff && !id.Dev {
+		// The tenant comes only from the verified assertion's tenant claim,
+		// and only for an app whose app.yaml declares tenancy, which
+		// ownership.New records with gateway.RequireTenancy; there is no
+		// option to forget. The dev stand-in carries its own tenant.
+		tenanted := gateway.TenancyRequired()
+		if !id.Dev || !tenanted {
+			id.Tenant = ""
+		}
+		mode := rt.assert.Mode()
+		if mode != gateway.AssertionOff && !id.Dev {
 			a, err := rt.assert.Verify(r)
 			switch {
 			case err == nil:
 				id.Reader = a.Reader
+				if tenanted {
+					if id.Tenant, err = a.Tenant(); err != nil {
+						rt.assert.Report(r, err)
+						rt.opts.Deny(w, r, http.StatusUnauthorized)
+						return
+					}
+				}
 			case mode == gateway.AssertionEnforce:
 				rt.opts.Deny(w, r, http.StatusUnauthorized)
 				return
 			default:
 				rt.assert.Report(r, err)
 			}
+		}
+		if tenanted && !id.Dev && mode != gateway.AssertionEnforce {
+			// ownership.New refuses to start in this case; this is the
+			// second lock, for a router built without it.
+			rt.opts.Deny(w, r, http.StatusUnauthorized)
+			return
 		}
 		if !level.Allows(id) {
 			rt.opts.Deny(w, r, http.StatusForbidden)
@@ -263,6 +295,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !rt.sealed.Load() {
 		rt.sealed.Store(true)
 	}
+	gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
 	if rt.shed == nil || r.URL.Path == "/healthz" {
 		rt.mux.ServeHTTP(w, r)
 		return

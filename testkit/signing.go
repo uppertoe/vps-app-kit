@@ -22,8 +22,8 @@ type Signer struct {
 
 // SignedIdentity makes a signing key for the app named app (app.yaml's
 // name), publishes it in a key set file in the test's temporary directory,
-// and sets GATEWAY_ASSERTION=enforce and GATEWAY_SIGNING_KEYS_FILE for the
-// rest of the test. Call it before the app builds its router, and pass the
+// and sets GATEWAY_ASSERTION=enforce, GATEWAY_SIGNING_KEYS_FILE and
+// GATEWAY_SENDS_TENANT=true for the rest of the test. Call it before the app builds its router, and pass the
 // result as Options.Signer: every request then carries a valid assertion,
 // and testkit adds the refusals to every admitted action (no assertion, a
 // forged signature, another app's assertion, an expired one, and headers
@@ -40,18 +40,47 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(gateway.EnvSigningKeysFile, path)
+	// testkit's signer signs each identity's tenant, so an app that
+	// declares tenancy may start (ownership.SettingTenant).
+	t.Setenv("GATEWAY_SENDS_TENANT", "true")
 	return &Signer{key: k, app: app}
 }
 
 // Sign adds the assertion of the identity headers r already carries,
-// replacing any assertion it had.
+// replacing any assertion it had. The gateway sends the tenant only inside
+// the assertion; testkit's Identity.Sign passes it here in Remote-Tenant,
+// which Sign moves into the tenant claim. The router deletes that header
+// whatever it holds, and testkit then sets it to another tenant to prove
+// so.
 func (s *Signer) Sign(r *http.Request) {
 	sub := r.Header.Get(gateway.HeaderUser)
-	r.Header.Set(gateway.HeaderAssertion, s.mint(s.app, sub, r.Header.Get(gateway.HeaderRoles), time.Now()))
+	tenant := r.Header.Get(gateway.HeaderTenant)
+	r.Header.Set(gateway.HeaderAssertion, s.mintTenant(s.app, sub, r.Header.Get(gateway.HeaderRoles), tenant, time.Now()))
 }
 
 func (s *Signer) mint(aud, sub, roles string, at time.Time) string {
-	return s.key.Mint(signedid.NewClaims(aud, sub, roles, signedid.ReaderFor(sub), at))
+	return s.mintTenant(aud, sub, roles, "", at)
+}
+
+func (s *Signer) mintTenant(aud, sub, roles, tenant string, at time.Time) string {
+	c := signedid.NewClaims(aud, sub, roles, signedid.ReaderFor(sub), at)
+	c.Tenant = tenant
+	return s.key.Mint(c)
+}
+
+// tenantTamperings are the signed tenant claims an app that declares
+// tenancy must refuse with 401: values the gateway never signs, which a
+// key leak or a gateway fault could produce. An app without tenancy never
+// reads the claim, so they are tried only on an app with tenancy.
+var tenantTamperings = []struct {
+	what  string
+	claim string
+}{
+	{"with a signed tenant claim that begins with a digit", "0100"},
+	{"with a signed tenant claim in capitals", "Tenant-A"},
+	{"with a signed tenant claim of 65 characters", "t" + strings.Repeat("a", 64)},
+	{"with a signed tenant claim holding a separator", "tenant-a\x1fx"},
+	{"with a signed tenant claim holding Caddy's placeholder", "{http.reverse_proxy.header.Remote-Tenant}"},
 }
 
 // tamperings are the changes to a signed request that the app must refuse
@@ -118,6 +147,21 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 		w := r.send(req)
 		if w.Code != http.StatusUnauthorized {
 			fail(t, "%s %s answered %d; with signed identity in enforce mode the app must refuse it with 401", what, tm.what, w.Code)
+		}
+	}
+	if !r.o.Manifest.Tenanted() {
+		return
+	}
+	for _, tm := range tenantTamperings {
+		req := build()
+		who.Sign(req)
+		if isWrite(req) && req.Header.Get("Origin") == "" {
+			req.Header.Set("Origin", r.o.Origin)
+		}
+		req.Header.Set(gateway.HeaderAssertion, s.mintTenant(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.claim, time.Now()))
+		w := r.send(req)
+		if w.Code != http.StatusUnauthorized {
+			fail(t, "%s %s answered %d; a tenant claim that is not a tenant identifier must be refused with 401", what, tm.what, w.Code)
 		}
 	}
 }
