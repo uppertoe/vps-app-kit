@@ -269,3 +269,29 @@ func TestUnrestrictedInOneTenant(t *testing.T) {
 		}
 	}
 }
+
+// The records page of an app with tenancy carries the owner's approved
+// wording (STRINGS.md); an app without tenancy shows none of it.
+func TestTenantPage(t *testing.T) {
+	m, err := manifest.Parse([]byte(tenantManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := Page(m)
+	for _, want := range []string{
+		"## Records kept apart for each workspace",
+		"Every kind of record above belongs to one workspace. Nobody reaches the records of another workspace, whatever role they hold, except where the app reads across everyone's records, as listed below.",
+		"These records also hold a shared baseline that every workspace can read and none can change: Resources.",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the records page lacks %q", want)
+		}
+	}
+	plain, err := manifest.Parse([]byte(testManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(Page(plain), "workspace") || strings.Contains(Page(plain), "kept apart") {
+		t.Error("the records page of an app without tenancy mentions tenancy")
+	}
+}
