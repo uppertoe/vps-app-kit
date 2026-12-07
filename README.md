@@ -437,6 +437,40 @@ a message with no tenant. It writes the sending tenant as
 workspace. A 250 to the message's data counts as delivered, whatever
 happens to the closing QUIT.
 
+## Noticeboard events
+
+An app that declares tenancy may report that something happened in a
+tenant, for a public noticeboard, with package `events`. It declares its
+events in `app.yaml` from a fixed vocabulary (`booking.made`,
+`booking.cancelled`, `request.submitted`, `request.resolved`,
+`access.refused`), and optionally the resources a line may name, as fixed
+words:
+
+```yaml
+events: [booking.made, booking.cancelled]
+resources: {dinghy: a dinghy, clubroom: the clubroom}
+```
+
+`events.New(queue, manifest, opts)`, with options from `events.FromEnv()`
+(`EVENTS_URL`, an `http` URL to a Docker service or private address on the
+internal network with a path, and `EVENTS_TOKEN`, at least 32 printable
+characters; both unset means off), gives an `Emitter`.
+`e.Emit(ctx, events.BookingMade)`, or `e.EmitFor(ctx, events.BookingMade,
+"dinghy")` to name a resource by its key, queues the event for the tenant
+of the person in `ctx`, at the minute. An event carries only its name, the
+resource key if it is declared (any other key names no resource), its
+tenant and the minute. The names are values of a type no app can construct
+from text. One event of each name is sent for a tenant in a minute.
+
+The event is sent once, from one sender goroutine, so a slow or absent
+endpoint never holds the app's job workers, and is dropped if the endpoint
+does not take it; after a failure, events are dropped at once for 30
+seconds. Redirects are never followed and the response is never read.
+`EmitTx` and `EmitForTx` queue the event in the write's own transaction.
+Expiring a tenant (`ownership.Expire`) also drops its events already handed
+to the sender, and cancels one being sent. `e.Flush(ctx)` waits for the
+sender to finish what it holds, and `e.Close()` stops it, at shutdown.
+
 ## Records within a page
 
 An access level decides who may open a page. Within the page, a person should
@@ -1341,7 +1375,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.20.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.21.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged

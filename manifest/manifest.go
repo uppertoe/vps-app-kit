@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -80,6 +81,14 @@ type Manifest struct {
 	// every check, list, count and export. The tenant comes only from the
 	// gateway (gateway.Identity.Tenant).
 	Tenancy *Tenancy `yaml:"tenancy"`
+	// Events lists the noticeboard events the app may emit (package
+	// events), from the kit's fixed vocabulary. It needs tenancy, since
+	// every event belongs to a tenant.
+	Events []string `yaml:"events"`
+	// Resources maps a resource key to the fixed words a noticeboard line
+	// may name it by, such as dinghy: a dinghy. An event names a resource
+	// only by its key (events.EmitFor); the words are for the noticeboard.
+	Resources map[string]string `yaml:"resources"`
 }
 
 // Tenancy declares that the app keeps its records apart for each tenant.
@@ -382,6 +391,29 @@ func Parse(b []byte) (*Manifest, error) {
 	if m.Port == 0 {
 		m.Port = 8080
 	}
+	// yaml.v3 drops a null item from a []string, so events: [x, ~] would
+	// pass as [x]. Read the list again with pointers to see the nulls.
+	var raw struct {
+		Events    []*string `yaml:"events"`
+		Resources yaml.Node `yaml:"resources"`
+	}
+	if err := yaml.Unmarshal(b, &raw); err == nil {
+		for i, e := range raw.Events {
+			if e == nil {
+				return nil, fmt.Errorf("app.yaml: events[%d] is empty; name an event or remove the line", i)
+			}
+		}
+		// A null key (~ or null) would be dropped from the map, so look at
+		// the keys as YAML wrote them.
+		if raw.Resources.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(raw.Resources.Content); i += 2 {
+				k := raw.Resources.Content[i]
+				if k.Tag == "!!null" || k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
+					return nil, fmt.Errorf("app.yaml: resources has a key %q that is not a plain name", k.Value)
+				}
+			}
+		}
+	}
 	return &m, m.validate()
 }
 
@@ -491,6 +523,7 @@ func (m *Manifest) validate() error {
 	}
 	m.validateRecords(bad, seenRole, text)
 	m.validateTenancy(bad)
+	m.validateEvents(bad)
 	return errors.Join(errs...)
 }
 
@@ -729,4 +762,87 @@ func (m *Manifest) ConnectionsPage() string {
 		w("The app's HTTP client refuses any host not listed here, and the server's firewall allows outbound connections only on a short list of ports.")
 	}
 	return b.String()
+}
+
+// eventVocabulary is the fixed vocabulary of noticeboard events. Package
+// events defines a value for each; app.yaml may declare only these. It is
+// unexported, and read through EventVocabulary and KnownEvent, so no app can
+// widen it.
+var eventVocabulary = [...]string{"booking.made", "booking.cancelled", "request.submitted", "request.resolved", "access.refused"}
+
+// EventVocabulary returns a copy of the noticeboard's vocabulary.
+func EventVocabulary() []string { return append([]string(nil), eventVocabulary[:]...) }
+
+// KnownEvent reports whether name is in the vocabulary.
+func KnownEvent(name string) bool {
+	for _, e := range eventVocabulary {
+		if e == name {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckEvents applies the events rules to a manifest built or changed in
+// code, as Parse does to app.yaml.
+func (m *Manifest) CheckEvents() error {
+	var errs []error
+	m.validateEvents(func(format string, a ...any) { errs = append(errs, fmt.Errorf("app.yaml: "+format, a...)) })
+	return errors.Join(errs...)
+}
+
+var resourceKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// MaxResources caps the resources an app declares.
+const MaxResources = 32
+
+// ResourceKey reports whether key is a resource the manifest declares.
+func (m *Manifest) ResourceKey(key string) bool {
+	if m == nil || !resourceKeyRe.MatchString(key) {
+		return false
+	}
+	_, ok := m.Resources[key]
+	return ok
+}
+
+func (m *Manifest) validateResources(bad func(string, ...any)) {
+	if len(m.Resources) == 0 {
+		return
+	}
+	if len(m.Events) == 0 {
+		bad("resources names the words a noticeboard event may use, so it needs events")
+	}
+	if len(m.Resources) > MaxResources {
+		bad("resources lists %d; at most %d", len(m.Resources), MaxResources)
+	}
+	for k, w := range m.Resources {
+		switch {
+		case !resourceKeyRe.MatchString(k):
+			bad("resources: the key %q must be a lower-case identifier of at most 32 characters", k)
+		case strings.TrimSpace(w) == "" || len([]rune(w)) > 40:
+			bad("resources.%s: the words must be 1 to 40 characters", k)
+		case strings.ContainsAny(w, "{}<>&\"`") || strings.IndexFunc(w, func(r rune) bool { return r != ' ' && !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) }) >= 0:
+			bad("resources.%s: the words may not hold braces, markup, quotes, line breaks, or control, format or invisible characters", k)
+		}
+	}
+}
+
+func (m *Manifest) validateEvents(bad func(string, ...any)) {
+	m.validateResources(bad)
+	if len(m.Events) == 0 {
+		return
+	}
+	if m.Tenancy == nil {
+		bad("events needs tenancy: every noticeboard event belongs to a tenant")
+	}
+	seen := map[string]bool{}
+	for i, e := range m.Events {
+		switch {
+		case !KnownEvent(e):
+			bad("events[%d]: %q is not in the noticeboard's vocabulary (%s)", i, e, strings.Join(EventVocabulary(), ", "))
+		case seen[e]:
+			bad("events[%d]: %q is listed twice", i, e)
+		}
+		seen[e] = true
+	}
 }

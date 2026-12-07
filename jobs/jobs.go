@@ -697,9 +697,43 @@ func CancelTenant(db *sql.DB, tenant string) {
 	for k := range runningByDB[db][tenant] {
 		fns = append(fns, *k)
 	}
+	var ws []func(string)
+	for _, w := range watchers[db] {
+		ws = append(ws, *w)
+	}
 	runMu.Unlock()
 	for _, f := range fns {
 		f()
+	}
+	for _, w := range ws {
+		w(tenant)
+	}
+}
+
+// watchers are told of every CancelTenant on their database.
+var watchers = map[*sql.DB][]*func(string){}
+
+// WatchCancel calls f with the tenant each time CancelTenant runs for db,
+// such as when the tenant expires, for work a job has handed on outside the
+// queue (package events). It returns a function that stops the watch.
+func WatchCancel(db *sql.DB, f func(tenant string)) (stop func()) {
+	p := &f
+	runMu.Lock()
+	watchers[db] = append(watchers[db], p)
+	runMu.Unlock()
+	return func() {
+		runMu.Lock()
+		defer runMu.Unlock()
+		ws := watchers[db]
+		for i, w := range ws {
+			if w == p {
+				watchers[db] = append(ws[:i:i], ws[i+1:]...)
+				break
+			}
+		}
+		if len(watchers[db]) == 0 {
+			delete(watchers, db)
+		}
 	}
 }
 
@@ -720,3 +754,6 @@ func (q *Queue) ExpireTenant(ctx context.Context, tenant string) (int64, error) 
 	}
 	return res.RowsAffected()
 }
+
+// WatchCancel is the package's WatchCancel for the queue's database.
+func (q *Queue) WatchCancel(f func(tenant string)) (stop func()) { return WatchCancel(q.db, f) }
