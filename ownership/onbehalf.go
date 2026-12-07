@@ -53,11 +53,16 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 	if !used {
 		return Grant{}, ErrNotFound
 	}
+	if err := p.inTenant(t, opCreate, who); err != nil {
+		return Grant{}, err
+	}
 	owner, valid := plainAddress(named)
 	if !valid {
 		return Grant{}, ErrNotAnAddress
 	}
-	return createGrant(t.name, owner, who.Email, nil), nil
+	// The record is stored in the tenant of the person who adds it. The
+	// address named cannot move it into another tenant.
+	return createGrant(t, owner, who.Email, who.Tenant, nil), nil
 }
 
 // plainAddress accepts a bare email address, such as a@example.org, and

@@ -41,10 +41,24 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	// The address is sent as a person might type it, in capitals with
 	// spaces around it; the record must belong to it in lower case.
 	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
+	owner, found := r.byMarker(t, a.table, marker)
+	tenant := r.lastTenant
+	if who.Key == Outsider {
+		// The outsider holds the role in their own tenant, and names a
+		// person of the other tenant: the record must stay in the
+		// outsider's tenant.
+		if found && tenant != who.Tenant {
+			fail(t, "%s saved the record in the tenant %q instead of %q, the outsider's own; take the tenant from ownership's CreateOnBehalf grant, never from the form", what, tenant, who.Tenant)
+		}
+		if found {
+			r.markers[marker] = markerInfo{table: a.table, owner: named, tenant: tenant}
+		}
+		r.leaks(t, what, who, a.table, cell, w)
+		return
+	}
 	if !r.expect(t, what, w, cell, cell) {
 		return
 	}
-	owner, found := r.byMarker(t, a.table, marker)
 	if !allowed(w.Code) {
 		if found {
 			fail(t, "%s was refused, but the record was saved", what)
@@ -52,7 +66,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: named}
+	r.markers[marker] = markerInfo{table: a.table, owner: named, tenant: tenant}
 	r.leaks(t, what, who, a.table, cell, w)
 	switch {
 	case !found:
@@ -60,6 +74,8 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		return
 	case owner != address:
 		fail(t, "%s saved the owner %q instead of %q, the person named; take the owner from ownership's CreateOnBehalf grant", what, owner, address)
+	case tenant != who.Tenant:
+		fail(t, "%s saved the tenant %q instead of %q, the tenant of the person who added it; take the tenant from ownership's CreateOnBehalf grant", what, tenant, who.Tenant)
 	}
 	r.recordedBy(t, what, a.table, marker, who.Email)
 

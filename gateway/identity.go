@@ -40,6 +40,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -53,8 +54,10 @@ const (
 	HeaderUser  = "Remote-User"
 	HeaderEmail = "Remote-Email"
 	HeaderRoles = "Remote-Roles"
-	// HeaderTenant names the tenant the person acts in. Only the gateway
-	// sets it, and the guard snippets delete any copy the client sent.
+	// HeaderTenant is never read. The gateway signs the tenant as the
+	// assertion's tenant claim instead, and the router deletes any
+	// Remote-Tenant a request carries on every route, so a copy sent by a
+	// client, or left empty by a proxy, can never name a tenant.
 	HeaderTenant = "Remote-Tenant"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
@@ -64,6 +67,22 @@ const (
 // RoleNameRe is the shape of a role name, as the gateway's manifest accepts
 // it.
 var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// TenantRe is the shape of a tenant identifier: an opaque lower-case name
+// the gateway assigns, never one a person types. It begins with a letter,
+// so that no identifier can be read as a number: a column with numeric
+// affinity would store "100", "0100" and "1e2" as the same value. ValidTenant
+// also refuses the words SQLite may read as a number.
+var TenantRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// ValidTenant reports whether s is a tenant identifier.
+func ValidTenant(s string) bool {
+	switch s {
+	case "inf", "infinity", "nan":
+		return false
+	}
+	return TenantRe.MatchString(s)
+}
 
 // Identity is who the gateway says is making the request.
 type Identity struct {
@@ -85,6 +104,10 @@ type Identity struct {
 	// assertion: person, network or card. It is empty when the assertion
 	// was not checked or did not verify.
 	Reader string
+	// Tenant is the tenant the gateway says the person acts in, such as a
+	// workspace, or "" when it names none. It comes only from the gateway;
+	// package ownership confines a tenanted table's records to it.
+	Tenant string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
@@ -96,6 +119,7 @@ var (
 	ErrRepeatedHeader = errors.New("gateway: identity header sent more than once")
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
+	ErrBadTenant      = errors.New("gateway: the signed tenant claim is not a tenant identifier")
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.
@@ -104,6 +128,9 @@ const cardPrefix = "breakglass:"
 // FromRequest parses the identity headers. It refuses a request that carries
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
+//
+// It never reads a tenant. The router takes the tenant from the verified
+// assertion (Assertion.Tenant), and only for an app that declares tenancy.
 func FromRequest(r *http.Request) (Identity, error) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
 		if len(r.Header.Values(h)) > 1 {
@@ -222,6 +249,40 @@ func (id Identity) AtDomain(domains ...string) bool {
 		}
 	}
 	return false
+}
+
+// tenancy records that the app declares tenancy. It is set once and never
+// cleared.
+var tenancy atomic.Bool
+
+// RequireTenancy records that the app declares tenancy, so that the router
+// takes the tenant from the verified assertion's tenant claim on every gated
+// route, and refuses every gated request unless the assertion is enforced.
+// ownership.New calls it when app.yaml declares tenancy, so an app has
+// nothing to set by hand, and an app without tenancy never reads the claim.
+func RequireTenancy() { tenancy.Store(true) }
+
+// TenancyRequired reports whether RequireTenancy has been called.
+func TenancyRequired() bool { return tenancy.Load() }
+
+// ErrNoTenantKey means TenantKey was asked for a key for an identity with
+// no tenant in an app that declares tenancy. Every such identity would share
+// one key, so the cache must not be used for it.
+var ErrNoTenantKey = errors.New("gateway: the app declares tenancy, and the identity names no tenant to key the cache by")
+
+// TenantKey returns a key for a cache or any other store kept outside the
+// database, prefixed with the identity's tenant, so that one tenant's
+// cached answer is never served to another. The parts are joined with a
+// separator no tenant identifier can contain.
+//
+// In an app that declares tenancy (TenancyRequired), an identity with no
+// tenant answers ErrNoTenantKey rather than a key every such identity would
+// share: answer the request without the cache.
+func (id Identity) TenantKey(parts ...string) (string, error) {
+	if id.Tenant == "" && TenancyRequired() {
+		return "", ErrNoTenantKey
+	}
+	return "tenant=" + id.Tenant + "\x1f" + strings.Join(parts, "\x1f"), nil
 }
 
 // IsCard reports whether a break-glass card's session made the request.

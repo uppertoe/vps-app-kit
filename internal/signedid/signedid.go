@@ -57,6 +57,9 @@ type Claims struct {
 	Iat    int64  `json:"iat"`
 	Exp    int64  `json:"exp"`
 	Jti    string `json:"jti"`
+	// Tenant is the tenant claim, omitted when empty, as the gateway omits
+	// it for a person with no tenant.
+	Tenant string `json:"tenant,omitempty"`
 }
 
 // NewClaims fills the claims as the gateway does for a request admitted at

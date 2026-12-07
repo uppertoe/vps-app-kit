@@ -100,6 +100,8 @@ var headers = map[string]string{
 	"anonymous": Anonymous, "not signed in": Anonymous, "a visitor": Anonymous, "visitor": Anonymous,
 	"network": Network, "the network": Network, "organisation's network": Network, "on the network": Network,
 	"card": Card, "break-glass card": Card, "a break-glass card": Card,
+	"outsider": Outsider, "another tenant": Outsider, "administrator in another tenant": Outsider,
+	"another workspace": Outsider, "administrator in another workspace": Outsider,
 }
 
 var (

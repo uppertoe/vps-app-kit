@@ -22,6 +22,16 @@
 //     failing in the old one. Claims are single statements, so the old and
 //     new containers can both run workers against one database.
 //
+// Tenants: in an app whose app.yaml declares tenancy, a job enqueued from a
+// request keeps the tenant of the person who made it, in a column of its
+// own, never in the payload. The worker runs the job with an identity that
+// names that tenant and nobody else (gateway.From in the handler), so the
+// job's ownership calls are confined to the tenant: it reads the tenant's
+// records whose read mode is public, and the shared baseline. A job that
+// must add a record for a named person takes the grant from
+// ownership.Unrestricted's CreateForTenant with Job.Tenant. The queue never
+// reads a tenant from a payload, and a Key is unique within a tenant.
+//
 // The payload and the error text are stored in the database. Keep the
 // payload to identifiers (a record's ID, not its contents), and never put
 // a secret or a person's details in either. The queue never logs a payload.
@@ -40,6 +50,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
 )
 
 // Job is one claimed job, as a handler sees it.
@@ -49,6 +61,9 @@ type Job struct {
 	Payload []byte
 	Key     string // the idempotency key, or ""
 	Attempt int    // 1 on the first run
+	// Tenant is the tenant of the person whose request enqueued the job,
+	// or "" for none. The handler's context carries it as the identity.
+	Tenant string
 }
 
 // Handler does one job. It should stop promptly when ctx is done.
@@ -114,8 +129,25 @@ const schema = `CREATE TABLE IF NOT EXISTS kit_jobs (
 	locked_until INTEGER,
 	last_error TEXT,
 	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL);
+	updated_at INTEGER NOT NULL,
+	tenant TEXT);
 CREATE INDEX IF NOT EXISTS kit_jobs_due ON kit_jobs (state, run_at);`
+
+// addTenant adds the tenant column to a kit_jobs table made before it
+// existed. An older release that shares the database during a deploy
+// leaves it NULL, so its jobs run with no tenant.
+func addTenant(ctx context.Context, db *sql.DB) error {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('kit_jobs') WHERE name = 'tenant'`).Scan(&n); err != nil || n == 1 {
+		return err
+	}
+	_, err := db.ExecContext(ctx, `ALTER TABLE kit_jobs ADD COLUMN tenant TEXT`)
+	return err
+}
+
+// tenantSep separates a tenant from a Key in idem_key. No tenant
+// identifier can contain it.
+const tenantSep = "\x1f"
 
 // New returns a queue on db, creating kit_jobs if needed.
 func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
@@ -141,6 +173,9 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Queue, error) {
 		o.Log = slog.Default()
 	}
 	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return nil, err
+	}
+	if err := addTenant(ctx, db); err != nil {
 		return nil, err
 	}
 	b := make([]byte, 6)
@@ -236,18 +271,31 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 	if payload == nil {
 		payload = []byte{}
 	}
+	// The tenant comes only from the identity the router attached, never
+	// from the payload or an option.
+	var tenant any
+	id0, _ := gateway.From(ctx)
+	if id0.Tenant != "" {
+		if !gateway.ValidTenant(id0.Tenant) {
+			return 0, false, fmt.Errorf("%w: tenant", ErrInvalid)
+		}
+		tenant = id0.Tenant
+	}
 	var key any
 	if e.key != "" {
 		key = e.key
+		if id0.Tenant != "" {
+			key = id0.Tenant + tenantSep + e.key
+		}
 	}
 	now := q.now().UnixMilli()
 	var id int64
 	err := db.QueryRowContext(ctx, `INSERT INTO kit_jobs
-		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at)
-		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)
+		(kind, payload, idem_key, state, max_attempts, run_at, created_at, updated_at, tenant)
+		VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
 		ON CONFLICT (idem_key) DO NOTHING
 		RETURNING id`,
-		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now).Scan(&id)
+		kind, payload, key, e.maxAttempts, now+e.delay.Milliseconds(), now, now, tenant).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -255,7 +303,7 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 		return 0, false, err
 	}
 	// The key is in use: return that job.
-	if err := db.QueryRowContext(ctx, `SELECT id FROM kit_jobs WHERE idem_key = ?`, e.key).Scan(&id); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT id FROM kit_jobs WHERE idem_key = ?`, key).Scan(&id); err != nil {
 		return 0, false, err
 	}
 	return id, false, nil
@@ -340,7 +388,7 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 	}
 	args = append(args, now, now)
 	var j Job
-	var key sql.NullString
+	var key, tenant sql.NullString
 	var maxAttempts int
 	err := q.db.QueryRowContext(ctx, `UPDATE kit_jobs
 		SET state = 'running', attempts = attempts + 1, locked_by = ?, locked_until = ?, updated_at = ?
@@ -348,8 +396,8 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 			WHERE kind IN (`+marks+`)
 			AND ((state = 'queued' AND run_at <= ?) OR (state = 'running' AND locked_until <= ?))
 			ORDER BY run_at, id LIMIT 1)
-		RETURNING id, kind, payload, idem_key, attempts, max_attempts`, args...).
-		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts)
+		RETURNING id, kind, payload, idem_key, attempts, max_attempts, tenant`, args...).
+		Scan(&j.ID, &j.Kind, &j.Payload, &key, &j.Attempt, &maxAttempts, &tenant)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -357,6 +405,10 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 		return Job{}, false, err
 	}
 	j.Key = key.String
+	if tenant.String != "" {
+		j.Tenant = tenant.String
+		j.Key = strings.TrimPrefix(j.Key, j.Tenant+tenantSep)
+	}
 	if j.Attempt > maxAttempts {
 		// Reclaimed after its worker died during the final attempt.
 		q.finish(worker, j, "failed", 0, "the worker stopped during the final attempt")
@@ -371,7 +423,13 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	q.mu.Lock()
 	h := q.handlers[j.Kind]
 	q.mu.Unlock()
-	jctx, cancel := context.WithCancel(ctx)
+	// A job with a tenant acts as nobody, in its tenant. A job without one
+	// runs with ctx as it is, as before tenancy existed.
+	base := ctx
+	if j.Tenant != "" {
+		base = gateway.WithIdentity(ctx, gateway.Identity{Tenant: j.Tenant})
+	}
+	jctx, cancel := context.WithCancel(base)
 	defer cancel()
 	renewDone := make(chan struct{})
 	go func() {
