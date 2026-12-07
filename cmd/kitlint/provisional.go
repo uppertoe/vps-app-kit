@@ -1,186 +1,53 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/provisional"
 )
 
 // --- provisional decisions: a guess the author has still to confirm ---------
 
-// provisionalRe finds a provisional decision: the word "provisional", in
-// lower case, then a colon and the decision. It is written in a comment or
-// a doc, such as
-//
-//	# provisional: anyone signed in may read the published suggestions
-//	// provisional: a moderator, not the author, may delete a suggestion
-//	provisional: the suggestions are kept for two years
-var provisionalRe = regexp.MustCompile(`(?:^|[\s#/*<!-])provisional:\s*(\S.*)$`)
-
-// provisionalExt lists the files a provisional decision may be written in.
-var provisionalExt = map[string]bool{".go": true, ".md": true, ".yaml": true, ".yml": true, ".html": true, ".sql": true}
-
-// hardPrefix marks a provisional decision that is hard to undo: the
-// organisation's network, the data class, or what leaves the server. An
-// unattended build records the most restrictive choice as
-//
-//	# provisional: HARD: personal, the narrowest class that fits the brief
-//
-// and the app must not be deployed until a person confirms it. The publish
-// job in app-ci.yml refuses to publish an image while such a line remains,
-// with the same pattern as provisionalRe (TestPublishGateMatchesKitlint).
-const hardPrefix = "HARD:"
-
-// checkProvisional lists every provisional decision as a warning, so that CI
-// shows each one on every run until the author confirms or changes it and
-// the marker is removed. A provisional decision never fails the run: it lets
-// an unattended build record its best guess and carry on, rather than stop
-// for each question only the author can answer.
+// checkProvisional lists every provisional decision (package provisional) as
+// a warning, so that CI shows each one on every run until the author
+// confirms or changes it and the marker is removed. A provisional decision
+// never fails the run: it lets an unattended build record its best guess and
+// carry on, rather than stop for each question only the author can answer.
 //
 // A decision marked hard to undo (provisional: HARD: ...) is listed first,
 // under a rule of its own, and in a GitHub Actions run it is also written to
-// the job's summary, so that it is seen before anyone deploys.
+// the job's summary, so that it is seen before anyone deploys. Two other
+// places refuse such an app: the publish job in app-ci.yml refuses to
+// publish its image, with the same pattern (TestPublishGateMatchesKitlint),
+// and the declaration lists the decision, so that a server refuses an image
+// built while it remained.
 func checkProvisional(root string, _ *manifest.Manifest) []finding {
 	var out, hard []finding
 	var count provisionalCount
 	defer func() { summariseHard(hard) }()
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	for _, d := range provisional.Scan(root) {
+		pos := fmt.Sprintf("%s:%d", d.File, d.Line)
+		count.add(d.File)
+		if d.Hard {
+			count.hard++
+			hard = append(hard, finding{pos, "provisional-hard",
+				"A hard-to-undo decision has not been confirmed: " + d.Text +
+					". Do not deploy the app until a person has confirmed it, then remove the marker or change the decision."})
+			continue
 		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "vendor", "node_modules", "testdata":
-				if path != root {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-		if !provisionalExt[filepath.Ext(path)] {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, path)
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		var lines []string
-		for sc.Scan() {
-			lines = append(lines, sc.Text())
-		}
-		for i, line := range lines {
-			loc := provisionalRe.FindStringSubmatchIndex(line)
-			if loc == nil {
-				continue
-			}
-			what := line[loc[2]:loc[3]] + continuation(filepath.Ext(path), line[:loc[2]], line[loc[2]:loc[3]], lines[i+1:])
-			what = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(what), "-->"))
-			what = strings.TrimRight(what, ". ")
-			pos := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), i+1)
-			count.add(filepath.ToSlash(rel))
-			if rest, ok := strings.CutPrefix(what, hardPrefix); ok {
-				count.hard++
-				hard = append(hard, finding{pos, "provisional-hard",
-					"A hard-to-undo decision has not been confirmed: " + strings.TrimSpace(rest) +
-						". Do not deploy the app until a person has confirmed it, then remove the marker or change the decision."})
-				continue
-			}
-			out = append(out, finding{pos, "provisional",
-				"a provisional decision the author has not yet confirmed: " + what + ". Ask the author, then remove the marker or change the decision"})
-		}
-		return nil
-	})
+		out = append(out, finding{pos, "provisional",
+			"a provisional decision the author has not yet confirmed: " + d.Text + ". Ask the author, then remove the marker or change the decision"})
+	}
 	if count.total > 0 {
 		out = append(out, finding{"design-docs/_index.md", "provisional-count", count.String()})
 		summariseCount(count)
 	}
 	return append(hard, out...)
 }
-
-// maxContinuation is the most lines a provisional decision may run on to.
-const maxContinuation = 20
-
-// continuation returns the rest of a provisional decision that runs on past
-// its line, joined with spaces: the following lines of the same comment, or,
-// in Markdown, the rest of the paragraph or list item. before is the text on
-// the marker's line before the decision. It stops at a blank line, another
-// marker, the end of the comment, or the start of anything else.
-func continuation(ext, before, first string, rest []string) string {
-	lead := strings.TrimSpace(before)
-	// tail is what comes just before the marker, such as the "#" of a
-	// comment after a YAML value.
-	tail := strings.TrimSpace(strings.TrimSuffix(lead, "provisional:"))
-	var prefix, closer string
-	switch {
-	case strings.Contains(lead, "<!--"):
-		closer = "-->"
-	case strings.Contains(lead, "/*"):
-		closer = "*/"
-	case strings.HasPrefix(lead, "|"):
-		return "" // a table cell ends with its row
-	case strings.HasPrefix(lead, "//") || strings.HasSuffix(tail, "//"):
-		prefix = "//"
-	case (strings.HasPrefix(lead, "#") || strings.HasSuffix(tail, " #")) && ext != ".md":
-		prefix = "#" // a comment line, or a comment after a YAML value
-	case strings.HasPrefix(lead, "--") || strings.HasSuffix(tail, " --"):
-		prefix = "--"
-	case ext == ".md":
-	default:
-		return ""
-	}
-	if closer != "" && strings.Contains(first, closer) {
-		return ""
-	}
-	var b strings.Builder
-	for i, line := range rest {
-		if i == maxContinuation {
-			break
-		}
-		t := strings.TrimSpace(line)
-		if provisionalRe.MatchString(line) {
-			break
-		}
-		switch {
-		case closer != "":
-			if j := strings.Index(t, closer); j >= 0 {
-				t = strings.TrimSpace(t[:j])
-				if t != "" {
-					b.WriteString(" " + t)
-				}
-				return b.String()
-			}
-		case prefix != "":
-			if !strings.HasPrefix(t, prefix) {
-				return b.String()
-			}
-			t = strings.TrimSpace(strings.TrimPrefix(t, prefix))
-		default: // a Markdown paragraph or list item
-			if mdBreak.MatchString(line) {
-				return b.String()
-			}
-		}
-		if t == "" {
-			return b.String()
-		}
-		b.WriteString(" " + t)
-	}
-	return b.String()
-}
-
-// mdBreak matches a Markdown line that starts something new rather than
-// continuing a paragraph or list item: a blank line, a list item, a
-// heading, a table row, a fence, a quote, an HTML comment or a rule.
-var mdBreak = regexp.MustCompile(`^\s*($|[-*+]\s|\d+[.)]\s|#|\||` + "```" + `|~~~|>|<!--|---)`)
 
 // summariseHard writes the hard-to-undo provisional decisions to the GitHub
 // Actions job summary, when there is one.
