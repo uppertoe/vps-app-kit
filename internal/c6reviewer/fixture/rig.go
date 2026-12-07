@@ -5,6 +5,7 @@
 package fixture
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 
@@ -48,5 +49,11 @@ func (r *Rig) Settled(t *testing.T) []Row {
 		}
 		return true
 	})
+	// The jobs hand their events to the sender; wait for it too.
+	if r.E != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15e9)
+		defer cancel()
+		_ = r.E.Flush(ctx)
+	}
 	return rows
 }

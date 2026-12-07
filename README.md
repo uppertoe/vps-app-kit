@@ -467,6 +467,9 @@ endpoint never holds the app's job workers, and is dropped if the endpoint
 does not take it; after a failure, events are dropped at once for 30
 seconds. Redirects are never followed and the response is never read.
 `EmitTx` and `EmitForTx` queue the event in the write's own transaction.
+Expiring a tenant (`ownership.Expire`) also drops its events already handed
+to the sender, and cancels one being sent. `e.Flush(ctx)` waits for the
+sender to finish what it holds, and `e.Close()` stops it, at shutdown.
 
 ## Records within a page
 

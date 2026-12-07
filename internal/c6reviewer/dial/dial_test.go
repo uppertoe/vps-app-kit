@@ -76,6 +76,9 @@ func TestProxyEnvironmentIgnored(t *testing.T) {
 	})
 	_ = fixture.Emit(fixture.Member("alpha"), e, events.BookingMade)
 	r.Settled(t)
+	// The job hands the event to the sender, so the request follows the
+	// job's completion by a moment.
+	fixture.Eventually(t, 5*time.Second, "the request", func() bool { return len(ep.Requests()) == 1 })
 	for _, a := range d.list() {
 		if a != "frontdesk:8080" {
 			t.Errorf("dialled %q, not the configured endpoint", a)

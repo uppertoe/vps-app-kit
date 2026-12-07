@@ -166,6 +166,17 @@ type Emitter struct {
 	// so it never holds one of the app's workers while the endpoint is slow;
 	// with the buffer full an event is dropped.
 	out chan jobs.Job
+	// expired holds the tenants expired since their events were handed
+	// over, with when, so the sender drops their events; inflight cancels
+	// a post under way for an expired tenant.
+	expired    map[string]time.Time
+	inflight   string
+	cancelPost context.CancelFunc
+	busy       int // events handed over and not yet sent or dropped
+	stopWatch  func()
+	closeOnce  sync.Once
+	closed     bool
+	done       chan struct{}
 }
 
 // outBuffer is how many events may wait for the sender.
@@ -204,10 +215,39 @@ func New(q *jobs.Queue, m *manifest.Manifest, o Options) (*Emitter, error) {
 	}
 	e.q = q
 	e.out = make(chan jobs.Job, outBuffer)
+	e.expired = map[string]time.Time{}
+	e.done = make(chan struct{})
+	// Expiring a tenant (ownership.Expire, jobs.ExpireTenant) cancels its
+	// jobs; the events it has handed over are dropped too, and a post under
+	// way is cancelled.
+	e.stopWatch = q.WatchCancel(func(tenant string) {
+		e.mu.Lock()
+		e.expired[tenant] = time.Now()
+		for t, at := range e.expired {
+			if time.Since(at) > minuteSlack {
+				delete(e.expired, t)
+			}
+		}
+		if e.inflight == tenant && e.cancelPost != nil {
+			e.cancelPost()
+		}
+		e.mu.Unlock()
+	})
 	go func() {
+		defer close(e.done)
 		for j := range e.out {
 			ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
-			e.post(ctx, j)
+			e.mu.Lock()
+			_, gone := e.expired[j.Tenant]
+			e.inflight, e.cancelPost = j.Tenant, cancel
+			e.mu.Unlock()
+			if !gone {
+				e.post(ctx, j)
+			}
+			e.mu.Lock()
+			e.inflight, e.cancelPost = "", nil
+			e.busy--
+			e.mu.Unlock()
 			cancel()
 		}
 	}()
@@ -336,12 +376,41 @@ func (e *Emitter) payloadOK(raw []byte) (event, minute, resource string, ok bool
 // send hands the event to a sender goroutine and finishes the job as done at
 // once, so the app's own jobs never wait on the endpoint.
 func (e *Emitter) send(_ context.Context, j jobs.Job) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil
+	}
 	select {
 	case e.out <- j:
+		e.busy++
 	default:
 		e.o.Log.Debug("event dropped", "event", "busy")
 	}
 	return nil
+}
+
+// Flush waits until every event handed to the sender is sent or dropped,
+// or ctx is done.
+func (e *Emitter) Flush(ctx context.Context) error {
+	if e == nil || e.out == nil {
+		return nil
+	}
+	t := time.NewTicker(10 * time.Millisecond)
+	defer t.Stop()
+	for {
+		e.mu.Lock()
+		n := e.busy
+		e.mu.Unlock()
+		if n == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
 }
 
 // post makes one attempt.
@@ -384,3 +453,20 @@ func (e *Emitter) post(ctx context.Context, j jobs.Job) {
 }
 
 func (e *Emitter) hasResource(key string) bool { return e.resources[key] }
+
+// Close stops the sender once the events already handed to it are sent or
+// dropped, and stops watching for expired tenants. Emit after Close queues
+// jobs that are dropped when they run. It is safe to call more than once.
+func (e *Emitter) Close() {
+	if e == nil || e.out == nil {
+		return
+	}
+	e.closeOnce.Do(func() {
+		e.stopWatch()
+		e.mu.Lock()
+		e.closed = true
+		e.mu.Unlock()
+		close(e.out)
+		<-e.done
+	})
+}
