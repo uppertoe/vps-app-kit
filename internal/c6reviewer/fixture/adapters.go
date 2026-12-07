@@ -9,6 +9,7 @@ package fixture
 
 import (
 	"context"
+	"database/sql"
 	"net"
 
 	"github.com/uppertoe/vps-app-kit/events"
@@ -80,3 +81,21 @@ func SetDeclared(m *manifest.Manifest, names []string) { m.Events = names }
 
 // Ephemeral is the C5 enqueue option the design reuses.
 func Ephemeral() jobs.Option { return jobs.Ephemeral() }
+
+// EmitFor is (*Emitter).EmitFor (design addendum, resource keys): the
+// event with a resource KEY, dropped to no resource when undeclared.
+func EmitFor(ctx context.Context, e *events.Emitter, n events.Name, key string) error {
+	return e.EmitFor(ctx, n, key)
+}
+
+// EmitForTx is (*Emitter).EmitForTx: the job exists only if tx commits.
+func EmitForTx(ctx context.Context, e *events.Emitter, tx *sql.Tx, n events.Name, key string) error {
+	return e.EmitForTx(ctx, tx, n, key)
+}
+
+// Resources returns the resource map as parsed (key to word). The
+// addendum gives the YAML key (resources) but not the field.
+func Resources(m *manifest.Manifest) map[string]string { return m.Resources }
+
+// SetResources sets the resource map after parsing, as app code could.
+func SetResources(m *manifest.Manifest, r map[string]string) { m.Resources = r }

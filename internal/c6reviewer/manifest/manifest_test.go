@@ -59,10 +59,10 @@ func TestUnknownNamesRefused(t *testing.T) {
 		`events: ["booking.made\n"]`,
 		`events: ["booking.made\t"]`,
 		`events: ["booking.made\u0000"]`,
-		`events: ["booking.made​"]`, // zero-width space
-		`events: ["booKing.made"]`,  // Kelvin sign, which folds to k
-		`events: ["bооking.made"]`,  // Cyrillic o
-		`events: ["booking․made"]`,  // one-dot leader
+		`events: ["booking.made\u200b"]`, // zero-width space
+		`events: ["booKing.made"]`,       // Kelvin sign, which folds to k
+		`events: ["bооking.made"]`,       // Cyrillic o
+		`events: ["booking․made"]`,       // one-dot leader
 		`events: ["booking.madé"]`,
 		`events: ["booking%2Emade"]`,
 		`events: [""]`,

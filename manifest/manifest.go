@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -393,12 +394,23 @@ func Parse(b []byte) (*Manifest, error) {
 	// yaml.v3 drops a null item from a []string, so events: [x, ~] would
 	// pass as [x]. Read the list again with pointers to see the nulls.
 	var raw struct {
-		Events []*string `yaml:"events"`
+		Events    []*string `yaml:"events"`
+		Resources yaml.Node `yaml:"resources"`
 	}
 	if err := yaml.Unmarshal(b, &raw); err == nil {
 		for i, e := range raw.Events {
 			if e == nil {
 				return nil, fmt.Errorf("app.yaml: events[%d] is empty; name an event or remove the line", i)
+			}
+		}
+		// A null key (~ or null) would be dropped from the map, so look at
+		// the keys as YAML wrote them.
+		if raw.Resources.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(raw.Resources.Content); i += 2 {
+				k := raw.Resources.Content[i]
+				if k.Tag == "!!null" || k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
+					return nil, fmt.Errorf("app.yaml: resources has a key %q that is not a plain name", k.Value)
+				}
 			}
 		}
 	}
@@ -809,8 +821,8 @@ func (m *Manifest) validateResources(bad func(string, ...any)) {
 			bad("resources: the key %q must be a lower-case identifier of at most 32 characters", k)
 		case strings.TrimSpace(w) == "" || len([]rune(w)) > 40:
 			bad("resources.%s: the words must be 1 to 40 characters", k)
-		case strings.ContainsAny(w, "{}<>&\"`") || strings.IndexFunc(w, func(r rune) bool { return r < ' ' || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 }) >= 0:
-			bad("resources.%s: the words may not hold braces, markup, quotes, line breaks or control characters", k)
+		case strings.ContainsAny(w, "{}<>&\"`") || strings.IndexFunc(w, func(r rune) bool { return r != ' ' && !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) }) >= 0:
+			bad("resources.%s: the words may not hold braces, markup, quotes, line breaks, or control, format or invisible characters", k)
 		}
 	}
 }

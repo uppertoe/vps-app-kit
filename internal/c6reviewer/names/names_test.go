@@ -136,6 +136,7 @@ func isPtrName(e ast.Expr) bool {
 func TestEventsAPIHasNoWayIntoAName(t *testing.T) {
 	dir := eventsDir(t)
 	fset := token.NewFileSet()
+	//lint:ignore SA1019 the test reads the package source; build tags do not matter here
 	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +220,9 @@ func TestNoDecoderFillsAName(t *testing.T) {
 			t.Errorf("*events.Name implements %s, which is a function from text to a Name", iface)
 		}
 	}
+	//lint:ignore SA9005 the test proves a Name cannot be decoded
 	_ = json.Unmarshal([]byte(`{"s":"free text","S":"free text"}`), &n)
+	//lint:ignore SA9005 the test proves a Name cannot be decoded
 	_ = json.Unmarshal([]byte(`"free text"`), &n)
 	_ = yaml.Unmarshal([]byte("s: free text\n"), &n)
 	_ = yaml.Unmarshal([]byte("free text\n"), &n)

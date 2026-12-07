@@ -220,9 +220,11 @@ func TestNoValidTenantSendsNothing(t *testing.T) {
 	type ctxKey struct{}
 	type tenantKey string
 	ctxs := map[string]context.Context{
-		"no identity":       context.Background(),
-		"no tenant":         gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}}),
-		"a string key":      context.WithValue(context.Background(), "tenant", "alpha"),             //nolint:staticcheck // deliberate
+		"no identity": context.Background(),
+		"no tenant":   gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}}),
+		//lint:ignore SA1029 the test forges context keys on purpose
+		"a string key": context.WithValue(context.Background(), "tenant", "alpha"), //nolint:staticcheck // deliberate
+		//lint:ignore SA1029 the test forges context keys on purpose
 		"the header's name": context.WithValue(context.Background(), gateway.HeaderTenant, "alpha"), //nolint:staticcheck
 		"a look-alike key":  context.WithValue(context.Background(), ctxKey{}, gateway.Identity{Tenant: "alpha"}),
 		"a typed key":       context.WithValue(context.Background(), tenantKey("tenant"), "alpha"),

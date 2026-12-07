@@ -152,11 +152,13 @@ func checkURL(raw string) error {
 // Emitter emits the app's declared events. One with events off emits
 // nothing.
 type Emitter struct {
-	m        *manifest.Manifest
-	q        *jobs.Queue
-	o        Options
-	declared map[string]bool
-	client   *http.Client
+	// resources are the declared resource keys, copied at New, so a change
+	// to the manifest afterwards adds none.
+	resources map[string]bool
+	q         *jobs.Queue
+	o         Options
+	declared  map[string]bool
+	client    *http.Client
 
 	mu          sync.Mutex
 	pausedUntil time.Time
@@ -180,13 +182,18 @@ func New(q *jobs.Queue, m *manifest.Manifest, o Options) (*Emitter, error) {
 	if err := o.check(); err != nil {
 		return nil, err
 	}
-	e := &Emitter{o: o, declared: map[string]bool{}, m: m}
+	e := &Emitter{o: o, declared: map[string]bool{}, resources: map[string]bool{}}
 	if m != nil {
 		if err := m.CheckEvents(); err != nil {
 			return nil, err
 		}
 		for _, n := range m.Events {
 			e.declared[n] = true
+		}
+		for k := range m.Resources {
+			if m.ResourceKey(k) {
+				e.resources[k] = true
+			}
 		}
 	}
 	if o.URL == "" || len(e.declared) == 0 {
@@ -277,7 +284,7 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 		return nil
 	}
 	minute := time.Now().UTC().Truncate(time.Minute).Format(minuteLayout)
-	if !e.m.ResourceKey(key) {
+	if _, ok := e.resources[key]; !ok {
 		key = ""
 	}
 	b, _ := json.Marshal(struct {
@@ -288,7 +295,7 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 	// The queue takes the tenant from the identity, and keeps it in its own
 	// column; nothing else of the person goes with the job.
 	jctx := gateway.WithIdentity(context.WithoutCancel(ctx), gateway.Identity{Tenant: id.Tenant})
-	opts := []jobs.Option{jobs.Ephemeral(), jobs.MaxAttempts(1), jobs.Key("kit.event|" + n.s + "|" + minute)}
+	opts := []jobs.Option{jobs.Ephemeral(), jobs.MaxAttempts(1), jobs.Key("kit.event|" + n.s + "|" + key + "|" + minute)}
 	var err error
 	if tx != nil {
 		_, _, err = e.q.EnqueueTx(jctx, tx, JobKind, b, opts...)
@@ -308,7 +315,7 @@ func (e *Emitter) payloadOK(raw []byte) (event, minute, resource string, ok bool
 		return "", "", "", false
 	}
 	if r, has := m["resource"]; has {
-		if json.Unmarshal(r, &resource) != nil || !e.m.ResourceKey(resource) {
+		if json.Unmarshal(r, &resource) != nil || resource == "" || !e.hasResource(resource) {
 			return "", "", "", false
 		}
 		delete(m, "resource")
@@ -374,5 +381,6 @@ func (e *Emitter) post(ctx context.Context, j jobs.Job) {
 		e.mu.Unlock()
 		e.o.Log.Debug("event dropped", "event", event)
 	}
-	return
 }
+
+func (e *Emitter) hasResource(key string) bool { return e.resources[key] }
