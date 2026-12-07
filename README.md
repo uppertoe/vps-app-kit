@@ -129,6 +129,20 @@ b, err := d.JSON() // deploy/declaration.json, one line
 
 The template wires all of this up already. Start there rather than here.
 
+## Portability
+
+Nothing in the kit needs the platform at run time. The kit reads who is
+signed in from three request headers, `Remote-Email`, `Remote-User` and
+`Remote-Roles`, so any sign-in proxy that sets them can stand in for the
+gateway. The proxy in front must delete the copies a client sends and must be
+the only way to reach the app. With `GATEWAY_ASSERTION=off`, the default, the
+app does not look for the gateway's signature. The template's standalone
+profile runs an app this way behind Caddy and Authelia, with Authelia's groups
+as the app's roles. Its guide,
+[docs/STANDALONE.md](https://github.com/uppertoe/vps-app-template/blob/main/docs/STANDALONE.md),
+sets out what the app keeps and what it gives up, and the template's CI checks
+the profile on every change.
+
 ## Signed identity
 
 The gateway signs every identity it sends. Beside the `Remote-*` headers,
