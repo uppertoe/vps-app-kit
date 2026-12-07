@@ -80,6 +80,10 @@ type Manifest struct {
 	// every check, list, count and export. The tenant comes only from the
 	// gateway (gateway.Identity.Tenant).
 	Tenancy *Tenancy `yaml:"tenancy"`
+	// Events lists the noticeboard events the app may emit (package
+	// events), from the kit's fixed vocabulary. It needs tenancy, since
+	// every event belongs to a tenant.
+	Events []string `yaml:"events"`
 }
 
 // Tenancy declares that the app keeps its records apart for each tenant.
@@ -491,6 +495,7 @@ func (m *Manifest) validate() error {
 	}
 	m.validateRecords(bad, seenRole, text)
 	m.validateTenancy(bad)
+	m.validateEvents(bad)
 	return errors.Join(errs...)
 }
 
@@ -729,4 +734,31 @@ func (m *Manifest) ConnectionsPage() string {
 		w("The app's HTTP client refuses any host not listed here, and the server's firewall allows outbound connections only on a short list of ports.")
 	}
 	return b.String()
+}
+
+// EventVocabulary is the fixed vocabulary of noticeboard events. Package
+// events defines a value for each; app.yaml may declare only these.
+var EventVocabulary = []string{"booking.made", "booking.cancelled", "request.submitted", "request.resolved", "access.refused"}
+
+func (m *Manifest) validateEvents(bad func(string, ...any)) {
+	if len(m.Events) == 0 {
+		return
+	}
+	if m.Tenancy == nil {
+		bad("events needs tenancy: every noticeboard event belongs to a tenant")
+	}
+	known := map[string]bool{}
+	for _, e := range EventVocabulary {
+		known[e] = true
+	}
+	seen := map[string]bool{}
+	for i, e := range m.Events {
+		switch {
+		case !known[e]:
+			bad("events[%d]: %q is not in the noticeboard's vocabulary (%s)", i, e, strings.Join(EventVocabulary, ", "))
+		case seen[e]:
+			bad("events[%d]: %q is listed twice", i, e)
+		}
+		seen[e] = true
+	}
 }
