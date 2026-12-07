@@ -1,0 +1,8 @@
+GET    /admin                                   role admin
+GET    /brand/                                  public (logo and icons)
+GET    /healthz                                 public (container health check)
+GET    /notes                                   role user
+POST   /notes                                   role user
+GET    /privacy                                 public (the privacy policy)
+GET    /static/                                 public (stylesheets, scripts and fonts)
+GET    /{$}                                     public (the landing page)
