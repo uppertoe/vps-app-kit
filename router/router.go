@@ -388,7 +388,9 @@ func (rt *Router) intoDesk(r *http.Request) (string, bool) {
 	// An escaped path over 400 characters or a query over 1024, and any
 	// path that path.Clean would change (a dot segment, a doubled slash, a
 	// trailing slash), is served as it is rather than sent to the desk.
-	if p == "/healthz" || p == "/readyz" || KitPath(p) || len(p) > 400 || len(r.URL.RawQuery) > 1024 ||
+	// The exclusions compare the decoded path, so a percent-encoded
+	// spelling such as /%5fkit or /%68ealthz is excluded too.
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || KitPath(r.URL.Path) || KitPath(p) || len(p) > 400 || len(r.URL.RawQuery) > 1024 ||
 		path.Clean(r.URL.Path) != r.URL.Path || strings.Contains(strings.ToLower(p), "%2e") || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return "", false
 	}
