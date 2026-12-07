@@ -281,6 +281,9 @@ type tester struct {
 	assertion    gateway.AssertionMode // the app's GATEWAY_ASSERTION
 	key          signedid.Key          // the gateway's signing key
 	appChecks    bool                  // the app reported checking the assertion
+	// tenancy is true when app.yaml declares tenancy: the app then starts
+	// only with GATEWAY_SENDS_TENANT=true and in enforce.
+	tenancy bool
 }
 
 // cardSpec is one break-glass card kitgate makes: the role it holds and the
@@ -345,6 +348,9 @@ var (
 )
 
 func (t *tester) run() error {
+	if err := t.readTenancy(); err != nil {
+		return err
+	}
 	table, err := dockerRun(*image, "-routes")
 	if err != nil {
 		return fmt.Errorf("listing the app's routes: %w", err)

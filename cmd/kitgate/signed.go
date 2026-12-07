@@ -26,6 +26,8 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
+	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/ownership"
 )
 
 // keysPath is where the gateway and the app both read the key set.
@@ -42,6 +44,30 @@ func (t *tester) keySet() string {
 	return "# kitgate's throwaway key\n" + t.key.Line() + "\n"
 }
 
+// readTenancy reads whether app.yaml declares tenancy. Such an app starts
+// only with GATEWAY_SENDS_TENANT=true and with the assertion enforced, so
+// kitgate refuses any other -assertion before it starts anything. The
+// standard gateway signs no tenant claim, so through Caddy every person
+// kitgate signs in is in no workspace: the route levels are checked that
+// way, which the tenant does not change, and testBypass sends a tenant
+// claim made with the published key straight to the app.
+func (t *tester) readTenancy() error {
+	b, err := os.ReadFile(*manifestPath)
+	if err != nil {
+		return nil
+	}
+	m, err := manifest.Parse(b)
+	if err != nil || m.Tenancy == nil {
+		return nil
+	}
+	if t.assertion != gateway.AssertionEnforce {
+		return fmt.Errorf("app.yaml declares tenancy (workspaces), so the app starts only with GATEWAY_ASSERTION=enforce, and -assertion %s cannot test it; run kitgate with -assertion enforce, the default", t.assertion)
+	}
+	t.tenancy = true
+	fmt.Println("kitgate: app.yaml declares tenancy, so the app runs with " + ownership.SettingTenant + "=true. The gateway signs no tenant claim, so every person kitgate signs in through Caddy is in no workspace; a tenant claim is tried straight to the app")
+	return nil
+}
+
 // signingEnv returns the gateway's and the app's extra environment lines and
 // volume lines, and the key set file's content, for the mode under test.
 func (t *tester) signingEnv() (authEnv, authVol, appEnv, appVol, keys string) {
@@ -51,6 +77,9 @@ func (t *tester) signingEnv() (authEnv, authVol, appEnv, appVol, keys string) {
 	authEnv = "      - AUTH_SIGNING_KEY=" + t.key.SeedHex() + "\n      - AUTH_SIGNING_KEYS_FILE=" + keysPath + "\n"
 	authVol = "      - ./signing-keys.pub:" + keysPath + ":ro\n"
 	appEnv = "      - " + gateway.EnvAssertion + "=" + t.assertion.String() + "\n      - " + gateway.EnvSigningKeysFile + "=" + keysPath + "\n"
+	if t.tenancy {
+		appEnv += "      - " + ownership.SettingTenant + "=true\n"
+	}
 	appVol = authVol
 	keys = t.keySet()
 	return
@@ -158,6 +187,13 @@ func kitAtLeast(version string, major, minor, patch int) bool {
 	return pre == ""
 }
 
+// bypassCase is one request testBypass sends straight to the app.
+type bypassCase struct {
+	what  string
+	token string
+	want  int // 0 means admitted
+}
+
 // testBypass goes straight to the app's container, as anything inside the
 // server's network could, without Caddy or the gateway.
 func (t *tester) testBypass() {
@@ -189,17 +225,24 @@ func (t *tester) testBypass() {
 		sig[0] = 'A'
 	}
 	stranger := signedid.Generate()
-	cases := []struct {
-		what  string
-		token string
-		want  int // 0 means admitted
-	}{
+	cases := []bypassCase{
 		{"forged identity headers with no assertion", "", 401},
 		{"an assertion the gateway made for another app", t.key.Mint(signedid.NewClaims(t.app+"-other", sub, role, "person", now)), 401},
 		{"an assertion with a forged signature", parts[0] + "." + parts[1] + "." + string(sig), 401},
 		{"an assertion signed by a key the server does not publish", (signedid.Key{Private: stranger.Private, KID: t.key.KID}).Mint(signedid.NewClaims(t.app, sub, role, "person", now)), 401},
 		{"an expired assertion", t.key.Mint(signedid.NewClaims(t.app, sub, role, "person", now.Add(-5*time.Minute))), 401},
 		{"an assertion made with the published key", good, 0},
+	}
+	if t.tenancy {
+		// The gateway's tenant claim, made with the published key, is
+		// admitted; a claim the gateway never signs is refused.
+		inTenant := signedid.NewClaims(t.app, sub, role, "person", now)
+		inTenant.Tenant = "tenant-a"
+		badTenant := signedid.NewClaims(t.app, sub, role, "person", now)
+		badTenant.Tenant = "0100"
+		cases = append(cases,
+			bypassCase{"an assertion with a tenant claim made with the published key", t.key.Mint(inTenant), 0},
+			bypassCase{"an assertion with a tenant claim the gateway never signs", t.key.Mint(badTenant), 401})
 	}
 	for _, c := range cases {
 		status, err := t.direct(path, map[string]string{
