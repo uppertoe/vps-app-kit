@@ -202,4 +202,3 @@ func createForTenant(e ownership.Everyone, table, owner, tenant string) (ownersh
 
 // noIdentity is a request with nobody signed in: a public route's context.
 func noIdentity() context.Context { return context.Background() }
-
