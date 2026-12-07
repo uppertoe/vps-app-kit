@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -192,33 +190,25 @@ func TestValidTenantAndHeaderIgnored(t *testing.T) {
 }
 
 func TestTenantKeySeparatesTenants(t *testing.T) {
-	key := func(id Identity) string {
-		k, err := id.TenantKey("list", "x")
+	key := func(id Identity, parts ...string) string {
+		k, err := id.TenantKey(parts...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return k
 	}
-	a, b, none := key(Identity{Tenant: "a"}), key(Identity{Tenant: "b"}), key(Identity{})
-	if a == b || a == none || b == none {
-		t.Fatalf("keys collide: %q %q %q", a, b, none)
+	a, b := key(Identity{Tenant: "a"}, "list", "x"), key(Identity{Tenant: "b"}, "list", "x")
+	if a == b {
+		t.Fatalf("keys collide: %q %q", a, b)
 	}
-	// Once the app declares tenancy, an identity with no tenant gets no key,
-	// so no two such identities can share a cache entry. The record is set
-	// once for the process, so this half runs in a child process.
-	if os.Getenv("GATEWAY_TENANCY_CHILD") == "1" {
-		RequireTenancy()
-		if k, err := (Identity{Email: "a@example.org"}).TenantKey("list"); err != ErrNoTenantKey || k != "" {
-			t.Fatalf("no tenant under tenancy: %q, %v; want ErrNoTenantKey", k, err)
-		}
-		if _, err := (Identity{Tenant: "a"}).TenantKey("list"); err != nil {
-			t.Fatalf("a tenant under tenancy: %v", err)
-		}
-		return
+	if key(Identity{Tenant: "a"}, "b|c") == key(Identity{Tenant: "a"}, "b", "c") {
+		t.Fatal("parts are ambiguous")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTenantKeySeparatesTenants$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), "GATEWAY_TENANCY_CHILD=1")
-	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestTenantKeySeparatesTenants") {
-		t.Fatalf("with tenancy required: %v\n%s", err, out)
+	// An identity with no tenant gets no key, so no two such identities can
+	// share a cache entry.
+	for _, id := range []Identity{{}, {Email: "a@example.org", Roles: []string{"user"}}, {Tenant: "0100"}} {
+		if k, err := id.TenantKey("list"); err != ErrNoTenantKey || k != "" {
+			t.Fatalf("%+v: %q, %v; want ErrNoTenantKey", id, k, err)
+		}
 	}
 }

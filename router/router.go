@@ -227,7 +227,7 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 // came from somewhere else, and nothing may read it.
 func dropTenantHeader(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del(gateway.HeaderTenant)
+		gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
 		h.ServeHTTP(w, r)
 	})
 }
@@ -295,7 +295,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !rt.sealed.Load() {
 		rt.sealed.Store(true)
 	}
-	r.Header.Del(gateway.HeaderTenant)
+	gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
 	if rt.shed == nil || r.URL.Path == "/healthz" {
 		rt.mux.ServeHTTP(w, r)
 		return

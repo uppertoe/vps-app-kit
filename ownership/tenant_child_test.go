@@ -56,6 +56,7 @@ INSERT INTO comments(id, request_id, workspace, body) VALUES (1, 1, 'ws-a', 'c-a
 
 func tenantChildSetup(t *testing.T) (*Policy, *sql.DB) {
 	t.Helper()
+	tenancyEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -224,6 +225,47 @@ func TestTenantChildNeedsItsOwnColumn(t *testing.T) {
 		}
 		if _, err := manifest.Parse([]byte(src)); err == nil {
 			t.Errorf("a child table with %q was accepted", strings.TrimSpace(bad))
+		}
+	}
+}
+
+// Unrestricted's ScopeIn and GrantIn reach one tenant's records and the
+// baseline, never another tenant's, and GrantIn never changes the baseline.
+func TestUnrestrictedInOneTenant(t *testing.T) {
+	_, db := tenantSetup(t)
+	resetRegistry(t)
+	e := Unrestricted("resources", "The test of a job's reads in one tenant")
+	sc := e.ScopeIn("ws-a")
+	cond, args, err := sc.Where("resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	rows, err := db.Query(`SELECT body FROM resources WHERE `+cond+` ORDER BY id`, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var b string
+		_ = rows.Scan(&b)
+		got = append(got, b)
+	}
+	rows.Close()
+	if strings.Join(got, ",") != "baseline,a" {
+		t.Fatalf("ScopeIn(ws-a) reached %v, want baseline and a", got)
+	}
+	if c, _, _ := e.ScopeIn("0100").Where("resources"); c != "0" {
+		t.Fatalf("ScopeIn of a bad tenant: %q", c)
+	}
+	// Resource 1 is the baseline, 2 is ws-a's, 3 is ws-b's.
+	for id, want := range map[int]bool{1: false, 2: true, 3: false} {
+		w, args, err := e.GrantIn(id, Edit, "ws-a").Where("resources", Edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = Changed(db.Exec(`UPDATE resources SET body = body WHERE `+w, args...))
+		if (err == nil) != want {
+			t.Errorf("GrantIn(%d, Edit, ws-a): %v, want changed=%v", id, err, want)
 		}
 	}
 }

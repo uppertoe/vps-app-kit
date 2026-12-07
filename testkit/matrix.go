@@ -227,6 +227,10 @@ func ParseMatrix(src string) (*Matrix, error) {
 					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, flagged or own or flagged", cols[j], row.ID, c)
 					continue
 				}
+				if cols[j] == Outsider && v != No {
+					bad(n, "the Another tenant cell of `%s` reads %q; it must read no, because no page reaches another tenant's records (the only way across is ownership.Unrestricted, whose reason is published)", row.ID, c)
+					continue
+				}
 				row.Cells[cols[j]] = v
 			}
 			m.Rows = append(m.Rows, row)

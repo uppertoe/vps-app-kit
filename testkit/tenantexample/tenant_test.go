@@ -62,6 +62,9 @@ func TestTenantMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The signer sets the settings an app that declares tenancy needs, so
+	// it comes before ownership.New.
+	signer := testkit.SignedIdentity(t, "example")
 	own, err := ownership.New(context.Background(), db, m)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +83,6 @@ func TestTenantMatrix(t *testing.T) {
 	// No tenancy option: ownership.New has already told the router to take
 	// the tenant from the signed assertion, because app.yaml declares
 	// tenancy, so the router must enforce the assertion.
-	signer := testkit.SignedIdentity(t, "example")
 	verifier, err := gateway.VerifierFromEnv("example", nil)
 	if err != nil {
 		t.Fatal(err)

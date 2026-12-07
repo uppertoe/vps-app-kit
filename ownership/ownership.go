@@ -60,10 +60,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
@@ -152,18 +152,12 @@ type Policy struct {
 // the tenant comes only from the verified claim: in off or warn mode an
 // unverified request would name no tenant at all, or one nobody signed.
 // A forgotten change on the server is therefore a refused start rather than
-// an open one. Tests do not need either setting.
+// an open one. Tests need both too: testkit.SignedIdentity sets them.
 const SettingTenant = "GATEWAY_SENDS_TENANT"
-
-// inTest reports whether the program is a test, which needs no setting.
-var inTest = testing.Testing
 
 // tenancySettings refuses to start an app that declares tenancy unless the
 // server confirms both settings.
 func tenancySettings() error {
-	if inTest() {
-		return nil
-	}
 	if os.Getenv(SettingTenant) != "true" {
 		return fmt.Errorf("ownership: app.yaml declares tenancy, so the app starts only once the server confirms that its gateway signs a tenant claim for this app; then set %s=true", SettingTenant)
 	}
@@ -259,10 +253,19 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			errs = append(errs, err)
 		} else if t.tenant != "" && !textAffinity(types[t.tenant]) {
 			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the tenant, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store tenants such as 100 and 0100 as the same value", t.name, t.tenant, types[t.tenant]))
+		} else if t.tenant != "" {
+			if err := plainTenantColumn(ctx, db, t.name, t.tenant); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		p.tables[t.name] = t
 		idColumns.Store(t.name, t.id)
 		tenantColumns.Store(t.name, t.tenant)
+		if t.baseline {
+			baselineColumns.Store(t.name, t.tenant)
+		} else {
+			baselineColumns.Delete(t.name)
+		}
 	}
 	for _, t := range p.tables {
 		if t.parent == "" {
@@ -348,6 +351,86 @@ func columnTypes(ctx context.Context, db *sql.DB, tbl string, cols []string) (ma
 		}
 	}
 	return have, nil
+}
+
+// plainTenantColumn refuses a tenant column that compares with a collation
+// other than BINARY, under which two different tenants could compare equal
+// (NOCASE makes Alpha equal alpha, RTRIM makes "alpha " equal alpha), and a
+// generated column, whose value could be computed from a column a request
+// writes. SQLite reports neither through pragma_table_info, so the column's
+// definition is read from the table's own CREATE statement.
+func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
+	var hidden int
+	if err := db.QueryRowContext(ctx, `SELECT hidden FROM pragma_table_xinfo(?) WHERE name = ?`, tbl, col).Scan(&hidden); err != nil {
+		return err
+	}
+	if hidden != 0 {
+		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must be an ordinary column, not a generated or hidden one", tbl, col)
+	}
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`, tbl).Scan(&ddl); err != nil {
+		return err
+	}
+	def := columnDefinition(ddl, col)
+	if m := collateRe.FindStringSubmatch(def); m != nil && !strings.EqualFold(strings.Trim(m[1], "\"'`[]"), "BINARY") {
+		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must compare exactly (its collation is %s): under another collation two different tenants could compare as equal", tbl, col, m[1])
+	}
+	if generatedRe.MatchString(def) {
+		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must be an ordinary column, not a generated one", tbl, col)
+	}
+	return nil
+}
+
+var (
+	collateRe   = regexp.MustCompile(`(?i)\bCOLLATE\s+("[^"]*"|'[^']*'|` + "`[^`]*`" + `|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*)`)
+	generatedRe = regexp.MustCompile(`(?i)\b(GENERATED\s+ALWAYS|AS\s*\()`)
+)
+
+// columnDefinition returns the text of one column's definition in a CREATE
+// TABLE statement: from the column's name to the next comma or closing
+// parenthesis at the top level of the column list. It returns "" when the
+// column is not found.
+func columnDefinition(ddl, col string) string {
+	open := strings.Index(ddl, "(")
+	if open < 0 {
+		return ""
+	}
+	depth, start := 0, open+1
+	var parts []string
+	inQuote := rune(0)
+	for i, r := range ddl[open+1:] {
+		pos := open + 1 + i
+		switch {
+		case inQuote != 0:
+			if r == inQuote {
+				inQuote = 0
+			}
+		case r == '\'' || r == '"' || r == '`':
+			inQuote = r
+		case r == '[':
+			inQuote = ']'
+		case r == '(':
+			depth++
+		case r == ')' && depth == 0:
+			parts = append(parts, ddl[start:pos])
+			start = -1
+		case r == ')':
+			depth--
+		case r == ',' && depth == 0:
+			parts = append(parts, ddl[start:pos])
+			start = pos + 1
+		}
+		if start < 0 {
+			break
+		}
+	}
+	for _, p := range parts {
+		f := strings.Fields(p)
+		if len(f) > 0 && strings.EqualFold(strings.Trim(f[0], "\"'`[]"), col) {
+			return p
+		}
+	}
+	return ""
 }
 
 // textAffinity reports whether a column declared with this type has TEXT
@@ -484,6 +567,12 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 // webhook route, which names nobody and holds no role.
 func identity(ctx context.Context) gateway.Identity {
 	id, _ := gateway.From(ctx)
+	// The router admits only a valid tenant. One set any other way that is
+	// not a tenant identifier names no tenant, so it can never match a row
+	// stored under a value the gateway would never sign.
+	if id.Tenant != "" && !gateway.ValidTenant(id.Tenant) {
+		id.Tenant = ""
+	}
 	return id
 }
 
@@ -1066,6 +1155,9 @@ var (
 	// tenantColumns maps each declared table to its tenant column, or ""
 	// for a table without tenancy, recorded by New.
 	tenantColumns sync.Map
+	// baselineColumns maps each table with a shared baseline to its tenant
+	// column, recorded by New.
+	baselineColumns sync.Map
 )
 
 // Unrestricted returns the right to reach every record in the table, for
@@ -1114,12 +1206,74 @@ func (e Everyone) Scope() Scope {
 	return Scope{table: e.table, cond: cond{sql: "1"}}
 }
 
-// Grant returns a Grant for one record, whoever owns it.
+// Grant returns a Grant for one record, whoever owns it, in any tenant. On
+// a table with a shared baseline, a Grant to change a record never reaches
+// a baseline row: the baseline changes only through the app's migrations
+// or seed data.
 func (e Everyone) Grant(id any, a Action) Grant {
 	if e.table == "" || (a != Read && a != Edit) {
 		return Grant{}
 	}
-	return Grant{table: e.table, id: id, action: a}
+	g := Grant{table: e.table, id: id, action: a}
+	if a == Edit {
+		if col, _ := baselineColumns.Load(e.table); col != nil && col.(string) != "" {
+			g.cond = cond{sql: self + "." + q(col.(string)) + " IS NOT NULL"}
+		}
+	}
+	return g
+}
+
+// ScopeIn returns a Scope covering every record of one tenant in the table,
+// and on a table with a shared baseline the baseline too, for work done for
+// one tenant outside a request, such as a job (jobs.Job.Tenant). Unlike
+// Scope, it never reaches another tenant's records. A tenant that is not a
+// tenant identifier gives a Scope that admits nothing. On a table without
+// tenancy it is Scope.
+func (e Everyone) ScopeIn(tenant string) Scope {
+	if e.table == "" {
+		return Scope{}
+	}
+	c, ok := e.inTenant(tenant, true)
+	if !ok {
+		return Scope{table: e.table, cond: cond{sql: "0"}}
+	}
+	return Scope{table: e.table, cond: c}
+}
+
+// GrantIn returns a Grant for one record of one tenant, whoever owns it, for
+// work done for that tenant outside a request. A record of another tenant
+// is never reached, and a Grant to change a record never reaches the shared
+// baseline. A tenant that is not a tenant identifier gives a Grant that
+// reaches nothing. On a table without tenancy it is Grant.
+func (e Everyone) GrantIn(id any, a Action, tenant string) Grant {
+	g := e.Grant(id, a)
+	if g.table == "" {
+		return g
+	}
+	c, ok := e.inTenant(tenant, a == Read)
+	if !ok {
+		g.cond = cond{sql: "0"}
+		return g
+	}
+	if c.sql != "1" {
+		g.cond = c
+	}
+	return g
+}
+
+// inTenant is the condition confining the table to tenant: "1" on a table
+// without tenancy, and false when the tenant is not a tenant identifier.
+func (e Everyone) inTenant(tenant string, read bool) (cond, bool) {
+	col, _ := tenantColumns.Load(e.table)
+	c, _ := col.(string)
+	if c == "" {
+		return cond{sql: "1"}, col != nil
+	}
+	if !gateway.ValidTenant(tenant) {
+		return cond{}, false
+	}
+	_, baseline := baselineColumns.Load(e.table)
+	return tenantCondition(table{tenant: c, baseline: baseline}, read, tenant), true
 }
 
 // CreateFor returns a Grant to add a record owned by owner, such as one a

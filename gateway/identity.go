@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"net/mail"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -266,23 +267,34 @@ func RequireTenancy() { tenancy.Store(true) }
 func TenancyRequired() bool { return tenancy.Load() }
 
 // ErrNoTenantKey means TenantKey was asked for a key for an identity with
-// no tenant in an app that declares tenancy. Every such identity would share
-// one key, so the cache must not be used for it.
-var ErrNoTenantKey = errors.New("gateway: the app declares tenancy, and the identity names no tenant to key the cache by")
+// no tenant, or with a value that is not a tenant identifier. Every such
+// identity would share one key, so the caller answers without the cache.
+var ErrNoTenantKey = errors.New("gateway: the identity names no tenant to key the cache by")
 
 // TenantKey returns a key for a cache or any other store kept outside the
 // database, prefixed with the identity's tenant, so that one tenant's
-// cached answer is never served to another. The parts are joined with a
-// separator no tenant identifier can contain.
+// entries can never be served to another. Each part is written with its
+// length in front of it, so no two lists of parts give the same key, and
+// the tenant, which holds only lower-case letters, digits, hyphens and
+// underscores, ends at the first "|".
 //
-// In an app that declares tenancy (TenancyRequired), an identity with no
-// tenant answers ErrNoTenantKey rather than a key every such identity would
-// share: answer the request without the cache.
+// An identity with no tenant, or one whose tenant is not a tenant
+// identifier, answers ErrNoTenantKey rather than a key every such identity
+// would share.
 func (id Identity) TenantKey(parts ...string) (string, error) {
-	if id.Tenant == "" && TenancyRequired() {
+	if !ValidTenant(id.Tenant) {
 		return "", ErrNoTenantKey
 	}
-	return "tenant=" + id.Tenant + "\x1f" + strings.Join(parts, "\x1f"), nil
+	var b strings.Builder
+	b.WriteString("tenant=")
+	b.WriteString(id.Tenant)
+	b.WriteString("|")
+	for _, p := range parts {
+		b.WriteString(strconv.Itoa(len(p)))
+		b.WriteString(":")
+		b.WriteString(p)
+	}
+	return b.String(), nil
 }
 
 // IsCard reports whether a break-glass card's session made the request.
@@ -339,6 +351,19 @@ func From(ctx context.Context) (Identity, bool) {
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"} {
-		r.Header.Del(h)
+		DeleteHeader(r.Header, h)
+	}
+}
+
+// DeleteHeader deletes every value of the header name, under its
+// canonical key and under any other spelling of it. A request parsed from
+// the wire always uses the canonical key, but code that builds a request
+// can set the map directly, under a key Header.Del would miss.
+func DeleteHeader(h http.Header, name string) {
+	h.Del(name)
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			delete(h, k)
+		}
 	}
 }

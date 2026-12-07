@@ -28,17 +28,21 @@ func TestOutsiderColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// ParseMatrix itself refuses an Another tenant cell other than no.
+	for _, cell := range []string{"yes", "own", "flagged", "own or flagged"} {
+		if _, err := ParseMatrix("| Action | Owner | Another person | Administrator | Another tenant | Not signed in | Network | Break-glass card |\n|---|---|---|---|---|---|---|---|\n| Read `a.read` | own | no | yes | " + cell + " | no | no | no |\n"); err == nil || !strings.Contains(err.Error(), "must read no") {
+			t.Errorf("an Another tenant cell of %q: %v", cell, err)
+		}
+	}
 	for name, c := range map[string]struct {
 		mf   *manifest.Manifest
 		m    *Matrix
 		want string
 	}{
-		"tenanted with the column":       {tenanted, with("no"), ""},
-		"tenanted without the column":    {tenanted, without, "needs a column for the administrator in another tenant"},
-		"the column without tenancy":     {plain, with("no"), "declares no tenancy"},
-		"the outsider allowed":           {tenanted, with("yes"), "it must say no"},
-		"the outsider allowed their own": {tenanted, with("own"), "it must say no"},
-		"neither":                        {plain, without, ""},
+		"tenanted with the column":    {tenanted, with("no"), ""},
+		"tenanted without the column": {tenanted, without, "needs a column for the administrator in another tenant"},
+		"the column without tenancy":  {plain, with("no"), "declares no tenancy"},
+		"neither":                     {plain, without, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := checkOutsiderColumn(c.mf, c.m)

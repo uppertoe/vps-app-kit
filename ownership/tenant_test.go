@@ -58,8 +58,16 @@ var (
 // Requests 1 and 2 are the owner's and the peer's in ws-a, 3 the owner's
 // address in ws-b. Resource 1 is the baseline, 2 belongs to ws-a and 3 to
 // ws-b.
+// tenancyEnv sets the two settings an app that declares tenancy needs.
+func tenancyEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(SettingTenant, "true")
+	t.Setenv(gateway.EnvAssertion, "enforce")
+}
+
 func tenantSetup(t *testing.T) (*Policy, *sql.DB) {
 	t.Helper()
+	tenancyEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -235,6 +243,7 @@ func TestTenantWhereRefusesARecordThatMoved(t *testing.T) {
 
 // A read flag shares a record within its tenant, never across tenants.
 func TestTenantReadFlagStaysInTenant(t *testing.T) {
+	tenancyEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -286,6 +295,7 @@ func TestTenancyManifest(t *testing.T) {
 }
 
 func TestTenantNewChecksTheColumn(t *testing.T) {
+	tenancyEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -307,6 +317,7 @@ func TestTenantNewChecksTheColumn(t *testing.T) {
 // value, so three tenants would share their records. New refuses a tenant
 // column without TEXT affinity.
 func TestTenantColumnNeedsTextAffinity(t *testing.T) {
+	tenancyEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -354,6 +365,7 @@ records:
 // The condition is one parenthesised expression, so a statement that
 // negates or combines it cannot separate the tenant clause from the rest.
 func TestTenantConditionIsParenthesised(t *testing.T) {
+	tenancyEnv(t)
 	p, db := tenantSetup(t)
 	var total int
 	if err := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&total); err != nil {
@@ -385,9 +397,6 @@ func TestTenantConditionIsParenthesised(t *testing.T) {
 // the server's gateway signs a tenant claim for this app, and with the
 // signed assertion enforced.
 func TestTenancyNeedsTheSetting(t *testing.T) {
-	saved := inTest
-	inTest = func() bool { return false }
-	t.Cleanup(func() { inTest = saved })
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -459,9 +468,6 @@ func TestNewRequiresTenancyOnlyWhenDeclared(t *testing.T) {
 				t.Fatal("New on an app that declares tenancy did not require it")
 			}
 		case "refused":
-			saved := inTest
-			inTest = func() bool { return false }
-			defer func() { inTest = saved }()
 			t.Setenv(SettingTenant, "")
 			db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 			if err != nil {
