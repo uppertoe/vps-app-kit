@@ -1290,6 +1290,25 @@ runs a query for each record (N+1), and the test fails with a message that
 starts `query count:`. kitmutate ignores those failures, because they are
 about speed rather than access.
 
+#### Query plans on realistic data
+
+A list that is quick on ten records can read every row of a table with a
+million. `testkit.Plans` records each statement the app runs, and
+`CheckPlans` reads SQLite's query plan for each one on the database as it
+is, so run it on a seeded dataset (package `seed`). Open the database with
+`sqlitex.OpenWith(path, plans.Wrap)`, request the app's pages, then call
+`testkit.CheckPlans(ctx, db, plans, testkit.PlanOptions{})`.
+
+A table is growing when it holds at least `GrowingRows` rows (1,000 by
+default). A full scan of a growing table, by table or by index, is a fail.
+A scan that stops at a LIMIT without sorting, and a sort after an indexed
+search, are warnings. A statement that must read the whole table says why
+in a comment, `/* scan: the admin page shows the total */`, and is then
+reported as declared, with its reason and the table's size, so that a
+reviewer sees every one. The declaration covers that statement only, and a
+comment without a reason fails. The kit's own tables are skipped. Findings
+hold the statement with its literals replaced by `'?'`, never an argument.
+
 #### Tests outside the matrix in the mutation run
 
 kitmutate runs every test in the app with one ownership check switched off,
