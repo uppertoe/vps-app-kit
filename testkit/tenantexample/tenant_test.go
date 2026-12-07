@@ -281,3 +281,63 @@ func TestTenantMistakesAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// The example app's tenants expire cleanly: testkit.Lifecycle.
+func TestTenantLifecycle(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE resources (id INTEGER PRIMARY KEY, workspace TEXT, body TEXT NOT NULL);
+		CREATE TABLE notes (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, shared INTEGER, body TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if bug == "undeclared-tenant-table" {
+		if _, err := db.Exec(`CREATE TABLE archive (id INTEGER PRIMARY KEY, workspace TEXT, body TEXT)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.Load("app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.SignedIdentity(t, "example")
+	own, err := ownership.New(context.Background(), db, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Lifecycle(t, testkit.Options{Manifest: m, DB: db, Origin: origin,
+		Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
+			var res sql.Result
+			var err error
+			switch table {
+			case "requests":
+				res, err = db.Exec(`INSERT INTO requests(author_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Request "+marker)
+			case "resources":
+				res, err = db.Exec(`INSERT INTO resources(workspace, body) VALUES (?, ?)`, owner.Tenant, "Resource "+marker)
+			case "notes":
+				res, err = db.Exec(`INSERT INTO notes(author_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Note "+marker)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, _ := res.LastInsertId()
+			return fmt.Sprint(id)
+		}}, own)
+}
+
+// testkit.Lifecycle names a table holding a tenant column that app.yaml
+// does not declare, whose rows Expire would leave behind.
+func TestLifecycleCatchesAnUndeclaredTenantTable(t *testing.T) {
+	if bug != "" || testing.Short() {
+		t.Skip("runs the test binary with the mistake")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTenantLifecycle$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "TESTKIT_BUG=undeclared-tenant-table")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "archive has a column workspace") {
+		t.Fatalf("Lifecycle passed an app with an undeclared tenant table:\n%s", out)
+	}
+}
