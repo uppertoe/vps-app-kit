@@ -67,8 +67,8 @@ type setting struct {
 	v   string
 }
 
-func unset() setting          { return setting{} }
-func val(v string) setting    { return setting{set: true, v: v} }
+func unset() setting       { return setting{} }
+func val(v string) setting { return setting{set: true, v: v} }
 
 type cfg struct {
 	FrameAncestor setting
