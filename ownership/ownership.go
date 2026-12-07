@@ -142,6 +142,10 @@ type Policy struct {
 	db        *sql.DB
 	tables    map[string]table
 	cardRoles map[string]bool
+	// expireMu serialises Usage and Expire; hooks are run by Expire.
+	expireMu sync.Mutex
+	hookMu   sync.Mutex
+	hooks    []func(ctx context.Context, tenant string) error
 }
 
 // SettingTenant names the server setting that an app declaring tenancy
@@ -373,9 +377,10 @@ func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // the probe is never kept
 	const probe = "kit_tenant_collation_probe"
-	// WHERE 0 makes the index partial and empty, so building it reads no
-	// rows and holds the write lock only for a moment, even on a large
-	// table while another release shares the database.
+	// WHERE 0 makes the index partial and empty: SQLite still scans the
+	// table to evaluate it, but sorts and writes no entries, so the write
+	// lock is held only briefly, even on a large table while another
+	// release shares the database.
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX `+q(probe)+` ON `+q(tbl)+`(`+q(col)+`) WHERE 0`); err != nil {
 		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
 	}

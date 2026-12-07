@@ -112,7 +112,20 @@ type Options struct {
 	// AfterShutdown runs once no request is running, with what is left of
 	// the shutdown deadline, to wait for background work to stop.
 	AfterShutdown func(context.Context) error
+	// Internal, when set, is served on a second listener of its own, at
+	// InternalAddr, which Caddy does not proxy: the coordinator's lifecycle
+	// handler (package tenancy). Nil means no second listener.
+	Internal http.Handler
+	// InternalAddr is the internal listener's address. Default
+	// KIT_INTERNAL_ADDR, and ":8081" when that is unset.
+	InternalAddr string
+	// InternalListener, if set, is used in place of listening on
+	// InternalAddr.
+	InternalListener net.Listener
 }
+
+// EnvInternalAddr names the setting for the internal listener's address.
+const EnvInternalAddr = "KIT_INTERNAL_ADDR"
 
 // readyTimeout bounds one readiness check. The app's database has a single
 // connection, so a check can wait behind a slow query.
@@ -262,6 +275,39 @@ func RunWith(ctx context.Context, o Options) error {
 			return err
 		}
 	}
+	var internal *http.Server
+	if o.Internal != nil {
+		iln := o.InternalListener
+		if iln == nil {
+			addr := o.InternalAddr
+			if addr == "" {
+				addr = os.Getenv(EnvInternalAddr)
+			}
+			if addr == "" {
+				addr = ":8081"
+			}
+			var err error
+			if iln, err = net.Listen("tcp", addr); err != nil {
+				_ = ln.Close()
+				return fmt.Errorf("serve: the internal listener: %w", err)
+			}
+		}
+		internal = &http.Server{
+			Handler:           o.Internal,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       30 * time.Second,
+			MaxHeaderBytes:    8 << 10,
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		}
+		go func() {
+			log.Info("internal listener", "addr", iln.Addr().String())
+			if err := internal.Serve(iln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("internal listener stopped", "err", err)
+			}
+		}()
+	}
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", ln.Addr().String(), "release", release.Current())
@@ -285,6 +331,11 @@ func RunWith(ctx context.Context, o Options) error {
 
 	sctx, cancel := context.WithTimeout(context.Background(), o.ShutdownTimeout)
 	defer cancel()
+	if internal != nil {
+		if err := internal.Shutdown(sctx); err != nil {
+			_ = internal.Close()
+		}
+	}
 	var shutdownErr error
 	if err := srv.Shutdown(sctx); err != nil {
 		// The deadline passed with requests still running: cut them off.

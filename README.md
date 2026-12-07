@@ -790,6 +790,62 @@ different tenants could then compare as equal.
 A forgotten change on the server is therefore a refused start rather than an
 open one.
 
+#### Counting and expiring a tenant
+
+The coordinator that admits and evicts tenants (in the demonstration, the
+Front desk) counts and deletes one tenant's records through two calls,
+derived from `app.yaml`:
+
+- `p.Usage(ctx, tenant)` counts the tenant's rows in every tenanted table,
+  listing each table, zeros included;
+- `p.Expire(ctx, tenant)` deletes them in one transaction, children before
+  parents, together with the tenant's jobs in the queue on the same
+  database, stops the tenant's running jobs before and after, and returns
+  what it deleted. It never touches a baseline row or another tenant's. A
+  failure deletes nothing, and a second call deletes nothing more.
+
+`Expire` refuses, deleting nothing, while a child record stored in another
+tenant or in none belongs to one of the tenant's records, since `ON DELETE
+CASCADE` would delete it too (`ErrChildElsewhere`, naming the table). Both
+calls refuse a value that is not a tenant identifier (`ErrNoTenant`) and an
+app without tenancy (`ErrNotTenanted`). A store outside the declared tables,
+such as a cache keyed with `TenantKey`, registers `p.OnExpire(func(ctx,
+tenant) error)`; every hook runs after the commit, with no identity, even
+when one fails, and their errors are returned together.
+
+The coordinator reaches the calls through package `tenancy`, on a second
+listener that Caddy does not proxy:
+
+```go
+lc, err := tenancy.FromEnv(policy, log) // nil when KIT_TENANT_TOKEN is unset
+// ...
+serve.RunWith(ctx, serve.Options{Addr: ":8080", Handler: rt, Internal: lc})
+```
+
+It answers `POST /_kit/tenant/usage` and `POST /_kit/tenant/expire`, each
+with the URL-encoded form field `tenant` and nothing else, and the header
+`Authorization: Bearer <KIT_TENANT_TOKEN>` (at least 32 bytes, no white
+space, delivered through SOPS). The token is compared as a SHA-256 digest
+in constant time. A request that carries anything a browser or the proxy
+adds (`Origin`, `Cookie`, `Referer`, any `Sec-` header, `Via`,
+`X-Forwarded-*`, `Forwarded`, `X-Real-IP` or any `Remote-` header) is
+refused with 403. The answer is JSON, `no-store`. The listener's address
+is `KIT_INTERNAL_ADDR`, `:8081` by default; with `KIT_TENANT_TOKEN` unset
+there is no listener at all. The router answers 404 for every path under
+`/_kit` and refuses to register one, so no app route can be reached there.
+
+`Expire` also refuses (`ErrChildElsewhere`, answered 409 by the handler)
+when any other foreign key, from a declared table or not, would cascade
+into, or set NULL or a default on, a row outside the tenant. It stops the
+tenant's running jobs in this process only; during a blue/green overlap the
+other release's running job of the tenant stops when its lock renewal finds
+the job gone, within a third of the lock time.
+
+The server must put the coordinator and the app on an internal network of
+their own, which Caddy does not join, for this listener. The coordinator
+revokes the tenant's sessions at the gateway before it calls `expire`, and
+calls it again for every evicted tenant after a backup is restored.
+
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
 and reach a declared table only where a rule is `public` or names a card role.
@@ -1251,7 +1307,7 @@ there, so the previous release's reads and writes run against the new schema.
 CI runs it on every pull request, against the base branch.
 
 ```
-go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.18.0 -base origin/main .
+go run github.com/uppertoe/vps-app-kit/cmd/kitcompat@v0.19.0 -base origin/main .
 ```
 
 It fails when the previous release's tests fail, and also when a merged

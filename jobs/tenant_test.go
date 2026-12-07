@@ -128,3 +128,26 @@ func TestAKeyCannotReachAcrossTheTenantSeparator(t *testing.T) {
 		t.Fatal("a key holding the tenant separator was accepted")
 	}
 }
+
+// A tenant's job whose row was deleted between the claim and the run (an
+// expiry in that gap found nothing to cancel) does not run.
+func TestAJobExpiredAfterItsClaimDoesNotRun(t *testing.T) {
+	db := openDB(t, dbPath(t))
+	q := newQueue(t, db, Options{})
+	ran := false
+	q.Handle("sync", func(context.Context, Job) error { ran = true; return nil })
+	if _, _, err := q.Enqueue(inTenant("ws-a"), "sync", nil); err != nil {
+		t.Fatal(err)
+	}
+	j, ok, err := q.claim(context.Background(), "w1", []string{"sync"})
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := q.ExpireTenant(context.Background(), "ws-a"); err != nil {
+		t.Fatal(err)
+	}
+	q.run(context.Background(), "w1", j)
+	if ran {
+		t.Fatal("a job whose tenant expired after its claim ran")
+	}
+}

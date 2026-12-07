@@ -432,6 +432,16 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	}
 	jctx, cancel := context.WithCancel(base)
 	defer cancel()
+	if j.Tenant != "" {
+		done := trackRunning(q.db, j.Tenant, cancel)
+		defer done()
+		// An expiry between the claim and the line above found nothing to
+		// cancel; the job's row is then gone, so the job does not run.
+		var held int
+		if err := q.db.QueryRowContext(ctx, `SELECT count(*) FROM kit_jobs WHERE id = ? AND locked_by = ?`, j.ID, worker).Scan(&held); err != nil || held == 0 {
+			return
+		}
+	}
 	renewDone := make(chan struct{})
 	go func() {
 		defer close(renewDone)
@@ -558,4 +568,71 @@ func (q *Queue) Counts(ctx context.Context) (map[string]int, error) {
 		out[s] = n
 	}
 	return out, rows.Err()
+}
+
+// runningByDB holds the cancel function of every running job that has a
+// tenant, by database and tenant, so that expiring a tenant stops its jobs
+// in every queue on that database at once.
+var (
+	runMu       sync.Mutex
+	runningByDB = map[*sql.DB]map[string]map[*context.CancelFunc]struct{}{}
+)
+
+func trackRunning(db *sql.DB, tenant string, cancel context.CancelFunc) (done func()) {
+	key := &cancel
+	runMu.Lock()
+	if runningByDB[db] == nil {
+		runningByDB[db] = map[string]map[*context.CancelFunc]struct{}{}
+	}
+	if runningByDB[db][tenant] == nil {
+		runningByDB[db][tenant] = map[*context.CancelFunc]struct{}{}
+	}
+	runningByDB[db][tenant][key] = struct{}{}
+	runMu.Unlock()
+	return func() {
+		runMu.Lock()
+		delete(runningByDB[db][tenant], key)
+		if len(runningByDB[db][tenant]) == 0 {
+			delete(runningByDB[db], tenant)
+		}
+		if len(runningByDB[db]) == 0 {
+			delete(runningByDB, db)
+		}
+		runMu.Unlock()
+	}
+}
+
+// CancelTenant cancels the context of every job of the tenant running in
+// this process on db, in any queue. ownership.Expire calls it before and
+// after it deletes the tenant's records and jobs, so that a running job
+// cannot write the tenant's records back. A handler must use the context it
+// is given for every write.
+func CancelTenant(db *sql.DB, tenant string) {
+	runMu.Lock()
+	var fns []context.CancelFunc
+	for k := range runningByDB[db][tenant] {
+		fns = append(fns, *k)
+	}
+	runMu.Unlock()
+	for _, f := range fns {
+		f()
+	}
+}
+
+// ExpireTenant deletes every job of the tenant, whatever its state, cancels
+// those running, and returns how many it deleted. ownership.Expire already
+// does the same for the queue on the policy's database, so an app need not
+// call it; it is for a queue kept elsewhere. It refuses a value that is not
+// a tenant identifier.
+func (q *Queue) ExpireTenant(ctx context.Context, tenant string) (int64, error) {
+	if !gateway.ValidTenant(tenant) {
+		return 0, fmt.Errorf("%w: tenant", ErrInvalid)
+	}
+	CancelTenant(q.db, tenant)
+	defer CancelTenant(q.db, tenant)
+	res, err := q.db.ExecContext(ctx, `DELETE FROM kit_jobs WHERE tenant = ?`, tenant)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
