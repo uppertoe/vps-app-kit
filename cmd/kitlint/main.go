@@ -11,6 +11,11 @@
 // Nor may it read or write a cookie with net/http's own calls: a cookie is
 // kept through package device, which signs it and sets its attributes.
 //
+// Nor may its SQL use a PRAGMA, SQLite's schema tables or the database's
+// clock. Package sqlitex sets every connection, and a PRAGMA on the pool's
+// one connection would change it for the whole process; a time comes from
+// Go, so the test clock applies and the SQL stays portable.
+//
 // Templates must work under the kit's CSP and htmx settings: no inline event
 // handlers, no style attributes, no <style> blocks, no hx-on or x-html, and
 // no <script> without the nonce.
@@ -98,6 +103,9 @@ func report(level string, fs []finding) {
 
 func lint(root string) ([]finding, error) {
 	var out []finding
+	// The kit's own packages open and inspect the database; the sql rule is
+	// for the apps made with it.
+	kitItself := moduleOf(root) == kitModule
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -122,7 +130,11 @@ func lint(root string) ([]finding, error) {
 			if err != nil {
 				return err
 			}
-			out = append(out, fs...)
+			for _, f := range fs {
+				if !(kitItself && f.rule == "sql") {
+					out = append(out, f)
+				}
+			}
 		case strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".tmpl"):
 			b, err := os.ReadFile(path)
 			if err != nil {
@@ -264,6 +276,7 @@ func lintGo(path, rel string) ([]finding, error) {
 		}
 		return true
 	})
+	lintSQL(f, add)
 	return out, nil
 }
 

@@ -305,6 +305,21 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		if err != nil {
 			return err
 		}
+		// Another process starting at the same time may have applied this
+		// file since the list above was read. The transaction began
+		// IMMEDIATE, so what it reads now is settled until it ends.
+		var prev string
+		switch err := tx.QueryRowContext(ctx, `SELECT sha256 FROM kit_migrations WHERE name = ?`, n).Scan(&prev); {
+		case err == nil:
+			tx.Rollback()
+			if prev != h {
+				return fmt.Errorf("sqlitex: migration %s has changed since it ran; add a new numbered file instead", n)
+			}
+			continue
+		case !errors.Is(err, sql.ErrNoRows):
+			tx.Rollback()
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, string(b)); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("sqlitex: migration %s: %w", n, err)
