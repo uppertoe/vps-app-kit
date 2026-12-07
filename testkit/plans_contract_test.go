@@ -173,6 +173,15 @@ func TestPlanRules(t *testing.T) {
 		{"an UPDATE by rowid", nil, `UPDATE big SET body = body WHERE id = ?`, []any{3}, ""},
 		{"an INSERT … SELECT that scans", nil, `INSERT INTO small (name) SELECT body FROM big WHERE n = ?`, []any{-1}, "fail:big"},
 		{"a plain INSERT", nil, `INSERT INTO big (owner, body, n) VALUES (?, ?, ?)`, []any{"a@example.org", "b", -5}, ""},
+		// Aliases in a comma join: SQLite prints "SCAN b", and b must still
+		// be known as big.
+		{"a comma join, the growing table second", nil, `SELECT s.name FROM small s, big b WHERE b.n = ? AND s.id = 1`, []any{5}, "fail:big"},
+		{"a comma join, the small table unaliased", nil, `SELECT b.body FROM small, big b WHERE b.n = ?`, []any{5}, "fail:big"},
+		{"a JOIN with aliases", nil, `SELECT b.body FROM small s JOIN big b ON b.n = s.id WHERE s.name = ?`, []any{"s1"}, "fail:big"},
+		// A LIMIT counts only at the statement's own level, outside strings.
+		{"LIMIT inside a string literal", nil, `SELECT body FROM big WHERE body <> 'no limit here'`, nil, "fail:big"},
+		{"LIMIT only in an IN subquery", nil, `SELECT body FROM big WHERE n IN (SELECT id FROM small ORDER BY id LIMIT 5)`, nil, "fail:big"},
+		{"LIMIT only in a scalar subquery", nil, `SELECT body FROM big WHERE body > (SELECT name FROM small LIMIT 1)`, nil, "fail:big"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -339,6 +348,9 @@ func TestNoValuesInFindingsOrErrors(t *testing.T) {
 	if len(fs) == 0 {
 		t.Fatal("no finding for a scan")
 	}
+	// SQLite reads an unknown double-quoted identifier as a string.
+	d.query(`SELECT body FROM big WHERE owner = "canary-double-quoted-66"`)
+	fs = d.check(testkit.PlanOptions{})
 	for _, f := range fs {
 		all := fmt.Sprintf("%+v", f)
 		if strings.Contains(all, "canary") {
