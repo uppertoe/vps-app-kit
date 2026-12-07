@@ -8,7 +8,9 @@
 // configuration, which the digest covers, so it cannot change under a pin a
 // person reviewed. The server's policy check (the scaffold's
 // check-app-declarations.py) reads the label with `docker image inspect`
-// and refuses an image that asks for more than the server allows.
+// and refuses an image that asks for more than the server allows, or that
+// was built while a hard-to-undo decision was still provisional
+// (HardUnconfirmed).
 //
 // The output is deterministic: the same app.yaml and route list always give
 // the same bytes, with every list sorted and no time or build detail in it,
@@ -21,10 +23,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/provisional"
 	"github.com/uppertoe/vps-app-kit/router"
 )
 
@@ -53,6 +59,14 @@ type Declaration struct {
 	CardRoles []string `json:"card_roles"`
 	// DataClass is none, personal or health.
 	DataClass string `json:"data_class"`
+	// HardUnconfirmed are the hard-to-undo decisions still marked
+	// provisional: HARD: in the app's source, each as "file: decision". A
+	// server refuses an image whose declaration lists any. The field is
+	// always written, as [] when nothing waits, and a server requires it, so
+	// a declaration from a kit that could not list these decisions is not
+	// mistaken for one with nothing waiting. It is null when the source was
+	// not read (Build outside the app's root), which a server also refuses.
+	HardUnconfirmed []string `json:"hard_unconfirmed"`
 	// Members are the gateway groups whose members the app reads.
 	Members []string `json:"members"`
 	// Name is the app's folder and service name in the server repo.
@@ -93,7 +107,76 @@ func Site(m *manifest.Manifest) router.Site {
 // Build returns the declaration of the app that m and rt describe. It
 // refuses an app whose Caddy snippet could not be generated, so that a
 // declaration exists only for an app the server could run.
+//
+// Build reads the hard-to-undo decisions still marked provisional
+// (HardUnconfirmed) from the working directory when it is the app's root (it
+// holds app.yaml), as it is under make generate and kitlint, so that every
+// app on this kit carries them without a change to its own code. Anywhere
+// else HardUnconfirmed is nil, written as null, so that a declaration built
+// from the wrong directory is refused by a server rather than read as one
+// with nothing waiting. BuildIn names the root instead.
 func Build(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
+	if _, err := os.Stat("app.yaml"); err == nil {
+		return BuildIn(".", m, rt)
+	}
+	return assemble(m, rt)
+}
+
+// BuildIn is Build for the app whose source is under root: it lists the
+// hard-to-undo decisions still marked provisional there. It refuses a root
+// that holds no app.yaml, so that a declaration is never built from the
+// wrong directory with nothing listed.
+func BuildIn(root string, m *manifest.Manifest, rt *router.Router) (Declaration, error) {
+	if _, err := os.Stat(filepath.Join(root, "app.yaml")); err != nil {
+		return Declaration{}, fmt.Errorf("declaration: %s is not the app's root: %w", root, err)
+	}
+	d, err := assemble(m, rt)
+	if err != nil {
+		return d, err
+	}
+	d.HardUnconfirmed = Unconfirmed(provisional.Hard(root))
+	return d, nil
+}
+
+// MaxUnconfirmed is the most hard-to-undo decisions a declaration lists, and
+// MaxUnconfirmedText the longest text of one, in bytes. The server reads at
+// most 256 items of at most 512 bytes; the last item says how many more
+// there are.
+const (
+	MaxUnconfirmed     = 64
+	MaxUnconfirmedText = 300
+)
+
+// Unconfirmed returns the declaration's list for the hard-to-undo decisions
+// in hard: one "file: decision" item each, cut to MaxUnconfirmedText bytes
+// on a rune boundary, with control characters removed, and at most
+// MaxUnconfirmed items. It returns an empty list for none.
+func Unconfirmed(hard []provisional.Decision) []string {
+	out := []string{}
+	for i, h := range hard {
+		if i == MaxUnconfirmed-1 && len(hard) > MaxUnconfirmed {
+			out = append(out, fmt.Sprintf("and %d more", len(hard)-i))
+			break
+		}
+		item := strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return ' '
+			}
+			return r
+		}, h.File+": "+h.Text)
+		if len(item) > MaxUnconfirmedText {
+			cut := MaxUnconfirmedText - len("...")
+			for cut > 0 && !utf8.RuneStart(item[cut]) {
+				cut--
+			}
+			item = item[:cut] + "..."
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func assemble(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
 	if _, err := rt.Caddy(Site(m)); err != nil {
 		return Declaration{}, fmt.Errorf("declaration: %w", err)
 	}

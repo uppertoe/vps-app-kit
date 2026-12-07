@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/provisional"
 	"github.com/uppertoe/vps-app-kit/router"
 	"github.com/uppertoe/vps-app-kit/webhook"
 )
@@ -72,8 +76,19 @@ func build(t *testing.T) (*manifest.Manifest, *router.Router) {
 	return m, rt
 }
 
+// inAppRoot runs the rest of the test from an empty app root: a directory
+// that holds an app.yaml and no provisional decision.
+func inAppRoot(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("app.yaml", []byte(appYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBuild(t *testing.T) {
 	m, rt := build(t)
+	inAppRoot(t)
 	d, err := Build(m, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +97,7 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"card_pages":["/board"],"card_roles":["emergency"],"data_class":"personal",` +
+	want := `{"card_pages":["/board"],"card_roles":["emergency"],"data_class":"personal","hard_unconfirmed":[],` +
 		`"members":["consultants","registrars"],"name":"notes","network":["/board","/ward/*"],` +
 		`"outbound":["a.example.org","api.example.org"],` +
 		`"public":[{"path":"/","reason":"the landing page"},{"path":"/healthz","reason":"container health check"},` +
@@ -115,6 +130,7 @@ func TestDeterministic(t *testing.T) {
 // An app with nothing to declare still writes every field, with empty lists
 // rather than null, so a server reads one shape.
 func TestEmptyListsNotNull(t *testing.T) {
+	inAppRoot(t)
 	m, err := manifest.Parse([]byte("name: plain\ntitle: Plain\nsubdomain: plain\ndata_class: none\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +149,8 @@ func TestEmptyListsNotNull(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if len(back) != 12 {
-		t.Fatalf("expected 12 fields, got %d: %s", len(back), b)
+	if len(back) != 13 {
+		t.Fatalf("expected 13 fields, got %d: %s", len(back), b)
 	}
 }
 
@@ -151,5 +167,107 @@ func TestTooLarge(t *testing.T) {
 	d := Declaration{Name: strings.Repeat("x", MaxBytes)}
 	if _, err := d.JSON(); err == nil {
 		t.Fatal("an oversized declaration was written")
+	}
+}
+
+// Run from an app's root with a hard-to-undo decision still provisional, the
+// declaration lists it, so that a server refuses the image. Once the marker
+// is gone the field is left out, and the declaration is the same as one
+// built before the field existed.
+func TestHardUnconfirmed(t *testing.T) {
+	m, rt := build(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rel, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("app.yaml", appYAML+"# provisional: HARD: nothing leaves the server\n#   that the brief does not require\n")
+	write("design-docs/_index.md", "## Decisions\n\n2. provisional: an ordinary guess\n5. provisional: HARD: personal, because the app keeps names\n")
+	write("testdata/x.md", "provisional: HARD: an example, never read\n")
+	write("AGENTS.md", "Mark the line `provisional: HARD:` in the log.\n")
+	d, err := Build(m, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"app.yaml: nothing leaves the server that the brief does not require",
+		"design-docs/_index.md: personal, because the app keeps names",
+	}
+	if strings.Join(d.HardUnconfirmed, "|") != strings.Join(want, "|") {
+		t.Fatalf("HardUnconfirmed = %q, want %q", d.HardUnconfirmed, want)
+	}
+	b, _ := d.JSON()
+	if !bytes.Contains(b, []byte(`"hard_unconfirmed":["app.yaml: nothing leaves`)) {
+		t.Fatalf("the JSON lacks the field: %s", b)
+	}
+
+	write("app.yaml", appYAML)
+	write("design-docs/_index.md", "## Decisions\n\n5. personal, because the app keeps names\n")
+	d, _ = Build(m, rt)
+	b, _ = d.JSON()
+	if !bytes.Contains(b, []byte(`"hard_unconfirmed":[]`)) {
+		t.Fatalf("the field must be written as [] with nothing waiting: %s", b)
+	}
+
+	// BuildIn reads the root it is given, whatever the working directory.
+	t.Chdir(t.TempDir())
+	write("app.yaml", appYAML)
+	d, err = BuildIn(dir, m, rt)
+	if err != nil || len(d.HardUnconfirmed) != 0 {
+		t.Fatalf("BuildIn(dir) = %q, %v", d.HardUnconfirmed, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(appYAML+"# provisional: HARD: health\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = BuildIn(dir, m, rt); strings.Join(d.HardUnconfirmed, "|") != "app.yaml: health" {
+		t.Fatalf("BuildIn(dir) = %q", d.HardUnconfirmed)
+	}
+	if _, err := BuildIn(t.TempDir(), m, rt); err == nil {
+		t.Fatal("BuildIn accepted a directory with no app.yaml")
+	}
+}
+
+// Outside an app's root, such as in a library's own tests, Build reads no
+// files and writes null, which a server refuses, so that a declaration built
+// from the wrong directory never reads as one with nothing waiting.
+func TestHardUnconfirmedOnlyInAppRoot(t *testing.T) {
+	m, rt := build(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("notes.md", []byte("provisional: HARD: not an app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := Build(m, rt)
+	b, _ := d.JSON()
+	if d.HardUnconfirmed != nil || !bytes.Contains(b, []byte(`"hard_unconfirmed":null`)) {
+		t.Fatalf("HardUnconfirmed = %q outside an app root: %s", d.HardUnconfirmed, b)
+	}
+}
+
+// The list stays within what a server reads: at most MaxUnconfirmed items of
+// at most MaxUnconfirmedText bytes, cut on a rune boundary, with no control
+// characters.
+func TestUnconfirmedLimits(t *testing.T) {
+	var hard []provisional.Decision
+	for i := 0; i < 100; i++ {
+		hard = append(hard, provisional.Decision{File: "a.md", Text: strings.Repeat("é", 400) + "\x1b[31m", Hard: true})
+	}
+	got := Unconfirmed(hard)
+	if len(got) != MaxUnconfirmed || got[len(got)-1] != "and 37 more" {
+		t.Fatalf("%d items, last %q", len(got), got[len(got)-1])
+	}
+	for _, s := range got {
+		if len(s) > MaxUnconfirmedText || !utf8.ValidString(s) || strings.ContainsAny(s, "\x1b\n") {
+			t.Fatalf("item out of bounds: %d bytes %q", len(s), s[:20])
+		}
+	}
+	if u := Unconfirmed(nil); u == nil || len(u) != 0 {
+		t.Fatal("no decisions must give an empty list, written as []")
 	}
 }

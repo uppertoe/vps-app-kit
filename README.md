@@ -34,10 +34,11 @@ app should be built some other way.
 | `jobs` | A small job queue in the app's SQLite database, and the default way to do work outside a request: a fixed number of workers, retries with a growing delay, recovery of jobs a crash left running, and idempotency keys. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, or prints it to the log in development. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
+| `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. |
-| `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths. `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
+| `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
 | `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
@@ -1326,9 +1327,13 @@ message that says not to deploy the app until a person has confirmed the
 decision, and in a GitHub Actions run it also writes them to the job's
 summary. Like any provisional line, they never fail kitlint, so local
 development, the tests and every other CI job still run. The publish job in
-`app-ci.yml` refuses to publish an image while any such line remains, so an
-app with an unconfirmed hard decision never reaches a server. Remove the
-marker once a person has confirmed the decision, or change the decision.
+`app-ci.yml` refuses to publish an image while any such line remains. The
+app's declaration also lists each line, under `hard_unconfirmed`, so a server
+refuses the image if it was published by a workflow without this gate, such
+as an older pinned `app-ci.yml`. An image built without the shared publish
+job carries no declaration, and a server only warns about it until the server
+enforces image signing. Remove the marker once a person has confirmed the
+decision, or change the decision, then run `make generate`.
 
 An htmx poll (`hx-trigger` with `every 30s`, or `load delay:` on an element
 that replaces itself) gets two warnings unless it meets two conditions.
