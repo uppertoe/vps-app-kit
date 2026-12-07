@@ -104,12 +104,14 @@ type PlanOptions struct {
 const scanFix = "add an index in a migration, add a LIMIT, or declare the scan with a scan: comment and a reason"
 
 var (
-	reScan   = regexp.MustCompile(`^SCAN (\S+)`)
-	reSearch = regexp.MustCompile(`^SEARCH (\S+)`)
-	reTemp   = regexp.MustCompile(`USE TEMP B-TREE FOR`)
-	reLimit  = regexp.MustCompile(`(?i)\bLIMIT\b`)
-	reSpace  = regexp.MustCompile(`\s+`)
-	reAlias  = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|UPDATE|INTO)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*))?`)
+	reScan    = regexp.MustCompile(`^SCAN (\S+)`)
+	reSearch  = regexp.MustCompile(`^SEARCH (\S+)`)
+	reTemp    = regexp.MustCompile(`USE TEMP B-TREE FOR`)
+	reLimit   = regexp.MustCompile(`(?i)\bLIMIT\b`)
+	reSpace   = regexp.MustCompile(`\s+`)
+	reAlias   = regexp.MustCompile(`(?i)(?:\b(?:FROM|JOIN|UPDATE|INTO)\b|,)\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*))?`)
+	reCTE     = regexp.MustCompile(`(?i)(?:\bWITH\b(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s+AS\s*(?:NOT\s+)?(?:MATERIALIZED\s+)?\(`)
+	reDerived = regexp.MustCompile(`(?i)\)\s*(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
 )
 
 // notAlias are words that can follow a table name without being its alias.
@@ -185,6 +187,15 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 				aliases[m[2]] = m[1]
 			}
 		}
+		derived := map[string]bool{}
+		for _, m := range reCTE.FindAllStringSubmatch(code, -1) {
+			derived[m[1]] = true
+		}
+		for _, m := range reDerived.FindAllStringSubmatch(code, -1) {
+			if !notAlias[strings.ToUpper(m[1])] {
+				derived[m[1]] = true
+			}
+		}
 
 		plan, err := explain(ctx, db, q, args[q])
 		if err != nil {
@@ -194,7 +205,7 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 			table, detail string
 			n             int64
 		}
-		var scans, searches []hit
+		var scans, searches, unresolved []hit
 		temp, tempDetail := false, ""
 		for _, line := range plan {
 			if reTemp.MatchString(line) {
@@ -206,21 +217,36 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 			if m := reScan.FindStringSubmatch(line); m != nil {
 				name, isScan = m[1], true
 			} else if m := reSearch.FindStringSubmatch(line); m != nil {
-				name = m[1]
+				// An automatic index is built by reading the whole table
+				// each time the statement runs, so it counts as a scan.
+				name, isScan = m[1], strings.Contains(line, "USING AUTOMATIC")
 			} else {
 				continue
 			}
-			if real, ok := aliases[name]; ok {
-				name = real
+			if strings.HasPrefix(name, "(") || name == "CONSTANT" || derived[name] {
+				continue
+			}
+			n, ok, err := tableRows(name)
+			if err == nil && !ok {
+				if real, isAlias := aliases[name]; isAlias {
+					name = real
+					n, ok, err = tableRows(name)
+				}
+			}
+			if err != nil {
+				return nil, fmt.Errorf("testkit: counting the rows of a table in %q: %w", shown, err)
 			}
 			if strings.HasPrefix(name, "kit_") || strings.HasPrefix(name, "sqlite_") {
 				continue
 			}
-			n, ok, err := tableRows(name)
-			if err != nil {
-				return nil, fmt.Errorf("testkit: counting the rows of a table in %q: %w", shown, err)
+			if !ok {
+				// A name in the plan that is neither a table, an alias the
+				// check can follow, a CTE nor a subquery: say so rather than
+				// pass the statement unchecked.
+				unresolved = append(unresolved, hit{name, line, 0})
+				continue
 			}
-			if !ok || n < int64(growing) {
+			if n < int64(growing) {
 				continue
 			}
 			if isScan {
@@ -229,7 +255,11 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 				searches = append(searches, hit{name, line, n})
 			}
 		}
-		limited := reLimit.MatchString(code)
+		limited := reLimit.MatchString(topLevel(shown))
+		for _, h := range unresolved {
+			out = append(out, PlanFinding{Level: "fail", Table: h.table, SQL: shown, Detail: h.detail,
+				Reason: fmt.Sprintf("The check cannot tell which table %s names in this statement, so it cannot say whether the statement reads a whole growing table; name the table directly or with an alias after FROM or JOIN.", h.table)})
+		}
 
 		var found []PlanFinding
 		seen := map[string]bool{}
@@ -287,6 +317,26 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 		return a.SQL < b.SQL
 	})
 	return out, nil
+}
+
+// topLevel is sql without anything inside parentheses, so that a LIMIT in a
+// subquery is not taken for the statement's own.
+func topLevel(sql string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range sql {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')':
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // explain returns the detail lines of the statement's query plan.
@@ -366,16 +416,16 @@ func splitSQL(q string) (comments []string, code string) {
 	return comments, b.String()
 }
 
-// showSQL is code fit to print: string literals become '?' and whitespace
-// collapses.
+// showSQL is code fit to print: string literals, and double-quoted text,
+// which SQLite may read as a string, become '?', and whitespace collapses.
 func showSQL(code string) string {
 	var b strings.Builder
 	for i := 0; i < len(code); {
-		if code[i] == '\'' {
+		if q := code[i]; q == '\'' || q == '"' {
 			j := i + 1
 			for j < len(code) {
-				if code[j] == '\'' {
-					if j+1 < len(code) && code[j+1] == '\'' {
+				if code[j] == q {
+					if j+1 < len(code) && code[j+1] == q {
 						j += 2
 						continue
 					}
