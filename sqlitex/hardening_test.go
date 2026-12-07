@@ -90,9 +90,9 @@ func TestWaitLog(t *testing.T) {
 	defer db.Close()
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
-	w := waitLog{prev: Stats(db)}
+	w := counterLog{prev: Counters(db)}
 
-	w.tick(db, log)
+	w.tick(ctx, db, log)
 	if buf.Len() != 0 {
 		t.Fatalf("logged with no waits: %s", buf.String())
 	}
@@ -118,13 +118,13 @@ func TestWaitLog(t *testing.T) {
 	if Stats(db).WaitCount == 0 {
 		t.Fatal("the query did not wait for the held connection")
 	}
-	w.tick(db, log)
+	w.tick(ctx, db, log)
 	out := buf.String()
-	if !strings.Contains(out, `"msg":"sqlite connection waits"`) || !strings.Contains(out, `"waits":1`) {
+	if !strings.Contains(out, `"msg":"sqlite counters"`) || !strings.Contains(out, `"waits":1`) {
 		t.Fatalf("wait line: %s", out)
 	}
 	buf.Reset()
-	w.tick(db, log)
+	w.tick(ctx, db, log)
 	if buf.Len() != 0 {
 		t.Fatalf("logged again with no new waits: %s", buf.String())
 	}
