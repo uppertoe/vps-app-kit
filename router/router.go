@@ -17,18 +17,25 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
+	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
 
 // Options configure a Router.
 type Options struct {
+	// Frame, from frame.FromEnv, lets one origin frame the app and sends
+	// top-level visits into it. The zero value is off.
+	Frame frame.Config
 	// PublicOrigin is the app's address as browsers see it, such as
 	// "https://bookings.example.org". Writes from any other origin are
 	// refused. Required.
@@ -144,6 +151,14 @@ func New(opts Options) *Router {
 		log.Info("signed identity: "+m.String(), "app", opts.Assertion.App(), "keys", len(opts.Assertion.KeyIDs()), "file", opts.Assertion.KeysFile())
 	}
 	rt := &Router{mux: http.NewServeMux(), opts: opts, levels: map[string]access.Level{}, shed: newShedder(opts), assert: opts.Assertion}
+	gateway.NoteRouterMode(opts.Assertion.Mode())
+	if os.Getenv(frame.EnvAncestor) != "" && !opts.Frame.On() {
+		lg := opts.Log
+		if lg == nil {
+			lg = slog.Default()
+		}
+		lg.Warn("framing: FRAME_ANCESTOR is set, but the app passes no frame.Config in router.Options.Frame, so it refuses to be framed; build one with frame.FromEnv")
+	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte("ok\n"))
@@ -222,7 +237,7 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 		inner = secure.NoStore(secure.LimitBody(rt.opts.MaxBody,
 			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, h))))
 	}
-	return secure.Headers(dropTenantHeader(inner))
+	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTenantHeader(inner))
 }
 
 // dropTenantHeader deletes Remote-Tenant on every route. The gateway never
@@ -298,7 +313,18 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !rt.sealed.Load() {
 		rt.sealed.Store(true)
 	}
+	// The router that serves the request is the one whose mode the health
+	// probes report (package serve).
+	gateway.NoteRouterMode(rt.assert.Mode())
 	gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
+	if rt.opts.Frame.On() {
+		w.Header().Add("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode")
+		if loc, ok := rt.intoDesk(r); ok {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, loc, http.StatusSeeOther)
+			return
+		}
+	}
 	if KitPath(r.URL.Path) {
 		// The kit's internal paths are served only on the internal
 		// listener (package tenancy), never on the app's router, whatever
@@ -344,4 +370,41 @@ func (rt *Router) Table() string {
 func KitPath(path string) bool {
 	p := strings.ToLower(path)
 	return p == "/_kit" || strings.HasPrefix(p, "/_kit/")
+}
+
+// intoDesk reports where to send a top-level visit when framing is on: a
+// GET or HEAD the browser marks as a document navigation, for a path that is
+// not a health probe or a webhook, short enough for the desk and with no
+// dot segments. Anything else, including a request without Sec-Fetch
+// headers, is served as it is.
+func (rt *Router) intoDesk(r *http.Request) (string, bool) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return "", false
+	}
+	if d, m := r.Header.Values("Sec-Fetch-Dest"), r.Header.Values("Sec-Fetch-Mode"); len(d) != 1 || len(m) != 1 || d[0] != "document" || m[0] != "navigate" {
+		return "", false
+	}
+	p := r.URL.EscapedPath()
+	// An escaped path over 400 characters or a query over 1024, and any
+	// path that path.Clean would change (a dot segment, a doubled slash, a
+	// trailing slash), is served as it is rather than sent to the desk.
+	// The exclusions compare the decoded path, so a percent-encoded
+	// spelling such as /%5fkit or /%68ealthz is excluded too.
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || KitPath(r.URL.Path) || KitPath(p) || len(p) > 400 || len(r.URL.RawQuery) > 1024 ||
+		path.Clean(r.URL.Path) != r.URL.Path || strings.Contains(strings.ToLower(p), "%2e") || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+		return "", false
+	}
+	if l, ok := rt.levels[r.URL.Path]; ok && l.IsWebhook() {
+		return "", false
+	}
+	if _, pattern := rt.mux.Handler(r); pattern != "" {
+		_, pp := splitPattern(pattern)
+		if l, ok := rt.levels[pp]; ok && l.IsWebhook() {
+			return "", false
+		}
+	}
+	u := url.URL{Scheme: "https", Host: strings.TrimPrefix(rt.opts.Frame.Ancestor(), "https://"),
+		RawPath: "/" + rt.opts.Frame.App() + p, RawQuery: r.URL.RawQuery}
+	u.Path, _ = url.PathUnescape(u.RawPath)
+	return u.String(), true
 }

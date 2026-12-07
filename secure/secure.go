@@ -38,12 +38,24 @@ func CSP(nonce string) string {
 		"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 }
 
+// CSPFramedBy is CSP with frame-ancestors naming ancestor, one origin
+// checked by package frame, instead of 'none'. With ancestor "" it is CSP.
+func CSPFramedBy(nonce, ancestor string) string {
+	if ancestor == "" {
+		return CSP(nonce)
+	}
+	return strings.Replace(CSP(nonce), "frame-ancestors 'none'", "frame-ancestors "+ancestor, 1)
+}
+
 // Headers sets the security headers and a fresh nonce on every response.
-func Headers(next http.Handler) http.Handler {
+func Headers(next http.Handler) http.Handler { return HeadersFramedBy("", next) }
+
+// HeadersFramedBy is Headers letting ancestor frame the page (CSPFramedBy).
+func HeadersFramedBy(ancestor string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nonce := newNonce()
 		h := w.Header()
-		h.Set("Content-Security-Policy", CSP(nonce))
+		h.Set("Content-Security-Policy", CSPFramedBy(nonce, ancestor))
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")

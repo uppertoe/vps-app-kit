@@ -852,3 +852,25 @@ func siteName(s string) bool {
 	}
 	return true
 }
+
+// HeaderAssertionMode is the response header on /healthz and /readyz that
+// names the mode the app's router runs in (package serve), for the
+// healthcheck to report. It names no key.
+const HeaderAssertionMode = "X-Gateway-Assertion"
+
+// effectiveMode is the mode of the router that last served a request, or
+// was last built.
+var effectiveMode atomic.Int32
+
+// NoteRouterMode records the mode a router runs in. The router calls it when
+// it is built and on every request it serves, so the health probes report
+// the mode of the router actually in use, however the app wraps it. An app
+// has one router. /healthz is served by the router itself, so its header and
+// the healthcheck's line are always the serving router's mode; /readyz is
+// answered by package serve before any router, so with two routers it shows
+// whichever served last.
+func NoteRouterMode(m AssertionMode) { effectiveMode.Store(int32(m)) }
+
+// EffectiveMode is the mode recorded by NoteRouterMode: off until a router
+// is built.
+func EffectiveMode() AssertionMode { return AssertionMode(effectiveMode.Load()) }

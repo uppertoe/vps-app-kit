@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -230,6 +231,11 @@ func handler(log *slog.Logger, p *probe, app http.Handler) http.Handler {
 	logged := RequestLog(log, inner)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(release.Header, rel)
+		if r.URL.Path == "/healthz" || r.URL.Path == ReadyPath {
+			// The mode the router actually runs in, for the healthcheck,
+			// set as the response is written, after the router has run.
+			w = &modeWriter{ResponseWriter: w}
+		}
 		logged.ServeHTTP(w, r)
 	})
 }
@@ -363,22 +369,58 @@ func RunWith(ctx context.Context, o Options) error {
 
 // Healthcheck requests /healthz on the local listener and exits 0 or 1.
 // The compose healthcheck runs the binary with -healthcheck.
+//
+// It also prints one line to stdout, gateway-assertion=<off|warn|enforce>,
+// the mode the running server's router uses, from the X-Gateway-Assertion
+// header on /healthz. Docker keeps it in the container's health log, where
+// the host's collector reads it. No line is printed when the server does
+// not answer or names no valid mode.
 func Healthcheck(addr string) {
+	os.Exit(HealthcheckTo(addr, os.Stdout, os.Stderr))
+}
+
+// HealthcheckTo is Healthcheck writing to stdout and stderr and returning
+// the exit status, for tests.
+func HealthcheckTo(addr string, stdout, stderr io.Writer) int {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "healthcheck:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "healthcheck:", err)
+		return 1
 	}
 	c := http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "healthcheck:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "healthcheck:", err)
+		return 1
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintln(os.Stderr, "healthcheck: status", resp.StatusCode)
-		os.Exit(1)
+	switch mode := resp.Header.Values(gateway.HeaderAssertionMode); {
+	case len(mode) == 1 && (mode[0] == "off" || mode[0] == "warn" || mode[0] == "enforce"):
+		fmt.Fprintf(stdout, "gateway-assertion=%s\n", mode[0])
 	}
-	os.Exit(0)
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(stderr, "healthcheck: status", resp.StatusCode)
+		return 1
+	}
+	return 0
 }
+
+// modeWriter sets the assertion-mode header just before the response is
+// written.
+type modeWriter struct {
+	http.ResponseWriter
+	done bool
+}
+
+func (m *modeWriter) set() {
+	if !m.done {
+		m.done = true
+		m.Header().Set(gateway.HeaderAssertionMode, gateway.EffectiveMode().String())
+	}
+}
+
+func (m *modeWriter) WriteHeader(code int) { m.set(); m.ResponseWriter.WriteHeader(code) }
+
+func (m *modeWriter) Write(b []byte) (int, error) { m.set(); return m.ResponseWriter.Write(b) }
+
+func (m *modeWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
