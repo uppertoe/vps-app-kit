@@ -863,7 +863,11 @@ without it), and two locks keep one account's state from reaching another:
   written for, and opens for nobody else. A cookie written on a public
   page, for nobody, opens only on public pages. A cookie that does not open
   for the signed-in person is cleared; cookies written before this release
-  read as absent once.
+  read as absent once. `Write` finds the person through the writer the
+  router passed to the handler, so write through that writer, or through a
+  wrapper whose `Unwrap` method returns it; otherwise `Write` returns
+  `device.ErrUnbound` and writes nothing, rather than seal the cookie for
+  nobody.
 Declare each tenant column `TEXT`:
 `ownership.New` refuses any other affinity, because SQLite would store
 tenants such as `100` and `0100` as one number. Store a new record's tenant
