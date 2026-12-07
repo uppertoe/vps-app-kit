@@ -104,7 +104,7 @@ func OpenWith(path string, wrap func(driver.Driver) driver.Driver) (*sql.DB, err
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		_ = os.Chmod(p, 0o600)
 	}
-	opened.Store(db, st)
+	register(db, st)
 	return db, nil
 }
 

@@ -6,9 +6,11 @@ import (
 	"database/sql/driver"
 	"log/slog"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 )
 
 // SlowTxThreshold is the length at which a transaction counts as slow in
@@ -64,8 +66,18 @@ func (s *txState) done(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// opened maps each *sql.DB that Open made to its state.
-var opened sync.Map // *sql.DB -> *txState
+// opened maps each *sql.DB that Open made to its state. The key is a weak
+// pointer, so the map never keeps a database alive: once a closed database
+// is no longer referenced, the garbage collector frees it and a cleanup
+// removes its entry.
+var opened sync.Map // weak.Pointer[sql.DB] -> *txState
+
+// register records db's state until db is garbage collected.
+func register(db *sql.DB, st *txState) {
+	k := weak.Make(db)
+	opened.Store(k, st)
+	runtime.AddCleanup(db, func(k weak.Pointer[sql.DB]) { opened.Delete(k) }, k)
+}
 
 // Counters returns db's counters. It resets LongestTx.
 func Counters(db *sql.DB) CounterSnapshot {
@@ -76,7 +88,7 @@ func Counters(db *sql.DB) CounterSnapshot {
 		BusyRetries: busyRetries.Load(),
 		WALBytes:    -1,
 	}
-	v, ok := opened.Load(db)
+	v, ok := opened.Load(weak.Make(db))
 	if !ok {
 		return c
 	}
