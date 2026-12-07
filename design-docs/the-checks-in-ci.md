@@ -104,6 +104,16 @@ anything under `internal/store/`, or to a Go line that names package
 `ownership` or package `access` then runs it, and a matrix too weak to notice
 a missing check fails the pull request rather than the next weekly run.
 
+## kitcompat
+
+An app that declares `vps-scaffold.deploy.migration: compatible` promises
+that the previous release still works on the data this release's migrations
+leave, because a server rolls a failed deploy back to the previous image.
+kitcompat runs the previous release's own tests with this release's
+migrations, on every pull request, and fails when they fail. A release that
+declares `incompatible` is not run, and the server holds its failed deploy
+for a person instead.
+
 ## kitgate
 
 kitgate tests an app's access rules through the real sign-in chain rather
