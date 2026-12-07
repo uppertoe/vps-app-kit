@@ -51,6 +51,8 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
+	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/testkit"
 	_ "modernc.org/sqlite"
 )
 
@@ -91,6 +93,9 @@ var (
 	insidePort   = flag.Int("inside-port", 18444, "local port for requests from inside the test network")
 	keep         = flag.Bool("keep", false, "leave the stack running")
 	assertion    = flag.String("assertion", "enforce", "the app's GATEWAY_ASSERTION: off, warn or enforce")
+	matrixPath   = flag.String("matrix", "design-docs/access-matrix.md", "the app's access matrix, whose Route column is compared with the level each route declares; none skips the comparison")
+	manifestPath = flag.String("manifest", "app.yaml", "the app's manifest, for the roles the matrix's columns name")
+	adminRole    = flag.String("admin-role", "admin", "the role the matrix's Administrator column holds")
 )
 
 func main() {
@@ -191,6 +196,36 @@ func parseRoutes(table string) []route {
 func concrete(p string) string {
 	p = strings.ReplaceAll(p, "{$}", "")
 	return regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(p, "x")
+}
+
+// --- the access matrix -----------------------------------------------------
+
+// compareMatrix compares the level each route declares with the cells of
+// the matrix rows that name it (testkit.CheckRoutes), before any container
+// starts, so a route opened to the wrong role fails here on its own.
+func (t *tester) compareMatrix(table string) {
+	if *matrixPath == "none" {
+		fmt.Println("kitgate: -matrix none, so the routes were not compared with the access matrix")
+		return
+	}
+	fmt.Println("kitgate: comparing each route's level with", *matrixPath)
+	t.checks++
+	m, err := testkit.LoadMatrix(*matrixPath)
+	if err != nil {
+		t.failf("the access matrix: %v (run kitgate from the app's root, or give -matrix)", err)
+		return
+	}
+	var man *manifest.Manifest
+	if b, err := os.ReadFile(*manifestPath); err == nil {
+		if man, err = manifest.Parse(b); err != nil {
+			t.failf("the manifest %s: %v", *manifestPath, err)
+			return
+		}
+	}
+	for _, p := range testkit.CheckRoutes(m, man, table, testkit.RouteOptions{AdminRole: *adminRole}) {
+		t.failf("route and matrix disagree: %s", p)
+	}
+	t.checks += len(m.Rows)
 }
 
 // --- people -----------------------------------------------------------------
@@ -319,6 +354,7 @@ func (t *tester) run() error {
 		return fmt.Errorf("generating the app's Caddy snippet: %w", err)
 	}
 	t.routes = parseRoutes(table)
+	t.compareMatrix(table)
 	site := siteRe.FindStringSubmatch(snippet)
 	up := upstreamRe.FindStringSubmatch(snippet)
 	if site == nil || up == nil {

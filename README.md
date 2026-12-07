@@ -36,10 +36,10 @@ app should be built some other way.
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths. `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
-| `cmd/kitgate` | Tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
+| `cmd/kitgate` | Compares the level each route declares with the access matrix's Route column, then tests the app's access rules through the production Caddy and the published gateway, signing in for real as several kinds of person, with the gateway signing every identity and the app checking it. |
 | `cmd/kitmutate` | Proves that the access matrix would catch a missing ownership check, by running the app's tests with the checks on each declared table switched off in turn, and with the assertion's signature check switched off. |
 
 ## Access levels
@@ -784,12 +784,22 @@ another person with the same roles, an administrator, a visitor who is not
 signed in, a device on the organisation's network and a break-glass card.
 
 ```markdown
-| Action | Owner | Another person | Administrator | Not signed in | Network | Break-glass card |
-|---|---|---|---|---|---|---|
-| See their drafts `draft.list` | own | own | own | no | no | no |
-| Open a draft `draft.read` | own | own | own | no | no | no |
-| Delete a draft `draft.delete` | own | own | own | no | no | no |
+| Action | Route | Owner | Another person | Administrator | Not signed in | Network | Break-glass card |
+|---|---|---|---|---|---|---|---|
+| See their drafts `draft.list` | `GET /drafts` | own | own | own | no | no | no |
+| Open a draft `draft.read` | `GET /drafts/{id}` | own | own | own | no | no | no |
+| Delete a draft `draft.delete` | `POST /drafts/{id}/delete` | own | own | own | no | no | no |
 ```
+
+The Route column names the route each action requests, with its method, as
+`Routes` registers it. testkit fails when a row's Action requests a different
+route. kitgate compares each route's declared access level with the cells of
+the rows that name it, and fails when the level refuses someone the matrix
+allows, or admits someone the matrix refuses on every row when a narrower
+level would admit everyone the matrix allows. A route declared
+`access.Role("user")` whose only row allows the administrator alone therefore
+fails kitgate, which names the level to declare instead.
+
 
 An app with more than one privileged role heads a column for each, by the
 role's label or name in `app.yaml` (`Moderator`, or `` `role:moderator` ``), in
@@ -1045,6 +1055,73 @@ An app moving from Python passes `device.AcceptItsDangerous(oldName,
 oldSecret, salt)` to `New`. `Read` then accepts the older cookie once, writes
 the value in the kit's format and expires the older cookie. Remove the option
 and the old secret once the older cookie's lifetime has passed.
+
+## Migrations that keep existing rows
+
+The app's other tests start from an empty database, so a migration that
+deletes every record passes them all. `testkit.Migrations` closes that gap.
+For each migration it builds a database with the migrations before it, adds
+rows to every table, runs the migration, and fails when a table that existed
+is gone, holds fewer rows, can no longer be read, or a column is gone or holds
+fewer values. It also fails a migration that fails on a database holding rows,
+such as one that adds a `NOT NULL` column without a default. A table rebuilt
+in place, or a table or column renamed, keeps its rows and passes. A value
+changed to another value is not a loss, so a migration may still rewrite
+data. Foreign keys are on inside every migration, so rebuilding a parent
+table whose children say `ON DELETE CASCADE` deletes the children, and the
+check fails it.
+
+```go
+func TestMigrationsKeepData(t *testing.T) {
+	testkit.Migrations(t, store.Migrations(), testkit.MigrationOptions{
+		Decisions: "../../design-docs/_index.md",
+	})
+}
+```
+
+testkit generates rows that respect each column's type, `NOT NULL`, foreign
+keys, `UNIQUE` and `CHECK (col IN (...))`. When a table has a rule it cannot
+meet, the test names the table; add rows for it with `MigrationOptions.Seed`,
+which is told which migrations have run.
+
+A migration that is meant to destroy data needs two lines. The migration
+carries one of its own:
+
+```sql
+-- destroys-data: the requests from last season are no longer needed
+DELETE FROM requests;
+```
+
+The decisions log names the migration, as a hard-to-undo decision that a
+person has still to confirm:
+
+```markdown
+provisional: HARD: destroys-data: 0007_new_season.sql: the requests from last season are no longer needed
+```
+
+kitlint then warns, the publish job refuses to publish the image, and the
+declaration lists the decision under `hard_unconfirmed`, so a server refuses
+the image too. A person confirms the decision by removing
+`provisional: HARD: ` from the log, which leaves
+`destroys-data: 0007_new_season.sql: ...` as the record. The decision is kept
+in the log, not the migration, because a migration can never be edited once
+it has merged.
+
+When an app adopts the check, a migration that has already run on a server
+and destroyed data cannot gain the marker. Set `MigrationOptions.From` to the
+number after the newest migration, such as `"0003"`, once, and never move it. If the app has never been
+deployed, change the migration that made the table instead of adding one
+that drops it.
+
+## Upgrading from v0.14
+
+1. Add a Route column to `design-docs/access-matrix.md`, naming the route each
+   row's Action requests, such as `` `GET /notes` ``. kitgate now fails while a
+   row names no route. `kitgate -matrix none` skips the comparison, but CI does
+   not pass it.
+2. Add `TestMigrationsKeepData`, as the section above shows. If it fails on a
+   migration that has already run on a server, set `From` to the migration
+   after it.
 
 ## Upgrading from v0.12
 

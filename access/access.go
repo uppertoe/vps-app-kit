@@ -220,3 +220,55 @@ func (l Level) CaddyLines(app, upstream string, maxWebhookBytes int64) []string 
 	}
 	panic("access: invalid level")
 }
+
+// ParseLevel reads a level as String writes it, such as "role admin",
+// "role user or network", "card role night" or "public (the landing page)",
+// so a tool that reads an app's route table (the app's -routes flag) can
+// compare the levels it declares. It refuses anything else.
+func ParseLevel(s string) (Level, error) {
+	s = strings.TrimSpace(s)
+	reasoned := func(prefix string, k kind) (Level, bool) {
+		rest, ok := strings.CutPrefix(s, prefix+" (")
+		if !ok || !strings.HasSuffix(rest, ")") {
+			return Level{}, false
+		}
+		r := strings.TrimSpace(strings.TrimSuffix(rest, ")"))
+		if r == "" || strings.ContainsAny(r, "{}\"\r\n") {
+			return Level{}, false
+		}
+		return Level{k: k, reason: r}, true
+	}
+	if l, ok := reasoned("public", kindPublic); ok {
+		return l, nil
+	}
+	if l, ok := reasoned("webhook", kindWebhook); ok {
+		return l, nil
+	}
+	if s == "role user or network" {
+		return UserOrNetwork(), nil
+	}
+	if rest, ok := strings.CutPrefix(s, "card role "); ok {
+		n := strings.TrimSpace(rest)
+		if gateway.RoleNameRe.MatchString(n) && n != gateway.RoleUser && !strings.ContainsAny(n, " \t") {
+			return Level{k: kindCardRole, role: n}, nil
+		}
+		return Level{}, fmt.Errorf("access: %q is not an access level", s)
+	}
+	if rest, ok := strings.CutPrefix(s, "role "); ok {
+		n := strings.TrimSpace(rest)
+		if gateway.RoleNameRe.MatchString(n) && !strings.ContainsAny(n, " \t") {
+			return Level{k: kindRole, role: n}, nil
+		}
+	}
+	return Level{}, fmt.Errorf("access: %q is not an access level", s)
+}
+
+// Admits reports whether the level lets the identity past both Caddy's
+// guard and the app's own check: everyone for Public and Webhook, and
+// Allows for every other level.
+func (l Level) Admits(id gateway.Identity) bool {
+	if l.Anonymous() {
+		return true
+	}
+	return l.Allows(id)
+}

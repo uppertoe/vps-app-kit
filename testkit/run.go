@@ -224,6 +224,14 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			}
 		}
 	}
+	for _, row := range m.Rows {
+		if row.Route == "" {
+			continue
+		}
+		if req := actions[row.ID].sample(); req != nil && !routeMatches(row.Route, req) {
+			t.Fatalf("access matrix: the Route of `%s` (access-matrix.md:%d) is %s, but its Action requests %s %s; write the route the Action requests", row.ID, row.Line, row.Route, req.Method, req.URL.Path)
+		}
+	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{},
 		parents: map[string]string{}, info: map[string]*markerInfo{}, foreign: map[string]string{}}
 	for _, row := range m.Rows {
@@ -1008,4 +1016,36 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		}
 		r.tampered(t, what, who, a.table, func() *http.Request { return a.under(parentKey, r.newMarker()) })
 	}
+}
+
+// sample builds one request for the action, for comparing it with the
+// row's Route.
+func (a Action) sample() *http.Request {
+	switch a.kind {
+	case onRecord:
+		return a.record("1")
+	case onList:
+		return a.list()
+	case onCreate:
+		return a.create("mk000000000000")
+	case onCreateUnder:
+		return a.under("1", "mk000000000000")
+	case onCreateOnBehalf:
+		return a.onBehalf("someone@example.org", "mk000000000000")
+	}
+	return nil
+}
+
+// routeMatches reports whether route, a ServeMux pattern with its method,
+// is the pattern that serves req.
+func routeMatches(route string, req *http.Request) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc(route, func(http.ResponseWriter, *http.Request) {})
+	_, pattern := mux.Handler(req)
+	return pattern == route
 }
