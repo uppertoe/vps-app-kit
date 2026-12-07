@@ -57,7 +57,7 @@ env:
   # The checks run at this version, named here, never at the version the
   # app's go.mod names: an app pins this workflow by commit, so it cannot
   # choose a weaker or forked checker. Raise both with each kit release.
-  KIT_TOOLS: v0.27.0
+  KIT_TOOLS: v0.28.0
   # The oldest vps-app-kit an app may build with.
   MIN_KIT: v0.8.0
   STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -132,10 +132,26 @@ jobs:
           fi
       - name: Run it locked down and probe it
         run: |
+          # An app that declares tenancy starts only with the gateway's
+          # tenant setting, in enforce, and with a key set to load: the
+          # development key set, whose private half was never kept, so
+          # nothing can sign for it.
+          tenancy=()
+          if grep -q '^tenancy:' app.yaml; then
+            keys=testdata/dev-signing-keys.pub
+            if [ ! -f "$keys" ]; then
+              echo "app.yaml declares tenancy, so the app starts only with a key set, and $keys is missing. Restore it from the template (uppertoe/vps-app-template, testdata/dev-signing-keys.pub)." >&2
+              exit 1
+            fi
+            tenancy=(-e GATEWAY_SENDS_TENANT=true -e GATEWAY_ASSERTION=enforce
+              -e GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
+              -v "$PWD/$keys:/etc/vps-auth/signing-keys.pub:ro")
+          fi
           docker volume create app-ci-data >/dev/null
           docker run -d --name app-ci --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
             -v app-ci-data:/data -e PUBLIC_URL=https://app.example.org \
+            ${tenancy[@]+"${tenancy[@]}"} \
             -p 127.0.0.1:18080:8080 app:ci
           for _ in $(seq 1 30); do docker exec app-ci /app -healthcheck && break; sleep 1; done
           docker exec app-ci /app -healthcheck
