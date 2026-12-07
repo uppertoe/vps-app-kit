@@ -237,7 +237,11 @@ anyone reach a record the check would have refused. When nobody was let
 through, the route's guard had already refused everyone the check would
 refuse, as it does when the page asks for the moderator role and the table's
 modes name the same role. The run then reports the check as guarded rather
-than missed, because the matrix had nothing to notice. The switch exists only in a test build, and
+than missed, because the matrix had nothing to notice. A child table's list
+read under one parent record, through `VisibleUnder`, is confined by the
+parent's own check. When that is all that stopped a switched-off check on the
+child from widening the list, and the matrix catches the parent's check
+switched off, the run reports the child's check as guarded by parent. The switch exists only in a test build, and
 a program built with it refuses to start outside the tests.
 
 ## What remains the author's

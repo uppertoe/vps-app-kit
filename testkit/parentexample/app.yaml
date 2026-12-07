@@ -1,0 +1,31 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+tenancy:
+  label: Workspace
+records:
+  - table: requests
+    label: Requests
+    owner: requester_email
+    tenant: workspace
+    read: managed:admin
+    change: managed:admin
+  # The comments on a request, kept in the request's workspace. Only the
+  # request's page lists them, under the request its grant names.
+  - table: comments
+    label: Comments
+    child_of: requests
+    parent: request_id
+    tenant: workspace
+  # Notes on a request that only administrators read and add.
+  - table: notes
+    label: Internal notes
+    child_of: requests
+    parent: request_id
+    tenant: workspace
+    read: role:admin
+    change: role:admin
