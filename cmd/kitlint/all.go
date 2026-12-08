@@ -24,6 +24,7 @@ type options struct {
 	base     string // git ref for the migration check; "" skips it
 	upstream bool   // re-download vendored files
 	minKit   string // the oldest vps-app-kit version the app may use; "" skips it
+	machine  string // URL or file of Machine's declaration requirements; "" or "off" skips it
 }
 
 // lintAll runs every check on an app repository. Findings fail the run;
@@ -49,6 +50,8 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, checkPrivacy(root, m)...)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
+	mf, mw := checkMachine(root, opt.machine)
+	findings, warnings = append(findings, mf...), append(warnings, mw...)
 	warnings = append(warnings, checkOwnership(root, m)...)
 	warnings = append(warnings, checkOwnerFromRequest(root, m)...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
