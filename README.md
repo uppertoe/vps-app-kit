@@ -10,6 +10,27 @@ An app depends on the kit through one line in `go.mod`, and Renovate proposes
 each new release. Authors do not edit the kit; a change here reaches every app
 at its next update.
 
+## Contents
+
+| Section | What it covers |
+|---|---|
+| [Packages](#packages) | Each package and command, with what it does |
+| [Access levels](#access-levels) | The levels a route can declare, and the Caddy guard for each |
+| [Using it](#using-it) | A first router, step by step |
+| [Portability](#portability) | Running the kit without the platform |
+| [Signed identity](#signed-identity) | The gateway's signed assertion, enforcement, key rotation and testing |
+| [Health, readiness and shutdown](#health-readiness-and-shutdown) and [Lifecycle](#lifecycle) | The probes, the five stages and draining |
+| [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
+| [Noticeboard events](#noticeboard-events) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Reporting events and framing an app |
+| [Records within a page](#records-within-a-page) | Declaring tables, tenants, records added for someone else and the access matrix |
+| [Device cookies](#device-cookies) | The one place an app may set a cookie |
+| [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
+| [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
+| [CI for apps](#ci-for-apps) | The reusable workflow and its checks |
+| [Versions](#versions) | Semantic versioning and cutting a release |
+
+The explanatory pages are in [design-docs](design-docs/_index.md).
+
 [Why this stack](design-docs/why-this-stack.md) explains why apps are
 written in Go with SQLite, htmx and HTML rendered on the server, and when an
 app should be built some other way.
