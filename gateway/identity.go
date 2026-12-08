@@ -36,6 +36,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -60,6 +61,9 @@ const (
 	// Remote-Tenant a request carries on every route, so a copy sent by a
 	// client, or left empty by a proxy, can never name a tenant.
 	HeaderTenant = "Remote-Tenant"
+	// HeaderTeam is Remote-Tenant under Interlock's new name for it, and is
+	// treated the same way: never read, and deleted on every route.
+	HeaderTeam = "Remote-Team"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
 	HeaderGroups = "Remote-Groups"
@@ -121,6 +125,9 @@ var (
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
 	ErrBadTenant      = errors.New("gateway: the signed tenant claim is not a tenant identifier")
+	// ErrTeamClaimsDiffer is an ErrBadTenant: the assertion carries both a
+	// team and a tenant claim and they do not agree.
+	ErrTeamClaimsDiffer = fmt.Errorf("%w: the team and tenant claims differ", ErrBadTenant)
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.
@@ -350,7 +357,7 @@ func From(ctx context.Context) (Identity, bool) {
 // StripHeaders deletes every identity header from r. The router calls it on
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderTeam, HeaderAssertion, HeaderReader, "Remote-Name"} {
 		DeleteHeader(r.Header, h)
 	}
 }

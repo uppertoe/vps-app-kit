@@ -618,6 +618,7 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 		// The tenant travels only in the signed claim. A Remote-Tenant
 		// header naming another tenant must change nothing.
 		req.Header.Set(gateway.HeaderTenant, otherTenant(who))
+		req.Header.Set(gateway.HeaderTeam, otherTenant(who))
 	}
 	if isWrite(req) && req.Header.Get("Origin") == "" {
 		req.Header.Set("Origin", r.o.Origin)

@@ -237,12 +237,21 @@ func (t *tester) testBypass() {
 		// The gateway's tenant claim, made with the published key, is
 		// admitted; a claim the gateway never signs is refused.
 		inTenant := signedid.NewClaims(t.app, sub, role, "person", now)
-		inTenant.Tenant = "tenant-a"
+		inTenant.Tenant, inTenant.Team = "tenant-a", "tenant-a"
+		teamOnly := signedid.NewClaims(t.app, sub, role, "person", now)
+		teamOnly.Team = "tenant-a"
+		badTeam := signedid.NewClaims(t.app, sub, role, "person", now)
+		badTeam.Team = "Tenant-A"
+		differ := signedid.NewClaims(t.app, sub, role, "person", now)
+		differ.Team, differ.Tenant = "tenant-a", "tenant-b"
 		badTenant := signedid.NewClaims(t.app, sub, role, "person", now)
-		badTenant.Tenant = "0100"
+		badTenant.Tenant, badTenant.Team = "0100", "0100"
 		cases = append(cases,
 			bypassCase{"an assertion with a tenant claim made with the published key", t.key.Mint(inTenant), 0},
-			bypassCase{"an assertion with a tenant claim the gateway never signs", t.key.Mint(badTenant), 401})
+			bypassCase{"an assertion with a team claim alone, made with the published key", t.key.Mint(teamOnly), 0},
+			bypassCase{"an assertion with a tenant claim the gateway never signs", t.key.Mint(badTenant), 401},
+			bypassCase{"an assertion with a team claim the gateway never signs", t.key.Mint(badTeam), 401},
+			bypassCase{"an assertion whose team and tenant claims differ", t.key.Mint(differ), 401})
 	}
 	for _, c := range cases {
 		status, err := t.direct(path, map[string]string{

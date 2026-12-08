@@ -62,9 +62,15 @@ func (s *Signer) mint(aud, sub, roles string, at time.Time) string {
 	return s.mintTenant(aud, sub, roles, "", at)
 }
 
+// mintTenant signs the tenant in both the team and the tenant claim, as
+// Interlock does during the rename.
 func (s *Signer) mintTenant(aud, sub, roles, tenant string, at time.Time) string {
+	return s.mintClaims(aud, sub, roles, tenant, tenant, at)
+}
+
+func (s *Signer) mintClaims(aud, sub, roles, team, tenant string, at time.Time) string {
 	c := signedid.NewClaims(aud, sub, roles, signedid.ReaderFor(sub), at)
-	c.Tenant = tenant
+	c.Team, c.Tenant = team, tenant
 	return s.key.Mint(c)
 }
 
@@ -73,14 +79,19 @@ func (s *Signer) mintTenant(aud, sub, roles, tenant string, at time.Time) string
 // key leak or a gateway fault could produce. An app without tenancy never
 // reads the claim, so they are tried only on an app with tenancy.
 var tenantTamperings = []struct {
-	what  string
-	claim string
+	what         string
+	team, tenant string
 }{
-	{"with a signed tenant claim that begins with a digit", "0100"},
-	{"with a signed tenant claim in capitals", "Tenant-A"},
-	{"with a signed tenant claim of 65 characters", "t" + strings.Repeat("a", 64)},
-	{"with a signed tenant claim holding a separator", "tenant-a\x1fx"},
-	{"with a signed tenant claim holding Caddy's placeholder", "{http.reverse_proxy.header.Remote-Tenant}"},
+	{"with a signed tenant claim that begins with a digit", "0100", "0100"},
+	{"with a signed tenant claim in capitals", "Tenant-A", "Tenant-A"},
+	{"with a signed tenant claim of 65 characters", "t" + strings.Repeat("a", 64), "t" + strings.Repeat("a", 64)},
+	{"with a signed tenant claim holding a separator", "tenant-a\x1fx", "tenant-a\x1fx"},
+	{"with a signed tenant claim holding Caddy's placeholder", "{http.reverse_proxy.header.Remote-Tenant}", "{http.reverse_proxy.header.Remote-Tenant}"},
+	{"with a signed team claim alone that is not a tenant identifier", "Team-A", ""},
+	{"with a signed tenant claim alone that is not a tenant identifier", "", "Team-A"},
+	{"with a signed team claim that differs from the tenant claim", "team-a", "team-b"},
+	{"with a valid signed team claim and a malformed tenant claim", "team-a", "Team-A"},
+	{"with a malformed signed team claim and a valid tenant claim", "Team-A", "team-a"},
 }
 
 // tamperings are the changes to a signed request that the app must refuse
@@ -158,7 +169,7 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 		if isWrite(req) && req.Header.Get("Origin") == "" {
 			req.Header.Set("Origin", r.o.Origin)
 		}
-		req.Header.Set(gateway.HeaderAssertion, s.mintTenant(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.claim, time.Now()))
+		req.Header.Set(gateway.HeaderAssertion, s.mintClaims(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.team, tm.tenant, time.Now()))
 		w := r.send(req)
 		if w.Code != http.StatusUnauthorized {
 			fail(t, "%s %s answered %d; a tenant claim that is not a tenant identifier must be refused with 401", what, tm.what, w.Code)

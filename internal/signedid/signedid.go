@@ -60,6 +60,9 @@ type Claims struct {
 	// Tenant is the tenant claim, omitted when empty, as the gateway omits
 	// it for a person with no tenant.
 	Tenant string `json:"tenant,omitempty"`
+	// Team is the team claim, which Interlock signs beside the tenant claim
+	// with the same value while tenant is renamed team.
+	Team string `json:"team,omitempty"`
 }
 
 // NewClaims fills the claims as the gateway does for a request admitted at

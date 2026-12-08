@@ -191,7 +191,7 @@ func TestPublicAndWebhookRoutesNeverSeeRemoteTenant(t *testing.T) {
 	var seen []string
 	rt := New(Options{PublicOrigin: origin})
 	look := func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r.URL.Path+"="+strings.Join(r.Header.Values(gateway.HeaderTenant), ","))
+		seen = append(seen, r.URL.Path+"="+strings.Join(r.Header.Values(gateway.HeaderTenant), ",")+"|"+strings.Join(r.Header.Values(gateway.HeaderTeam), ","))
 	}
 	rt.HandleFunc("GET /{$}", access.Public("landing page"), look)
 	rt.HandleFunc("POST /book", access.Public("booking form"), look)
@@ -201,6 +201,8 @@ func TestPublicAndWebhookRoutesNeverSeeRemoteTenant(t *testing.T) {
 		r := httptest.NewRequest(p.method, p.path, nil)
 		r.Header.Add("Remote-Tenant", "tenant-a")
 		r.Header.Add("remote-tenant", "tenant-b")
+		r.Header.Add("Remote-Team", "tenant-a")
+		r.Header.Add("remote-team", "tenant-b")
 		if p.method != "GET" {
 			r.Header.Set("Origin", origin)
 		}
@@ -217,8 +219,8 @@ func TestPublicAndWebhookRoutesNeverSeeRemoteTenant(t *testing.T) {
 		t.Fatalf("the handlers ran %d times, want 3: %v", len(seen), seen)
 	}
 	for _, s := range seen {
-		if !strings.HasSuffix(s, "=") {
-			t.Errorf("a handler saw Remote-Tenant: %s", s)
+		if !strings.HasSuffix(s, "=|") {
+			t.Errorf("a handler saw Remote-Tenant or Remote-Team: %s", s)
 		}
 	}
 }

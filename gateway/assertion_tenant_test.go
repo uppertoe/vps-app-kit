@@ -86,3 +86,61 @@ func TestAssertionTenantNeedsNoHeader(t *testing.T) {
 		}
 	}
 }
+
+// The team claim is read first and the tenant claim is the fallback while
+// Interlock signs both. Both present and equal is the normal transition
+// case. Both present and different is refused, as ErrTeamClaimsDiffer, which
+// is an ErrBadTenant: the person is never read as in no team.
+func TestAssertionTeamClaim(t *testing.T) {
+	k := signedid.Generate()
+	header := `{"alg":"EdDSA","typ":"JWT","kid":"` + k.KID + `"}`
+	v := verifier(t, gateway.AssertionEnforce, k)
+	for _, c := range []struct {
+		name, team, tenant, want string
+		bad, differ              bool
+	}{
+		{name: "neither"},
+		{name: "team only", team: `"team-a"`, want: "team-a"},
+		{name: "tenant only", tenant: `"tenant-a"`, want: "tenant-a"},
+		{name: "both equal", team: `"team-a"`, tenant: `"team-a"`, want: "team-a"},
+		{name: "both different", team: `"team-a"`, tenant: `"team-b"`, bad: true, differ: true},
+		{name: "team valid, tenant malformed", team: `"team-a"`, tenant: `"Team-A"`, bad: true, differ: true},
+		{name: "team malformed, tenant valid", team: `"Team-A"`, tenant: `"team-a"`, bad: true, differ: true},
+		{name: "team malformed only", team: `"Team-A"`, bad: true},
+		{name: "team null only", team: `null`, bad: true},
+		{name: "tenant malformed only", tenant: `""`, bad: true},
+		{name: "both malformed", team: `"Team-A"`, tenant: `100`, bad: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var m map[string]any
+			b, _ := json.Marshal(signedid.NewClaims("notes", "ann@example.org", "user", "person", now))
+			_ = json.Unmarshal(b, &m)
+			body, _ := json.Marshal(m)
+			extra := ""
+			if c.team != "" {
+				extra += `,"team":` + c.team
+			}
+			if c.tenant != "" {
+				extra += `,"tenant":` + c.tenant
+			}
+			body = []byte(strings.TrimSuffix(string(body), "}") + extra + `}`)
+			a, err := v.Verify(request("ann@example.org", "user", k.MintRaw(header, body)))
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			got, err := a.Tenant()
+			switch {
+			case c.bad && !errors.Is(err, gateway.ErrBadTenant):
+				t.Errorf("Tenant() = %q, %v; want ErrBadTenant", got, err)
+			case !c.bad && (err != nil || got != c.want):
+				t.Errorf("Tenant() = %q, %v; want %q", got, err, c.want)
+			}
+			if c.bad && got != "" {
+				t.Errorf("a refused claim returned the team %q", got)
+			}
+			if differ := errors.Is(err, gateway.ErrTeamClaimsDiffer); differ != c.differ {
+				t.Errorf("ErrTeamClaimsDiffer = %v, want %v (%v)", differ, c.differ, err)
+			}
+		})
+	}
+}

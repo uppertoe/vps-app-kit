@@ -25,7 +25,7 @@ at its next update.
 | [Records within a page](#records-within-a-page) | Declaring tables, tenants, records added for someone else and the access matrix |
 | [Device cookies](#device-cookies) | The one place an app may set a cookie |
 | [Migrations that keep existing rows](#migrations-that-keep-existing-rows) and [Whether the previous release survives a rollback](#whether-the-previous-release-survives-a-rollback) | The migration tests and the rollback promise |
-| [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
+| [Upgrading from v0.28](#upgrading-from-v028), [Upgrading from v0.15](#upgrading-from-v015) and the earlier "Upgrading from" sections that follow it | Steps for each release that needs a change in an app |
 | [CI for apps](#ci-for-apps) | The reusable workflow and its checks |
 | [Versions](#versions) | Semantic versioning and cutting a release |
 
@@ -1470,6 +1470,17 @@ migration has been edited or removed, or when an app with migrations declares
 keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
+
+## Upgrading from v0.28
+
+No change is needed in an app. Interlock is renaming tenant to team and signs
+both a `team` and a `tenant` claim, with the same value, for a transition
+period. The kit now reads the `team` claim first and falls back to `tenant`,
+so an app on an older gateway keeps working. If the two claims are both present
+and differ, the kit refuses the request (the same refusal as a malformed claim)
+and reports it through the rate-limited warning, one line a minute. The kit also deletes a `Remote-Team` header on
+every route, as it already does `Remote-Tenant`. The Go names (`Tenant`,
+`TenantKey`) and the `tenant` manifest keys are unchanged.
 
 ## Upgrading from v0.15
 
