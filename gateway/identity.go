@@ -60,6 +60,9 @@ const (
 	// Remote-Tenant a request carries on every route, so a copy sent by a
 	// client, or left empty by a proxy, can never name a tenant.
 	HeaderTenant = "Remote-Tenant"
+	// HeaderTeam is Remote-Tenant under Interlock's new name for it, and is
+	// treated the same way: never read, and deleted on every route.
+	HeaderTeam = "Remote-Team"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
 	HeaderGroups = "Remote-Groups"
@@ -350,7 +353,7 @@ func From(ctx context.Context) (Identity, bool) {
 // StripHeaders deletes every identity header from r. The router calls it on
 // public and webhook routes, so that a handler there can never read one.
 func StripHeaders(r *http.Request) {
-	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderAssertion, HeaderReader, "Remote-Name"} {
+	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles, HeaderGroups, HeaderTenant, HeaderTeam, HeaderAssertion, HeaderReader, "Remote-Name"} {
 		DeleteHeader(r.Header, h)
 	}
 }

@@ -187,6 +187,13 @@ func TestValidTenantAndHeaderIgnored(t *testing.T) {
 	if r.Header.Get(HeaderTenant) != "" {
 		t.Fatal("StripHeaders left Remote-Tenant")
 	}
+	r = httptest.NewRequest("GET", "/", nil)
+	r.Header.Add(HeaderTeam, "ws-7f3a")
+	r.Header.Add("remote-team", "ws-b")
+	StripHeaders(r)
+	if len(r.Header.Values(HeaderTeam)) != 0 || len(r.Header.Values("remote-team")) != 0 {
+		t.Fatal("StripHeaders left Remote-Team")
+	}
 }
 
 func TestTenantKeySeparatesTenants(t *testing.T) {

@@ -166,8 +166,9 @@ type Assertion struct {
 	Expires  time.Time
 	ID       string
 	KeyID    string
-	// tenant is the tenant claim, and tenantBad records a tenant claim that
-	// is present but not a tenant identifier. Read both through Tenant.
+	// tenant is the team claim (the tenant claim during the rename's
+	// transition), and tenantBad records a claim that is present but not a
+	// tenant identifier. Read both through Tenant.
 	tenant    string
 	tenantBad bool
 }
@@ -191,8 +192,8 @@ func (a Assertion) Tenant() (string, error) {
 //
 // A claim absent from the assertion binds its header to empty.
 //
-// The tenant claim has no row. The gateway sends the tenant only in the
-// assertion, never as a header, and the router deletes any Remote-Tenant a
+// The team and tenant claims have no row. The gateway sends them only in the
+// assertion, never as headers, and the router deletes any Remote-Tenant or Remote-Team a
 // request carries on every route before anything reads it (see
 // Assertion.Tenant).
 var claimBindings = []struct{ claim, header string }{
@@ -699,16 +700,61 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 	a.Issuer, _ = claimString(claims, "iss")
 	a.Reader, _ = claimString(claims, "reader")
 	a.ID, _ = claimString(claims, "jti")
-	if _, ok := claims["tenant"]; ok {
-		t, ok := claimString(claims, "tenant")
-		if ok && ValidTenant(t) {
-			a.tenant = t
-		} else {
-			a.tenantBad = true
-		}
-	}
+	a.tenant, a.tenantBad = v.readTeam(claims)
 	a.IssuedAt, a.Expires, a.KeyID = time.Unix(iat, 0), time.Unix(exp, 0), kid
 	return a, claims, nil
+}
+
+// readTeam reads the person's team from the claims. Interlock is renaming
+// tenant to team and signs both claims with the same value for a transition
+// period, after which the tenant claim goes. Until then the team claim is
+// read first and the tenant claim is the fallback.
+//
+// Each claim, when present, must be a tenant identifier, as before. When
+// both are present and equal, that value is the team. When both are present
+// and malformed, the result is bad, as for one malformed claim. When both
+// are present and differ in any other way, the person is in no team and a
+// warning names both values: one claim is stale or forged, and neither is
+// trusted over the other.
+func (v *Verifier) readTeam(claims map[string]json.RawMessage) (team string, bad bool) {
+	read := func(name string) (val string, present, malformed bool) {
+		if _, ok := claims[name]; !ok {
+			return "", false, false
+		}
+		s, ok := claimString(claims, name)
+		if ok && ValidTenant(s) {
+			return s, true, false
+		}
+		return "", true, true
+	}
+	tm, tmPresent, tmBad := read("team")
+	tn, tnPresent, tnBad := read("tenant")
+	switch {
+	case !tmPresent && !tnPresent:
+		return "", false
+	case tmPresent && !tnPresent:
+		return tm, tmBad
+	case !tmPresent:
+		return tn, tnBad
+	case tmBad && tnBad:
+		return "", true
+	case !tmBad && !tnBad && tm == tn:
+		return tm, false
+	}
+	v.logger().Warn("assertion team and tenant claims differ; the person is treated as in no team",
+		"team", claimForLog(claims["team"]), "tenant", claimForLog(claims["tenant"]))
+	return "", false
+}
+
+// claimForLog renders a raw claim for a log line, cut short so a hostile
+// value cannot fill the log.
+func claimForLog(raw json.RawMessage) string {
+	const max = 80
+	s := string(raw)
+	if len(s) > max {
+		s = s[:max] + "..."
+	}
+	return s
 }
 
 // claimString reads a string member by its exact name.

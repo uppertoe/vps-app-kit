@@ -240,12 +240,13 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTenantHeader(inner))
 }
 
-// dropTenantHeader deletes Remote-Tenant on every route. The gateway never
+// dropTenantHeader deletes Remote-Tenant and Remote-Team on every route. The gateway never
 // sends it (the tenant travels only in the signed assertion), so any copy
 // came from somewhere else, and nothing may read it.
 func dropTenantHeader(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
+		gateway.DeleteHeader(r.Header, gateway.HeaderTeam)
 		h.ServeHTTP(w, r)
 	})
 }
@@ -317,6 +318,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// probes report (package serve).
 	gateway.NoteRouterMode(rt.assert.Mode())
 	gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
+	gateway.DeleteHeader(r.Header, gateway.HeaderTeam)
 	if rt.opts.Frame.On() {
 		w.Header().Add("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode")
 		if loc, ok := rt.intoDesk(r); ok {
