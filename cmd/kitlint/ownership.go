@@ -27,7 +27,7 @@ import (
 const ownershipPkg = "github.com/uppertoe/vps-app-kit/ownership"
 
 // checkOwnership returns the ownership warnings for an app repository.
-func checkOwnership(root string, m *manifest.Manifest) []finding {
+func checkOwnership(root string, m *manifest.Manifest) ([]finding, error) {
 	var out []finding
 	if len(m.Records) > 0 {
 		_, inDocs := os.Stat(filepath.Join(root, "design-docs", "access-matrix.md"))
@@ -38,9 +38,13 @@ func checkOwnership(root string, m *manifest.Manifest) []finding {
 		}
 		out = append(out, checkRecordsPage(root)...)
 	}
-	out = append(out, checkOwnershipCode(root, m)...)
+	code, err := checkOwnershipCode(root, m)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, code...)
 	out = append(out, checkOwnerColumns(root, m)...)
-	return out
+	return out, nil
 }
 
 // checkRecordsPage compares design-docs/records.md with a fresh generation.
@@ -176,14 +180,14 @@ func aliasFindings(fn *ast.FuncDecl, refs map[string]*regexp.Regexp, add func(as
 	})
 }
 
-func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
+func checkOwnershipCode(root string, m *manifest.Manifest) ([]finding, error) {
 	refs := map[string]*regexp.Regexp{}
 	for _, r := range m.Records {
 		refs[r.Table] = tableRefRe(r.Table)
 	}
 	var out []finding
 	unrestricted := map[string]map[string]string{}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -207,7 +211,7 @@ func checkOwnershipCode(root string, m *manifest.Manifest) []finding {
 		out = append(out, lintOwnershipFile(path, rel, refs, readableByAll(m), unrestricted[dir])...)
 		return nil
 	})
-	return out
+	return out, err
 }
 
 // unrestrictedVars maps each package-level variable in the Go package in

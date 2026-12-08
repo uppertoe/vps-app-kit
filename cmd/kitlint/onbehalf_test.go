@@ -55,7 +55,7 @@ func TestOwnerFromRequest(t *testing.T) {
 	write(t, root, "internal/web/lend.go", lendGo)
 	write(t, root, "internal/web/job.go", jobGo)
 	write(t, root, "internal/web/lend_test.go", strings.Replace(lendGo, "package web", "package web\n\n// tests may", 1))
-	fs := checkOwnerFromRequest(root, recordsManifest())
+	fs := must(checkOwnerFromRequest(root, recordsManifest()))
 	got := map[string]bool{}
 	for _, f := range fs {
 		got[f.pos] = true
@@ -172,7 +172,7 @@ func TestOwnerFromRequestShapes(t *testing.T) {
 		return ""
 	}
 	var got []string
-	for _, f := range checkOwnerFromRequest(root, recordsManifest()) {
+	for _, f := range must(checkOwnerFromRequest(root, recordsManifest())) {
 		if strings.HasPrefix(f.pos, "internal/web/shapes.go") {
 			got = append(got, f.pos)
 		}
@@ -201,7 +201,7 @@ func (s *Server) lookAlike(w http.ResponseWriter, r *http.Request) {
 }
 `)
 	n := 0
-	for _, f := range checkOwnerFromRequest(root, recordsManifest()) {
+	for _, f := range must(checkOwnerFromRequest(root, recordsManifest())) {
 		if strings.HasPrefix(f.pos, "internal/web/shapes.go") {
 			n++
 		}

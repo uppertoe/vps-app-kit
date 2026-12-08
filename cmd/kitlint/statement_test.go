@@ -117,7 +117,7 @@ func TestOwnershipStatementByStatement(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "internal/store/store.go", bookingStoreGo)
 	write(t, root, "internal/store/reservations.go", bookingCheckGo)
-	fs := checkOwnershipCode(root, m)
+	fs := must(checkOwnershipCode(root, m))
 	var got []string
 	for _, f := range fs {
 		got = append(got, f.pos+" "+f.msg)

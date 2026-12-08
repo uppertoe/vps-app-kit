@@ -113,12 +113,12 @@ func TestDocs(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "design-docs/_index.md", "---\ntitle: Demo\nsummary: s\nstatus: live\ncontact: c\ndecided-by: d\n---\n\nBody with [a page](page.md).\n")
 	write(t, root, "design-docs/page.md", "---\ntitle: Page\n---\n\nText.\n")
-	if fs := checkDocs(root, demo()); len(fs) != 0 {
+	if fs := must(checkDocs(root, demo())); len(fs) != 0 {
 		t.Fatalf("good docs flagged:\n%s", rules(fs))
 	}
 	write(t, root, "design-docs/page.md", "---\ntitle: Page\n---\n\nSet ANTHROPIC_API_KEY and see [x](missing.md). 123e4567-e89b-12d3-a456-426614174000\n")
 	write(t, root, "design-docs/_index.md", "---\ntitle: Demo\nstatus: draft\n---\n")
-	got := rules(checkDocs(root, demo()))
+	got := rules(must(checkDocs(root, demo())))
 	for _, want := range []string{"secret setting", "GUID", "missing.md", "status must be", "needs summary", "body text"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no finding mentioning %q:\n%s", want, got)

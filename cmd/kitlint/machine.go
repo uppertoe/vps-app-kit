@@ -120,7 +120,9 @@ func checkMachine(root, src string) (findings, warnings []finding) {
 		return append(findings, finding{declarationRel, "machine", "the declaration is not a JSON object; run make generate"}), warnings
 	}
 	var schema int
-	_ = json.Unmarshal(d["schema"], &schema)
+	if err := json.Unmarshal(d["schema"], &schema); err != nil {
+		return append(findings, finding{declarationRel, "machine", "the declaration has no schema number (or it is not a number); run make generate"}), warnings
+	}
 	if schema != req.Schema {
 		// Machine reads other schemas as "no declaration"; it is not refused.
 		return findings, append(warnings, finding{declarationRel, "machine", fmt.Sprintf("the declaration is schema %d and Machine reads schema %d, so a server will not compare it with what it allows", schema, req.Schema)})

@@ -65,7 +65,7 @@ func TestCheckPollsWalksTemplates(t *testing.T) {
 	poll := `<div hx-get="/q" hx-trigger="every 2s"></div>`
 	write("internal/web/templates/queue.html", poll)
 	write("internal/web/testdata/queue.html", poll)
-	got := checkPolls(dir)
+	got := must(checkPolls(dir))
 	if len(got) != 2 || !strings.HasPrefix(got[0].pos, filepath.Join("internal", "web", "templates", "queue.html")+":1") {
 		t.Fatalf("%v", got)
 	}

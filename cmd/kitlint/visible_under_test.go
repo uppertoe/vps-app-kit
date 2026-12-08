@@ -62,7 +62,7 @@ func TestOwnershipVisibleUnderIsForReading(t *testing.T) {
 	}}
 	root := t.TempDir()
 	write(t, root, "internal/store/store.go", underStoreGo)
-	fs := checkOwnershipCode(root, m)
+	fs := must(checkOwnershipCode(root, m))
 	var got []string
 	for _, f := range fs {
 		got = append(got, f.pos+" "+f.msg)

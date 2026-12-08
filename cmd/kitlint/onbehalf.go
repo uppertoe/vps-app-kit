@@ -214,16 +214,16 @@ func (u unit) taint(seed map[string]bool) map[string]bool {
 // record one person adds in another's name belongs under create:
 // on_behalf:<role>, where the role is checked, the person who added it is
 // recorded, and testkit and kitmutate can see both.
-func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
+func checkOwnerFromRequest(root string, _ *manifest.Manifest) ([]finding, error) {
 	type file struct {
 		f   *ast.File
 		rel string
 	}
 	fset := token.NewFileSet()
 	byDir := map[string][]file{}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			switch d.Name() {
@@ -244,7 +244,9 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 		rel, _ := filepath.Rel(root, path)
 		byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], file{f, filepath.ToSlash(rel)})
 		return nil
-	})
+	}); err != nil {
+		return nil, err
+	}
 	var out []finding
 	for _, files := range byDir {
 		// Every function of the package, and every handler held by a
@@ -346,7 +348,7 @@ func checkOwnerFromRequest(root string, _ *manifest.Manifest) []finding {
 			})
 		}
 	}
-	return out
+	return out, nil
 }
 
 const gatewayPkg = "github.com/uppertoe/vps-app-kit/gateway"
