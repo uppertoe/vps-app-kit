@@ -36,6 +36,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -124,6 +125,9 @@ var (
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
 	ErrBadTenant      = errors.New("gateway: the signed tenant claim is not a tenant identifier")
+	// ErrTeamClaimsDiffer is an ErrBadTenant: the assertion carries both a
+	// team and a tenant claim and they do not agree.
+	ErrTeamClaimsDiffer = fmt.Errorf("%w: the team and tenant claims differ", ErrBadTenant)
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.

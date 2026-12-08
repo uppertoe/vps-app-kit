@@ -1,10 +1,8 @@
 package gateway_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -91,35 +89,29 @@ func TestAssertionTenantNeedsNoHeader(t *testing.T) {
 
 // The team claim is read first and the tenant claim is the fallback while
 // Interlock signs both. Both present and equal is the normal transition
-// case; both present and different leaves the person in no team, with a
-// warning naming both values.
+// case. Both present and different is refused, as ErrTeamClaimsDiffer, which
+// is an ErrBadTenant: the person is never read as in no team.
 func TestAssertionTeamClaim(t *testing.T) {
 	k := signedid.Generate()
 	header := `{"alg":"EdDSA","typ":"JWT","kid":"` + k.KID + `"}`
+	v := verifier(t, gateway.AssertionEnforce, k)
 	for _, c := range []struct {
 		name, team, tenant, want string
-		bad, warn                bool
+		bad, differ              bool
 	}{
 		{name: "neither"},
 		{name: "team only", team: `"team-a"`, want: "team-a"},
 		{name: "tenant only", tenant: `"tenant-a"`, want: "tenant-a"},
 		{name: "both equal", team: `"team-a"`, tenant: `"team-a"`, want: "team-a"},
-		{name: "both different", team: `"team-a"`, tenant: `"team-b"`, warn: true},
-		{name: "team valid, tenant malformed", team: `"team-a"`, tenant: `"Team-A"`, warn: true},
-		{name: "team malformed, tenant valid", team: `"Team-A"`, tenant: `"team-a"`, warn: true},
+		{name: "both different", team: `"team-a"`, tenant: `"team-b"`, bad: true, differ: true},
+		{name: "team valid, tenant malformed", team: `"team-a"`, tenant: `"Team-A"`, bad: true, differ: true},
+		{name: "team malformed, tenant valid", team: `"Team-A"`, tenant: `"team-a"`, bad: true, differ: true},
 		{name: "team malformed only", team: `"Team-A"`, bad: true},
 		{name: "team null only", team: `null`, bad: true},
 		{name: "tenant malformed only", tenant: `""`, bad: true},
 		{name: "both malformed", team: `"Team-A"`, tenant: `100`, bad: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			set := gateway.KeySet{k.KID: k.Public()}
-			v, err := gateway.NewVerifier(gateway.VerifierOptions{Mode: gateway.AssertionEnforce, App: "notes", Keys: set, Now: clock,
-				Log: slog.New(slog.NewTextHandler(&logs, nil))})
-			if err != nil {
-				t.Fatal(err)
-			}
 			var m map[string]any
 			b, _ := json.Marshal(signedid.NewClaims("notes", "ann@example.org", "user", "person", now))
 			_ = json.Unmarshal(b, &m)
@@ -143,12 +135,11 @@ func TestAssertionTeamClaim(t *testing.T) {
 			case !c.bad && (err != nil || got != c.want):
 				t.Errorf("Tenant() = %q, %v; want %q", got, err, c.want)
 			}
-			warned := strings.Contains(logs.String(), "differ")
-			if warned != c.warn {
-				t.Errorf("warned = %v, want %v; log: %s", warned, c.warn, logs.String())
+			if c.bad && got != "" {
+				t.Errorf("a refused claim returned the team %q", got)
 			}
-			if c.warn && !(strings.Contains(logs.String(), "team="+"\"") || strings.Contains(logs.String(), "team=")) {
-				t.Errorf("warning does not name the team value: %s", logs.String())
+			if differ := errors.Is(err, gateway.ErrTeamClaimsDiffer); differ != c.differ {
+				t.Errorf("ErrTeamClaimsDiffer = %v, want %v (%v)", differ, c.differ, err)
 			}
 		})
 	}

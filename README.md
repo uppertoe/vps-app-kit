@@ -1477,8 +1477,8 @@ No change is needed in an app. Interlock is renaming tenant to team and signs
 both a `team` and a `tenant` claim, with the same value, for a transition
 period. The kit now reads the `team` claim first and falls back to `tenant`,
 so an app on an older gateway keeps working. If the two claims are both present
-and differ, the person is treated as being in no team and the kit logs a
-warning naming both values. The kit also deletes a `Remote-Team` header on
+and differ, the kit refuses the request (the same refusal as a malformed claim)
+and reports it through the rate-limited warning, one line a minute. The kit also deletes a `Remote-Team` header on
 every route, as it already does `Remote-Tenant`. The Go names (`Tenant`,
 `TenantKey`) and the `tenant` manifest keys are unchanged.
 
