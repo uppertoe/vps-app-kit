@@ -33,9 +33,9 @@ var (
 	rePollReason = regexp.MustCompile(`(?i)(\{\{-?\s*/\*|<!--)\s*poll:\s*\S`)
 )
 
-func checkPolls(root string) []finding {
+func checkPolls(root string) ([]finding, error) {
 	var out []finding
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -53,13 +53,13 @@ func checkPolls(root string) []finding {
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return err
 		}
 		rel, _ := filepath.Rel(root, path)
 		out = append(out, pollFindings(rel, string(b))...)
 		return nil
 	})
-	return out
+	return out, err
 }
 
 // pollFindings returns a warning for each htmx poll in a template that

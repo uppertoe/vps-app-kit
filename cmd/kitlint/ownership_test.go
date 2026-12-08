@@ -62,7 +62,7 @@ func TestOwnershipCode(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "internal/store/drafts.go", storeGo)
 	write(t, root, "internal/store/drafts_test.go", strings.Replace(storeGo, "package store", "package store // test", 1))
-	fs := checkOwnershipCode(root, recordsManifest())
+	fs := must(checkOwnershipCode(root, recordsManifest()))
 	got := rules(fs)
 	if len(fs) != 2 {
 		t.Fatalf("want two warnings, got:\n%s", got)
@@ -108,11 +108,11 @@ func TestOwnershipNeedsAMatrix(t *testing.T) {
 	root := t.TempDir()
 	m := recordsManifest()
 	// Only the matrix warning is wanted here; the page check runs the app.
-	fs := checkOwnership(root, m)
+	fs := must(checkOwnership(root, m))
 	if !strings.Contains(rules(fs), "no access matrix") {
 		t.Fatalf("no warning for a missing matrix:\n%s", rules(fs))
 	}
-	if fs := checkOwnership(root, demo()); len(fs) != 0 {
+	if fs := must(checkOwnership(root, demo())); len(fs) != 0 {
 		t.Fatalf("an app without records was warned:\n%s", rules(fs))
 	}
 }
@@ -154,7 +154,7 @@ func (s *Store) Edit(ctx context.Context, g o.Grant) error {
 func TestKeyOnlyChange(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "internal/store/drafts.go", keyOnlyGo)
-	fs := checkOwnershipCode(root, recordsManifest())
+	fs := must(checkOwnershipCode(root, recordsManifest()))
 	got := rules(fs)
 	if len(fs) != 1 || !strings.Contains(got, "Grant.Where") || !strings.Contains(fs[0].pos, "drafts.go:13:") {
 		t.Fatalf("want one warning, on the key-only change at line 13, got:\n%s", got)
@@ -216,7 +216,7 @@ func (s *Store) Joined(ctx context.Context, sc ownership.Scope) error {
 func TestOwnershipAliases(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "internal/store/drafts.go", aliasGo)
-	fs := checkOwnershipCode(root, recordsManifest())
+	fs := must(checkOwnershipCode(root, recordsManifest()))
 	got := rules(fs)
 	if len(fs) != 2 {
 		t.Fatalf("want two warnings, got:\n%s", got)
@@ -266,7 +266,7 @@ func (s *Store) EditDraft(ctx context.Context, g ownership.Grant) error {
 func TestScopeFeedsAChange(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "internal/store/drafts.go", scopeChangeGo)
-	fs := checkOwnershipCode(root, recordsManifest())
+	fs := must(checkOwnershipCode(root, recordsManifest()))
 	got := rules(fs)
 	if len(fs) != 2 || !strings.Contains(got, "ClearDrafts takes an ownership.Scope") || !strings.Contains(got, "CloseDrafts takes an ownership.Scope") {
 		t.Fatalf("want two warnings, on the DELETE and the UPDATE built from a Scope, got:\n%s", got)

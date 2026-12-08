@@ -40,10 +40,15 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, code...)
 	for _, check := range []func(string, *manifest.Manifest) []finding{
-		checkCompose, checkEnvExample, checkDocs, checkDockerfile, checkWorkflows, checkGenerated,
+		checkCompose, checkEnvExample, checkDockerfile, checkWorkflows, checkGenerated,
 	} {
 		findings = append(findings, check(root, m)...)
 	}
+	docs, err := checkDocs(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	findings = append(findings, docs...)
 	findings = append(findings, checkVendor(root, opt.upstream)...)
 	if opt.base != "" {
 		findings = append(findings, checkMigrations(root, opt.base)...)
@@ -52,13 +57,25 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
 	mf, mw := checkMachine(root, opt.machine)
 	findings, warnings = append(findings, mf...), append(warnings, mw...)
-	warnings = append(warnings, checkOwnership(root, m)...)
-	warnings = append(warnings, checkOwnerFromRequest(root, m)...)
+	own, err := checkOwnership(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	warnings = append(warnings, own...)
+	onBehalf, err := checkOwnerFromRequest(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	warnings = append(warnings, onBehalf...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
 	warnings = append(warnings, checkOwnKeyMount(root, m)...)
 	warnings = append(warnings, checkProvisional(root, m)...)
 	warnings = append(warnings, checkPrivacyPlaceholders(root, m)...)
-	warnings = append(warnings, checkPolls(root)...)
+	polls, err := checkPolls(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	warnings = append(warnings, polls...)
 	if m.HealthUnattested(root) {
 		warnings = append(warnings, finding{"app.yaml", "health",
 			"this app holds health information and " + m.HealthAttestation + " does not exist: until it exists, the app must not hold real health information (see compliance/README.md)"})
@@ -209,19 +226,25 @@ var (
 	mdLinkRe    = regexp.MustCompile(`\]\(([^)#\s]+)(#[^)]*)?\)`)
 )
 
-func checkDocs(root string, _ *manifest.Manifest) []finding {
+func checkDocs(root string, _ *manifest.Manifest) ([]finding, error) {
 	dir := filepath.Join(root, "design-docs")
 	var out []finding
 	bad := func(rel, msg string) { out = append(out, finding{rel, "docs", msg}) }
 	if _, err := os.Stat(filepath.Join(dir, "_index.md")); err != nil {
-		return []finding{{"design-docs/_index.md", "docs", "the project's front page is missing"}}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		return []finding{{"design-docs/_index.md", "docs", "the project's front page is missing"}}, nil
 	}
-	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		rel, _ := filepath.Rel(root, p)
-		b, _ := os.ReadFile(p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
 		s := string(b)
 		if docSecretRe.MatchString(s) {
 			bad(rel, "names a secret setting ("+docSecretRe.FindString(s)+"); the docs site refuses it")
@@ -265,7 +288,7 @@ func checkDocs(root string, _ *manifest.Manifest) []finding {
 		}
 		return nil
 	})
-	return out
+	return out, err
 }
 
 func frontMatter(s string) (map[string]string, string, bool) {
