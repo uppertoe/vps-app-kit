@@ -83,6 +83,8 @@ subdomain: lifedemo
 data_class: personal
 tenancy:
   label: Workspace
+  global:
+    - {table: notes, reason: The reviewer's tests need a table the policy does not scope}
 roles:
   - name: admin
     label: Administrator
