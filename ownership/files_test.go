@@ -255,6 +255,7 @@ func TestNewWithStoreRefusals(t *testing.T) {
 	}
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(SettingTeam, "")
+	//lint:ignore SA1019 the old name is cleared as well, until v0.30.0
 	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
 	if _, err := NewWithStore(ctx, db, st, m); err == nil || !strings.Contains(err.Error(), SettingTeam) {
 		t.Errorf("without the team setting: %v", err)
