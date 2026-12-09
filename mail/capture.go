@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 )
 
@@ -158,16 +159,28 @@ func (c Capture) CheckContext(ctx context.Context, m Message) error {
 	return err
 }
 
-// sendingTenant is the tenant to write in HeaderTenant, or a refusal.
+// sendingTenant is the tenant to write in HeaderTenant, or a refusal. It is
+// the team the kit verified (package verified), never the Tenant field of an
+// identity a caller built with gateway.WithIdentity. An identity that names a
+// tenant the context has not verified names no team.
 func sendingTenant(ctx context.Context) (string, error) {
-	id, _ := gateway.From(ctx)
-	if id.Tenant != "" && !gateway.ValidTenant(id.Tenant) {
+	return sendingTenantIn(ctx, gateway.TenancyRequired())
+}
+
+// sendingTenantIn is sendingTenant for an app that does or does not declare
+// tenancy.
+func sendingTenantIn(ctx context.Context, tenancy bool) (string, error) {
+	team, _ := verified.Team(ctx)
+	if id, ok := gateway.From(ctx); ok && id.Tenant != "" && id.Tenant != team {
+		team = ""
+	}
+	if team != "" && !gateway.ValidTenant(team) {
 		return "", refuse("the tenant is not a tenant identifier")
 	}
-	if id.Tenant == "" && gateway.TenancyRequired() {
-		return "", refuse("the app declares tenancy, and the message is sent with no tenant")
+	if team == "" && tenancy {
+		return "", refuse("the app declares tenancy, and the message is sent with no verified team")
 	}
-	return id.Tenant, nil
+	return team, nil
 }
 
 // Check applies the capture transport's rules to a message without sending

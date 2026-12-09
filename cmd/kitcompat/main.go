@@ -185,7 +185,7 @@ func check(dir, base, migrations string) (result, error) {
 		}
 	}
 	r.Checked = true
-	cmd := exec.Command("go", "test", "-count=1", "./...")
+	cmd := exec.Command("go", "test", "-tags", "kittest", "-count=1", "./...")
 	cmd.Dir = prev
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	out, err := cmd.CombinedOutput()

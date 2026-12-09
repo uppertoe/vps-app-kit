@@ -9,10 +9,7 @@
 // here and never from the identity.
 package verified
 
-import (
-	"context"
-	"testing"
-)
+import "context"
 
 type key struct{}
 
@@ -27,15 +24,4 @@ func Mark(ctx context.Context, tenant string) context.Context {
 func Team(ctx context.Context) (tenant string, ok bool) {
 	t, ok := ctx.Value(key{}).(string)
 	return t, ok
-}
-
-// MarkForTest is Mark for testkit, which builds contexts for an app's tests.
-// In any program that is not a test binary it marks nothing, so a binary
-// that imports testkit by mistake can never attach a team it was not given:
-// the context then names no team, and the handle refuses it.
-func MarkForTest(ctx context.Context, tenant string) context.Context {
-	if !testing.Testing() {
-		return ctx
-	}
-	return Mark(ctx, tenant)
 }

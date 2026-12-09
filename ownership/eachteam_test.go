@@ -37,9 +37,9 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 		got <- strings.Join([]string{j.Tenant, team, string(rune('0' + n))}, ":")
 		return nil
 	})
-	// Called from a request of team A, it still queues one job for each team,
+	// Called with no team in the context, it queues one job for each team,
 	// and none for the baseline's NULL.
-	n, err := p.EnqueueEachTeam(vctx(ownerA), q, "stats", nil)
+	n, err := p.EnqueueEachTeam(context.Background(), q, "stats", nil)
 	if err != nil || n != 2 {
 		t.Fatalf("queued %d (%v)", n, err)
 	}
@@ -55,6 +55,27 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 	// A second call queues nothing new while keyed jobs are pending.
 	if _, err := p.EnqueueEachTeam(ctx, q, "stats", nil, jobs.Key("daily")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A request or a job of one team cannot start work in every other.
+func TestEnqueueEachTeamRefusesATeamContext(t *testing.T) {
+	p, db := tenantSetup(t)
+	q, err := jobs.New(context.Background(), db, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ctx := range map[string]context.Context{
+		"a request of team A":   vctx(ownerA),
+		"a verified team alone": verified.Mark(context.Background(), "ws-a"),
+	} {
+		if n, err := p.EnqueueEachTeam(ctx, q, "stats", nil); err != ErrTeamContext || n != 0 {
+			t.Fatalf("%s: queued %d (%v)", name, n, err)
+		}
+	}
+	// A verified absence, as a scheduled job's context carries, may fan out.
+	if n, err := p.EnqueueEachTeam(verified.Mark(context.Background(), ""), q, "stats", nil); err != nil || n != 2 {
+		t.Fatalf("a context that names no team: queued %d (%v)", n, err)
 	}
 }
 

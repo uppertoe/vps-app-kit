@@ -587,6 +587,9 @@ func (m *Manifest) validateTenancy(bad func(string, ...any)) {
 }
 
 // KitTables are the tables the kit creates for its own use, as an exact list.
+// Nothing outside the manifest tests calls it yet: the per-team-file storage
+// work (design-docs/decisions/team-storage.md in Machine) will use it to say
+// which tables belong in each team's file and which in the shared one.
 // A check that exempts the kit's tables names these and no prefix, so an
 // app's own table called sched_shifts is never mistaken for one of them.
 var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_webhook_deliveries", "sched_run", "sched_state"}

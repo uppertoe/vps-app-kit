@@ -24,7 +24,10 @@ import (
 
 // bannedStd are standard-library packages that defeat the protection of an
 // unexported value, which is how the verified team is kept from an app.
-var bannedStd = map[string]bool{"reflect": true, "unsafe": true}
+//
+// C is the cgo pseudo-package: C code can read any memory of the program,
+// the unexported key included, and no list of Go packages describes it.
+var bannedStd = map[string]bool{"reflect": true, "unsafe": true, "C": true}
 
 // allowedThirdParty are the only imports from outside the standard library,
 // the kit and the app's own module that an app declaring tenancy may make.
@@ -83,7 +86,7 @@ func checkTeam(root string, m *manifest.Manifest) ([]finding, error) {
 // module.
 func lintTeamSource(rel string, src []byte, module string) ([]finding, error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +111,8 @@ func lintTeamSource(rel string, src []byte, module string) ([]finding, error) {
 			add(imp, "testkit builds contexts for an app's tests and may not be imported by code that ships; import it from a _test.go file")
 		}
 		switch {
+		case p == "C":
+			add(imp, "cgo (import \"C\") can read any memory of the program, the verified team included; an app has no use for it")
 		case bannedStd[p]:
 			add(imp, p+" defeats the protection of the verified team; an app has no use for it here")
 		case !strings.Contains(strings.SplitN(p, "/", 2)[0], "."):
@@ -123,6 +128,15 @@ func lintTeamSource(rel string, src []byte, module string) ([]finding, error) {
 			}
 			if !ok {
 				add(imp, p+" is not on the list of third-party packages an app declaring tenancy may import; ask for it to be added to the kit's list")
+			}
+		}
+	}
+	// A go:linkname directive names another package's unexported symbol, the
+	// verified-team marker included, and needs neither unsafe nor reflect.
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if strings.HasPrefix(c.Text, "//go:linkname") {
+				add(c, "a go:linkname directive reaches another package's unexported names; "+teamHint)
 			}
 		}
 	}

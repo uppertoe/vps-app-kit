@@ -139,6 +139,60 @@ func TestDockerfile(t *testing.T) {
 	}
 }
 
+// The independent review made a program that ships believe it is a test with
+// a linker flag, or ran a test binary as the app. The Dockerfile, the
+// Makefile and the workflows refuse both, however the command is spelled or
+// split over lines, and the Dockerfile refuses the tag that lets testkit mark
+// a team.
+func TestTestBuildsAreRefused(t *testing.T) {
+	pin := "FROM golang:1.27@sha256:" + strings.Repeat("a", 64) + " AS build\n"
+	sha := strings.Repeat("c", 40)
+	for name, c := range map[string]struct{ file, body, rule string }{
+		"ldflags -X testing":    {"Dockerfile", pin + "RUN go build -ldflags \"-s -X testing.testBinary=1\" ./cmd/server\n", "dockerfile"},
+		"ldflags quoted":        {"Dockerfile", pin + "RUN go build -ldflags='-X \"testing.testBinary=1\"' ./cmd/server\n", "dockerfile"},
+		"ldflags -X=":           {"Dockerfile", pin + "RUN go build -ldflags=-X=testing.testBinary=1 ./cmd/server\n", "dockerfile"},
+		"ldflags over lines":    {"Dockerfile", pin + "RUN go build \\\n  -ldflags \"-X testing.testBinary=1\" \\\n  ./cmd/server\n", "dockerfile"},
+		"go test -c":            {"Dockerfile", pin + "RUN go test -c -o /app ./cmd/server\n", "dockerfile"},
+		"go test -race -c":      {"Dockerfile", pin + "RUN go test -race -c -o /app ./cmd/server\n", "dockerfile"},
+		"go test -c over lines": {"Dockerfile", pin + "RUN go test \\\n  -c -o /app .\n", "dockerfile"},
+		"the kittest tag":       {"Dockerfile", pin + "RUN go build -tags kittest ./cmd/server\n", "dockerfile"},
+		"Makefile ldflags":      {"Makefile", "LDFLAGS := -X testing.testBinary=1\nbuild:\n\tgo build -ldflags \"$(LDFLAGS)\" ./cmd/server\n", "makefile"},
+		"Makefile go test -c":   {"Makefile", "build:\n\tgo test -c -o app .\n", "makefile"},
+		"workflow go test -c":   {".github/workflows/ci.yml", "on: [push]\npermissions: {}\njobs:\n  ci:\n    runs-on: x\n    steps:\n      - uses: acme/a@" + sha + "\n      - run: go test -c ./...\n", "workflow"},
+		"workflow ldflags":      {".github/workflows/ci.yml", "on: [push]\npermissions: {}\njobs:\n  ci:\n    runs-on: x\n    steps:\n      - uses: acme/a@" + sha + "\n      - run: go build -ldflags '-X testing.testBinary=1' ./...\n", "workflow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, c.file, c.body)
+			var fs []finding
+			switch c.rule {
+			case "dockerfile":
+				fs = checkDockerfile(root, demo())
+			case "makefile":
+				fs = checkMakefile(root, demo())
+			default:
+				fs = checkWorkflows(root, demo())
+			}
+			found := false
+			for _, f := range fs {
+				if f.rule == c.rule && (strings.Contains(f.msg, "testing") || strings.Contains(f.msg, "go test -c") || strings.Contains(f.msg, "kittest")) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("not refused:\n%s", rules(fs))
+			}
+		})
+	}
+	// Ordinary builds, and the test command an app is told to run, pass.
+	root := t.TempDir()
+	write(t, root, "Dockerfile", pin+"RUN go build -ldflags \"-s -w -X main.version=1\" ./cmd/server\n")
+	write(t, root, "Makefile", "test:\n\tgo test -race -count=1 -tags kittest -cover ./...\n")
+	if fs := append(checkDockerfile(root, demo()), checkMakefile(root, demo())...); len(fs) != 0 {
+		t.Fatalf("ordinary build flagged:\n%s", rules(fs))
+	}
+}
+
 func TestWorkflows(t *testing.T) {
 	root := t.TempDir()
 	sha := strings.Repeat("c", 40)

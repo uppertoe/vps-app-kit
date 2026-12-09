@@ -65,6 +65,7 @@ import (
 	"sync"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 )
 
@@ -525,14 +526,22 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 }
 
 // identity is the gateway's identity, or the zero Identity on a public or
-// webhook route, which names nobody and holds no role.
+// webhook route, which names nobody and holds no role. Its tenant is the
+// team the kit verified (package verified) and never the Tenant field the
+// context's identity carries: gateway.WithIdentity is public, so that field
+// can be set to anything. An identity that names a tenant the context has
+// not verified, or one that is not a tenant identifier, names no team, and
+// so it can never match a row stored under a team.
 func identity(ctx context.Context) gateway.Identity {
 	id, _ := gateway.From(ctx)
-	// The router admits only a valid tenant. One set any other way that is
-	// not a tenant identifier names no tenant, so it can never match a row
-	// stored under a value the gateway would never sign.
-	if id.Tenant != "" && !gateway.ValidTenant(id.Tenant) {
+	team, ok := verified.Team(ctx)
+	switch {
+	case !ok || !gateway.ValidTenant(team):
 		id.Tenant = ""
+	case id.Tenant != "" && id.Tenant != team:
+		id.Tenant = ""
+	default:
+		id.Tenant = team
 	}
 	return id
 }

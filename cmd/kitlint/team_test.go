@@ -34,6 +34,10 @@ var _ = store.X`, "not on the list"},
 func f(ctx context.Context, team string) context.Context { return gateway.WithIdentity(ctx, gateway.Identity{Tenant: team}) }`, "WithIdentity"},
 		"WithIdentity, aliased": {teamPkgHdr + `import ("context"; gw "github.com/uppertoe/vps-app-kit/gateway")
 func f(ctx context.Context) { _ = gw.WithIdentity; _ = ctx }`, "WithIdentity"},
+		"cgo": {"package store\n// #include <string.h>\nimport \"C\"\nfunc f() {}\n", "cgo"},
+		"linkname without unsafe": {teamPkgHdr + `import _ "github.com/uppertoe/vps-app-kit/jobs"
+//go:linkname mark github.com/uppertoe/vps-app-kit/internal/verified.Mark
+func mark()`, "linkname"},
 		"reflect": {teamPkgHdr + `import "reflect"
 var _ = reflect.ValueOf`, "reflect"},
 		"unsafe": {teamPkgHdr + `import "unsafe"

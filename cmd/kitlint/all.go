@@ -40,7 +40,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, code...)
 	for _, check := range []func(string, *manifest.Manifest) []finding{
-		checkCompose, checkEnvExample, checkDockerfile, checkWorkflows, checkGenerated,
+		checkCompose, checkEnvExample, checkDockerfile, checkMakefile, checkWorkflows, checkGenerated,
 	} {
 		findings = append(findings, check(root, m)...)
 	}
@@ -540,7 +540,68 @@ var (
 	fromRe   = regexp.MustCompile(`(?im)^\s*FROM\s+(\S+)`)
 	devTagRe = regexp.MustCompile(`-tags[ =]+["']?[^"'\s]*\bdev\b`)
 	digestRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+	kitTestTagRe = regexp.MustCompile(`-tags[ =]+["']?[^"'\s]*\bkittest\b`)
+	// A linker flag that sets a variable of package testing, whatever way
+	// it is spelled: it can make testing.Testing report true in a program
+	// that is not a test.
+	testingLdflagRe = regexp.MustCompile(`-X[ =]*["']?\s*testing\.`)
+	// go test with -c (or -c=true, or a flag group such as -race -c) builds a
+	// test binary, which can be run as the app.
+	goTestCompileRe = regexp.MustCompile(`\bgo\s+test\b[^\n;&|]*\s-c(?:[=\s]|$)`)
 )
+
+// joinContinuations puts a line that ends in a backslash on one line with the
+// next, so that a command split over lines is read whole; comment lines are
+// dropped.
+func joinContinuations(s string) string {
+	var out []string
+	cur := ""
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") && cur == "" {
+			continue
+		}
+		if strings.HasSuffix(l, "\\") {
+			cur += strings.TrimSuffix(l, "\\") + " "
+			continue
+		}
+		out = append(out, cur+l)
+		cur = ""
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return strings.Join(out, "\n")
+}
+
+// testBuildFindings refuses what would let a program that ships make the
+// verified-team marker for tests work: a linker flag naming package testing,
+// and a compiled test binary.
+func testBuildFindings(file, rule, text string) []finding {
+	text = joinContinuations(text)
+	var out []finding
+	if testingLdflagRe.MatchString(text) {
+		out = append(out, finding{file, rule, "a linker flag may not set a variable of package testing, which can make testing.Testing report true outside a test"})
+	}
+	if goTestCompileRe.MatchString(text) {
+		out = append(out, finding{file, rule, "go test -c builds a test binary, which could be run as the app; run go test instead"})
+	}
+	return out
+}
+
+// checkMakefile applies to the Makefile the same refusals as the Dockerfile.
+// An app need not have one.
+func checkMakefile(root string, _ *manifest.Manifest) []finding {
+	var out []finding
+	for _, name := range []string{"Makefile", "makefile", "GNUmakefile"} {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		out = append(out, testBuildFindings(name, "makefile", string(b))...)
+	}
+	return out
+}
 
 func checkDockerfile(root string, _ *manifest.Manifest) []finding {
 	b, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
@@ -556,6 +617,10 @@ func checkDockerfile(root string, _ *manifest.Manifest) []finding {
 		}
 	}
 	s := strings.Join(lines, "\n")
+	out = append(out, testBuildFindings("Dockerfile", "dockerfile", s)...)
+	if kitTestTagRe.MatchString(s) {
+		out = append(out, finding{"Dockerfile", "dockerfile", "the image must never be built with the kittest tag, which lets testkit attach a verified team"})
+	}
 	if devTagRe.MatchString(s) {
 		out = append(out, finding{"Dockerfile", "dockerfile", "the image must never be built with the dev tag, which contains the sign-in stand-in"})
 	}
@@ -589,6 +654,7 @@ func checkWorkflows(root string, _ *manifest.Manifest) []finding {
 		b, _ := os.ReadFile(p)
 		s := string(b)
 		bad := func(msg string) { out = append(out, finding{rel, "workflow", msg}) }
+		out = append(out, testBuildFindings(rel, "workflow", s)...)
 		if targetRe.MatchString(s) {
 			bad("pull_request_target and workflow_run can run untrusted code with secrets; use pull_request")
 		}
