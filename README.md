@@ -1622,6 +1622,14 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Upgrading from v0.29.0
+
+If the performance seeder uses `seed.As`, keep the call in `cmd/seed` and run
+`go run -tags perf,kitseed ./cmd/seed`. Build the server without `kitseed` or
+`kittest`. For a local `dev` build, bind the public listener to loopback. If
+the app also enables the coordinator listener, set
+`KIT_INTERNAL_ADDR=127.0.0.1:8081` so that it listens on loopback too.
+
 ## Upgrading from v0.28
 
 Three things fall to each existing app when it moves to v0.29.0.

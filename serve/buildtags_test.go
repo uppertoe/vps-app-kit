@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"net"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildTags(t *testing.T) {
@@ -61,31 +63,49 @@ func TestRefuseBuild(t *testing.T) {
 	}
 }
 
-// A real binary, not a test, built with the tag refuses to serve, and without
-// it serves (here, until the program stops itself).
-func TestServerBinaryRefusesATestTag(t *testing.T) {
-	run := func(tags string) (string, error) {
-		bin := filepath.Join(t.TempDir(), "serveapp")
-		args := []string{"build", "-o", bin}
-		if tags != "" {
-			args = append(args, "-tags", tags)
-		}
-		cmd := exec.Command("go", append(args, "./serve/testdata/serveapp")...)
-		cmd.Dir = ".."
-		cmd.Env = append(os.Environ(), "GOFLAGS=")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build: %v\n%s", err, out)
-		}
-		out, err := exec.Command(bin).CombinedOutput()
-		return string(out), err
-	}
-	if out, err := run("kitseed"); err == nil || !strings.Contains(out, "will not serve") {
-		t.Errorf("kitseed: %v\n%s", err, out)
-	}
-	if out, err := run("kittest"); err == nil || !strings.Contains(out, "will not serve") {
-		t.Errorf("kittest: %v\n%s", err, out)
-	}
-	if out, err := run(""); err != nil || !strings.Contains(out, "serving") {
-		t.Errorf("no tag: %v\n%s", err, out)
+// Build real executables so the checks read the tags and test status of the
+// program that actually serves. Both listeners are exercised through RunWith.
+func TestServerBinaryBuildTags(t *testing.T) {
+	const loop = "127.0.0.1:0"
+	const wild = "0.0.0.0:0"
+	binDir := t.TempDir()
+	bins := map[string]string{}
+	for _, tc := range []struct {
+		name, tags, public, internal, refusal string
+	}{
+		{"ordinary", "", loop, "", ""},
+		{"seed", "kitseed", loop, "", "will not serve"},
+		{"test", "kittest", loop, "", "will not serve"},
+		{"dev loopback", "dev", loop, loop, ""},
+		{"dev public wildcard", "dev", wild, "", "loopback"},
+		{"dev internal wildcard", "dev", loop, wild, "loopback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := bins[tc.tags]
+			if bin == "" {
+				bin = filepath.Join(binDir, "serveapp-"+tc.tags)
+				cmd := exec.Command("go", "build", "-tags", tc.tags, "-o", bin, "./serve/testdata/serveapp")
+				cmd.Dir = ".."
+				cmd.Env = append(os.Environ(), "GOFLAGS=")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("build: %v\n%s", err, out)
+				}
+				bins[tc.tags] = bin
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, bin, tc.public, tc.internal).CombinedOutput()
+			output := string(out)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(output, tc.refusal) || strings.Contains(output, "HTTP 204") {
+					t.Fatalf("wanted refusal %q before serving HTTP, got %v\n%s", tc.refusal, err, out)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(output, "public HTTP 204") ||
+				(tc.internal != "" && !strings.Contains(output, "internal HTTP 204")) {
+				t.Fatalf("wanted HTTP responses, got %v\n%s", err, out)
+			}
+		})
 	}
 }

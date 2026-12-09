@@ -56,6 +56,11 @@ func checkSeedAs(root string, _ *manifest.Manifest) []finding {
 				if im.Name != nil {
 					name = im.Name.Name
 				}
+				if name == "." {
+					pos := fset.Position(im.Pos())
+					out = append(out, finding{pos.String(), "seed-as", "a dot import of the seed package hides references to seed.As; import it by name"})
+					continue
+				}
 				names[name] = true
 			}
 		}

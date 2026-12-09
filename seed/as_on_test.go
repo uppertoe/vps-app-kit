@@ -110,10 +110,23 @@ func TestAsSeedsAFilesApp(t *testing.T) {
 	}
 }
 
-// The old field name still names the team.
-func TestAsReadsTheOldTenantField(t *testing.T) {
-	ctx := seed.As(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}, Tenant: "ws-a"}) // retired-term-ok: deprecated alias
-	if team, ok := verified.Team(ctx); !ok || team != "ws-a" {
-		t.Errorf("team %q, %v", team, ok)
+func TestAsUsesTheGatewayTeam(t *testing.T) {
+	for _, tc := range []struct {
+		name, team, old, want string
+	}{
+		{"empty", "", "", ""},
+		{"current only", "ws-a", "", "ws-a"},
+		{"old only", "", "ws-a", "ws-a"},
+		{"agree", "ws-a", "ws-a", "ws-a"},
+		{"conflict", "ws-a", "ws-b", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := seed.As(context.Background(), gateway.Identity{Team: tc.team, Tenant: tc.old}) // retired-term-ok: deprecated alias
+			id, present := gateway.From(ctx)
+			team, marked := verified.Team(ctx)
+			if !present || !marked || id.Team != tc.want || team != tc.want {
+				t.Errorf("gateway team %q (present %t), verified team %q (marked %t), want %q", id.Team, present, team, marked, tc.want)
+			}
+		})
 	}
 }
