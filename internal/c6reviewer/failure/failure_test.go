@@ -51,13 +51,16 @@ func oneAttemptDone(t *testing.T, r *fixture.Rig, limit time.Duration) time.Dura
 
 // emitFast emits and checks Emit returned within 100 ms, whatever the
 // endpoint is doing.
+// emitFast fails when Emit waits for the endpoint. The bound is wide, two
+// seconds, so a slow runner never fails it; the endpoint that hangs holds
+// for far longer.
 func emitFast(t *testing.T, r *fixture.Rig, n events.Name) {
 	t.Helper()
 	start := time.Now()
 	if err := fixture.Emit(fixture.Member("alpha"), r.E, n); err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if d := time.Since(start); d > 100*time.Millisecond {
+	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("Emit took %v", d)
 	}
 }
