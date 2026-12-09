@@ -26,14 +26,33 @@ type key struct{}
 // Mark returns ctx carrying team as verified. An empty team is a
 // verified absence: the context names no team.
 func Mark(ctx context.Context, team string) context.Context {
-	return context.WithValue(ctx, key{}, team)
+	return context.WithValue(ctx, key{}, &mark{team: team})
+}
+
+// mark holds the verified team. It is a pointer so that each Mark has an
+// identity that Token can report.
+type mark struct{ team string }
+
+// Token identifies the Mark that ctx descends from: every context derived
+// from one Mark returns the same token, and a new Mark returns another. It is
+// nil when nothing marked ctx. The team stores use it to see that a call
+// already holds a handle for this request or job.
+func Token(ctx context.Context) any {
+	m, ok := ctx.Value(key{}).(*mark)
+	if !ok {
+		return nil
+	}
+	return m
 }
 
 // Team returns the verified team. ok is false when nothing verified one
 // was attached, and the team is "" when the context verifiably names none.
 func Team(ctx context.Context) (team string, ok bool) {
-	t, ok := ctx.Value(key{}).(string)
-	return t, ok
+	m, ok := ctx.Value(key{}).(*mark)
+	if !ok {
+		return "", false
+	}
+	return m.team, true
 }
 
 type personKey struct{}

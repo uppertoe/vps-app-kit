@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,14 +56,28 @@ var (
 	// ErrBusy means every handle that the caller may use was in use for
 	// longer than Options.Wait.
 	ErrBusy = errors.New("teamstore: every handle was busy")
+	// ErrNested means the request or job already holds its team's handle:
+	// Tx or Read was called from inside another Tx or Read. A team's file has
+	// one connection, so the inner call would wait for ever. Do the inner work
+	// with the transaction or Reader the outer call gave you.
+	ErrNested = errors.New("teamstore: Tx or Read was called inside another Tx or Read of the same request or job; use the transaction or Reader that the outer call gave you")
+	// ErrJobCreate means a job asked for its team's file to be created. Only
+	// the router creates a file, from a verified request.
+	ErrJobCreate = errors.New("teamstore: a job cannot create a team's file")
+	// ErrNotRegular means the team's folder or file is a link or something
+	// other than a plain folder and file.
+	ErrNotRegular = errors.New("teamstore: the team's folder or file is not a plain folder and file")
 	// ErrClosed means the store has been closed.
 	ErrClosed = errors.New("teamstore: the store is closed")
 )
 
 // Options configure a Store.
 type Options struct {
-	// Dir holds one folder for each team. It is made if it is missing.
-	Dir string
+	// DataDir is the app's data directory. The team folders are under its
+	// teams folder, <DataDir>/teams, which is fixed so that no team's name
+	// can collide with anything else kept in the data directory. It is made
+	// if it is missing.
+	DataDir string
 	// Migrations holds the team migrations, numbered as sqlitex.Migrate
 	// reads them. Nil means none.
 	Migrations fs.FS
@@ -87,7 +102,8 @@ type Options struct {
 
 // Store opens, caches and closes the team files in one folder.
 type Store struct {
-	o Options
+	o   Options
+	dir string
 
 	mu      sync.Mutex
 	handles map[string]*handle
@@ -95,8 +111,10 @@ type Store struct {
 	broken  map[string]broken
 	changed chan struct{}
 	closed  bool
-	stop    chan struct{}
-	done    chan struct{}
+	// inCall holds the token of each request or job that holds a handle.
+	inCall map[any]struct{}
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 type handle struct {
@@ -121,8 +139,8 @@ type broken struct {
 
 // New returns a Store over opts.Dir and starts the closer of idle handles.
 func New(o Options) (*Store, error) {
-	if o.Dir == "" {
-		return nil, errors.New("teamstore: Options.Dir is empty")
+	if o.DataDir == "" {
+		return nil, errors.New("teamstore: Options.DataDir is empty")
 	}
 	if o.OpenMax <= 0 {
 		o.OpenMax = 16
@@ -143,10 +161,11 @@ func New(o Options) (*Store, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+	dir := filepath.Join(o.DataDir, TeamsFolder)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Store{o: o, handles: map[string]*handle{}, opening: map[string]*opening{}, broken: map[string]broken{},
+	s := &Store{o: o, dir: dir, inCall: map[any]struct{}{}, handles: map[string]*handle{}, opening: map[string]*opening{}, broken: map[string]broken{},
 		changed: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 	go s.closeIdle()
 	return s, nil
@@ -185,16 +204,16 @@ func (s *Store) Open() int {
 // Teams lists the teams that have a file, sorted. It reads the folder and
 // opens nothing, and it names no record.
 func (s *Store) Teams() ([]string, error) {
-	ents, err := os.ReadDir(s.o.Dir)
+	ents, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, e := range ents {
-		if !e.IsDir() || !gateway.ValidTeam(e.Name()) {
+		if e.Type()&fs.ModeSymlink != 0 || !e.IsDir() || !gateway.ValidTeam(e.Name()) {
 			continue
 		}
-		if st, err := os.Stat(filepath.Join(s.o.Dir, e.Name(), fileName)); err == nil && st.Mode().IsRegular() {
+		if st, err := os.Lstat(filepath.Join(s.dir, e.Name(), fileName)); err == nil && st.Mode().IsRegular() {
 			out = append(out, e.Name())
 		}
 	}
@@ -202,7 +221,11 @@ func (s *Store) Teams() ([]string, error) {
 	return out, nil
 }
 
-const fileName = "team.db"
+// TeamsFolder is the folder in the data directory that holds the team folders.
+const (
+	TeamsFolder = "teams"
+	fileName    = "team.db"
+)
 
 // Reader is the part of a handle that a read-only function uses. It is not
 // the *sql.DB, so it cannot be kept or asked for another connection.
@@ -255,6 +278,9 @@ func (s *Store) Read(ctx context.Context, fn func(Reader) error) error {
 // file. A job never calls it, so a job whose team has gone fails with
 // ErrNoFile and does not bring the file back.
 func (s *Store) Ensure(ctx context.Context) error {
+	if verified.IsJob(ctx) {
+		return ErrJobCreate
+	}
 	_, release, err := s.acquire(ctx, true)
 	if err != nil {
 		return err
@@ -326,13 +352,25 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 		return nil, nil, ErrNoTeam
 	}
 	job := verified.IsJob(ctx)
-	timer := time.NewTimer(s.o.Wait)
-	defer timer.Stop()
+	token := verified.Token(ctx)
+	// A request waits a short while and is then refused. A job waits for its
+	// share of the handles for as long as its context lives, since failing it
+	// would only queue it again.
+	var timeout <-chan time.Time
+	if !job {
+		timer := time.NewTimer(s.o.Wait)
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	for {
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
 			return nil, nil, ErrClosed
+		}
+		if _, nested := s.inCall[token]; nested {
+			s.mu.Unlock()
+			return nil, nil, ErrNested
 		}
 		if b, bad := s.broken[team]; bad {
 			if time.Now().Before(b.until) {
@@ -348,20 +386,26 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 			if job && h.jobLease == 0 && s.jobHeld() >= s.o.JobMax {
 				break // wait for a job to let go
 			}
-			s.lease(h, job)
+			s.lease(h, job, token)
 			s.mu.Unlock()
-			return h, s.releaser(h, job), nil
+			return h, s.releaser(h, job, token), nil
 		case s.opening[team] != nil:
 			wait = s.opening[team].done
 		case job && s.jobHeld() >= s.o.JobMax:
 			// wait for a job to let go
 		default:
-			if len(s.handles)+len(s.opening) >= s.o.OpenMax && !s.evictOne() {
-				break // every handle is in use
+			var victim *handle
+			if len(s.handles)+len(s.opening) >= s.o.OpenMax {
+				if victim = s.evictOne(); victim == nil {
+					break // every handle is in use
+				}
 			}
 			op := &opening{job: job, done: make(chan struct{})}
 			s.opening[team] = op
 			s.mu.Unlock()
+			if victim != nil {
+				_ = victim.db.Close() // outside the lock: closing checkpoints the WAL
+			}
 			h, err := s.openFile(ctx, team, create)
 			s.mu.Lock()
 			delete(s.opening, team)
@@ -381,15 +425,15 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 				return nil, nil, ErrClosed
 			}
 			s.handles[team] = h
-			s.lease(h, job)
+			s.lease(h, job, token)
 			s.broadcast()
 			s.mu.Unlock()
-			return h, s.releaser(h, job), nil
+			return h, s.releaser(h, job, token), nil
 		}
 		s.mu.Unlock()
 		select {
 		case <-wait:
-		case <-timer.C:
+		case <-timeout:
 			return nil, nil, ErrBusy
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
@@ -397,7 +441,10 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 	}
 }
 
-func (s *Store) lease(h *handle, job bool) {
+func (s *Store) lease(h *handle, job bool, token any) {
+	if token != nil {
+		s.inCall[token] = struct{}{}
+	}
 	if job {
 		h.jobLease++
 	} else {
@@ -406,11 +453,12 @@ func (s *Store) lease(h *handle, job bool) {
 	h.last = time.Now()
 }
 
-func (s *Store) releaser(h *handle, job bool) func() {
+func (s *Store) releaser(h *handle, job bool, token any) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			s.mu.Lock()
+			delete(s.inCall, token)
 			if job {
 				h.jobLease--
 			} else {
@@ -423,21 +471,20 @@ func (s *Store) releaser(h *handle, job bool) func() {
 	}
 }
 
-// evictOne closes the least recently used handle that nothing holds, and
-// reports whether it found one. The caller holds s.mu.
-func (s *Store) evictOne() bool {
+// evictOne removes the least recently used handle that nothing holds and
+// returns it for the caller to close once s.mu is released, or nil when every
+// handle is in use. The caller holds s.mu.
+func (s *Store) evictOne() *handle {
 	var lru *handle
 	for _, h := range s.handles {
 		if h.idle() && (lru == nil || h.last.Before(lru.last)) {
 			lru = h
 		}
 	}
-	if lru == nil {
-		return false
+	if lru != nil {
+		delete(s.handles, lru.team)
 	}
-	delete(s.handles, lru.team)
-	_ = lru.db.Close()
-	return true
+	return lru
 }
 
 // closeIdle closes each handle that has gone unused for Options.Idle.
@@ -458,14 +505,18 @@ func (s *Store) closeIdle() {
 
 func (s *Store) closeIdleBefore(cut time.Time) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var shut []*handle
 	for team, h := range s.handles {
 		if h.idle() && h.last.Before(cut) {
 			delete(s.handles, team)
-			_ = h.db.Close()
+			shut = append(shut, h)
 		}
 	}
 	s.broadcast()
+	s.mu.Unlock()
+	for _, h := range shut {
+		_ = h.db.Close()
+	}
 }
 
 var errMigrate = errors.New("migrate")
@@ -473,21 +524,48 @@ var errMigrate = errors.New("migrate")
 // openFile opens, identifies and migrates the team's file, creating it only
 // when create is set.
 func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle, error) {
-	path := filepath.Join(s.o.Dir, team, fileName)
-	if st, err := os.Stat(path); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
+	folder := filepath.Join(s.dir, team)
+	path := filepath.Join(folder, fileName)
+	// A link in either place could point at another database, such as the
+	// app's own, which a file named for a team would then adopt.
+	switch st, err := os.Lstat(folder); {
+	case err == nil && !st.IsDir():
+		return nil, fmt.Errorf("%w: %s", ErrNotRegular, folder)
+	case errors.Is(err, fs.ErrNotExist):
 		if !create {
 			return nil, ErrNoFile
 		}
-	} else if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("teamstore: %s is not a regular file", path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := os.Mkdir(folder, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	case err != nil:
 		return nil, err
 	}
-	db, err := sqlitex.OpenWith(path, func(d driver.Driver) driver.Driver { return guardDriver{d} })
+	switch st, err := os.Lstat(path); {
+	case err == nil && !st.Mode().IsRegular():
+		return nil, fmt.Errorf("%w: %s", ErrNotRegular, path)
+	case errors.Is(err, fs.ErrNotExist):
+		if !create {
+			return nil, ErrNoFile
+		}
+	case err != nil:
+		return nil, err
+	}
+	var db *sql.DB
+	var err error
+	// Two processes making the same new file at once (the old and the new
+	// release in a deploy) can find it locked while one switches it to WAL.
+	for try := 0; try < 10; try++ {
+		db, err = sqlitex.OpenWith(path, func(d driver.Driver) driver.Driver { return guardDriver{d} })
+		if err == nil || !strings.Contains(err.Error(), "database is locked") {
+			break
+		}
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -505,21 +583,44 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 }
 
 // identify writes the team's name into a new file and refuses a file that
-// names another team.
+// names another team, or more than one. It runs in one immediate transaction,
+// so that two processes opening a new file cannot both write a name.
 func (s *Store) identify(ctx context.Context, db *sql.DB, team string) error {
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS kit_team (
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS kit_team (
 		team TEXT PRIMARY KEY, created_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
-	var got string
-	switch err := db.QueryRowContext(ctx, `SELECT team FROM kit_team`).Scan(&got); {
-	case errors.Is(err, sql.ErrNoRows):
-		_, err := db.ExecContext(ctx, `INSERT INTO kit_team(team, created_at) VALUES (?, ?)`, team, time.Now().UTC().Format(time.RFC3339))
+	rows, err := tx.QueryContext(ctx, `SELECT team FROM kit_team`)
+	if err != nil {
 		return err
-	case err != nil:
-		return err
-	case got != team:
-		return fmt.Errorf("%w: %q holds %q", ErrWrongTeam, team, got)
 	}
-	return nil
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	switch {
+	case len(names) > 1:
+		return fmt.Errorf("%w: %q holds %d team names", ErrWrongTeam, team, len(names))
+	case len(names) == 1 && names[0] != team:
+		return fmt.Errorf("%w: %q holds %q", ErrWrongTeam, team, names[0])
+	case len(names) == 0:
+		if _, err := tx.ExecContext(ctx, `INSERT INTO kit_team(team, created_at) VALUES (?, ?)`, team, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

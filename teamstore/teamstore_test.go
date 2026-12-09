@@ -22,7 +22,7 @@ var base = fstest.MapFS{
 
 func newStore(t *testing.T, mut func(*Options)) *Store {
 	t.Helper()
-	o := Options{Dir: filepath.Join(t.TempDir(), "teams"), Migrations: base, Wait: 100 * time.Millisecond}
+	o := Options{DataDir: t.TempDir(), Migrations: base, Wait: 100 * time.Millisecond}
 	if mut != nil {
 		mut(&o)
 	}
@@ -89,11 +89,11 @@ func TestNoVerifiedTeamNoHandle(t *testing.T) {
 		if err := s.Read(ctx, func(Reader) error { return nil }); !errors.Is(err, ErrNoTeam) {
 			t.Errorf("%s: Read %v, want ErrNoTeam", name, err)
 		}
-		if err := s.Ensure(ctx); !errors.Is(err, ErrNoTeam) {
+		if err := s.Ensure(ctx); !errors.Is(err, ErrNoTeam) && !errors.Is(err, ErrJobCreate) {
 			t.Errorf("%s: Ensure %v, want ErrNoTeam", name, err)
 		}
 	}
-	if ents, _ := os.ReadDir(s.o.Dir); len(ents) != 0 {
+	if ents, _ := os.ReadDir(s.dir); len(ents) != 0 {
 		t.Errorf("a refused call left %d entries in the folder", len(ents))
 	}
 }
@@ -109,7 +109,7 @@ func TestOnlyEnsureCreatesAFile(t *testing.T) {
 	if err := s.Ensure(as("north")); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(s.o.Dir, "north", "team.db")
+	path := filepath.Join(s.dir, "north", "team.db")
 	st, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestATeamsFileRefusesToReachAnother(t *testing.T) {
 		}
 		put(t, s, as(team), "secret of "+team)
 	}
-	south := filepath.Join(s.o.Dir, "south", "team.db")
+	south := filepath.Join(s.dir, "south", "team.db")
 	for _, q := range []string{
 		`ATTACH DATABASE '` + south + `' AS other`,
 		`attach '` + south + `' as o`,
@@ -224,15 +224,15 @@ func TestAFileCopiedToAnotherTeamsFolderIsRefused(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(s.o.Dir, "north", "team.db")
+	src := filepath.Join(s.dir, "north", "team.db")
 	b, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(s.o.Dir, "south"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.dir, "south"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.o.Dir, "south", "team.db"), b, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.dir, "south", "team.db"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s2, err := New(s.o)
@@ -249,8 +249,8 @@ func TestAFileCopiedToAnotherTeamsFolderIsRefused(t *testing.T) {
 }
 
 func TestEachFileMigratesOnItsOwn(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "teams")
-	s1 := newStore(t, func(o *Options) { o.Dir = dir })
+	data := t.TempDir()
+	s1 := newStore(t, func(o *Options) { o.DataDir = data })
 	for _, team := range []string{"a", "b", "c"} {
 		if err := s1.Ensure(as(team)); err != nil {
 			t.Fatal(err)
@@ -262,7 +262,7 @@ func TestEachFileMigratesOnItsOwn(t *testing.T) {
 		"0001_notes.sql": base["0001_notes.sql"],
 		"0002_tag.sql":   {Data: []byte(`ALTER TABLE notes ADD COLUMN tag TEXT`)},
 	}
-	s2 := newStore(t, func(o *Options) { o.Dir = dir; o.Migrations = two })
+	s2 := newStore(t, func(o *Options) { o.DataDir = data; o.Migrations = two })
 	if failed := s2.MigrateAll(context.Background()); len(failed) != 0 {
 		t.Fatalf("MigrateAll failed: %v", failed)
 	}
@@ -281,8 +281,9 @@ func TestEachFileMigratesOnItsOwn(t *testing.T) {
 }
 
 func TestOneTeamsFailedMigrationLeavesTheOthers(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "teams")
-	s1 := newStore(t, func(o *Options) { o.Dir = dir })
+	data := t.TempDir()
+	dir := filepath.Join(data, TeamsFolder)
+	s1 := newStore(t, func(o *Options) { o.DataDir = data })
 	for _, team := range []string{"good", "bad"} {
 		if err := s1.Ensure(as(team)); err != nil {
 			t.Fatal(err)
@@ -303,7 +304,7 @@ func TestOneTeamsFailedMigrationLeavesTheOthers(t *testing.T) {
 		"0001_notes.sql": base["0001_notes.sql"],
 		"0002_tag.sql":   {Data: []byte(`ALTER TABLE notes ADD COLUMN tag TEXT`)},
 	}
-	s := newStore(t, func(o *Options) { o.Dir = dir; o.Migrations = mig; o.Retry = 50 * time.Millisecond })
+	s := newStore(t, func(o *Options) { o.DataDir = data; o.Migrations = mig; o.Retry = 50 * time.Millisecond })
 	failed := s.MigrateAll(context.Background())
 	if len(failed) != 1 || failed["bad"] == nil {
 		t.Fatalf("MigrateAll failed %v, want only bad", failed)
@@ -391,10 +392,13 @@ func TestJobsHoldOnlyTheirShareOfTheHandles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A third job waits, however many handles are free.
-	if err := s.Read(asJob("c"), func(Reader) error { return nil }); !errors.Is(err, ErrBusy) {
-		t.Errorf("a third job: %v, want ErrBusy", err)
+	// A third job waits for as long as its context lives, however many
+	// handles are free, and is not failed with ErrBusy.
+	wctx, cancel := context.WithTimeout(asJob("c"), 250*time.Millisecond)
+	if err := s.Read(wctx, func(Reader) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a third job: %v, want it to wait until its context ended", err)
 	}
+	cancel()
 	// Requests keep the rest, for the teams the jobs hold and for others.
 	for _, team := range []string{"a", "c", "d"} {
 		if err := s.Read(as(team), func(Reader) error { return nil }); err != nil {
@@ -511,7 +515,7 @@ func TestTeamsIgnoresStrays(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"Upper/team.db", "empty/", "file"} {
-		full := filepath.Join(s.o.Dir, p)
+		full := filepath.Join(s.dir, p)
 		if strings.HasSuffix(p, "/") {
 			os.MkdirAll(full, 0o700)
 		} else {
@@ -542,5 +546,176 @@ func TestNewID(t *testing.T) {
 			t.Fatalf("time part went backwards: %q after %q", id[:10], prev)
 		}
 		prev = id[:10]
+	}
+}
+
+func TestNestedCallsAreRefusedNotHung(t *testing.T) {
+	s := newStore(t, func(o *Options) { o.Wait = 5 * time.Second })
+	if err := s.Ensure(as("a")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := as("a")
+	derived, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Read inside Tx, with the same context and with one derived from it.
+		for _, c := range []context.Context{ctx, derived} {
+			err := s.Tx(ctx, func(*sql.Tx) error {
+				return s.Read(c, func(Reader) error { return nil })
+			})
+			if !errors.Is(err, ErrNested) || !strings.Contains(err.Error(), "outer call gave you") {
+				t.Errorf("Read inside Tx: %v, want ErrNested saying to use the outer handle", err)
+			}
+			err = s.Read(ctx, func(Reader) error {
+				return s.Tx(c, func(*sql.Tx) error { return nil })
+			})
+			if !errors.Is(err, ErrNested) {
+				t.Errorf("Tx inside Read: %v, want ErrNested", err)
+			}
+		}
+		// Nothing is left held: the store serves the team, and closes it when idle.
+		put(t, s, ctx, "after")
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a nested call hung")
+	}
+	// A different request of the same team is not nested.
+	got, release := make(chan error, 1), make(chan struct{})
+	hold(s, as("a"), got, release)
+	<-got
+	if err := s.Read(as("a"), func(Reader) error { return nil }); err != nil {
+		t.Errorf("a second request while the first holds the handle: %v", err)
+	}
+	close(release)
+}
+
+func TestAJobCannotCreateAFile(t *testing.T) {
+	s := newStore(t, nil)
+	if err := s.Ensure(asJob("ghost")); !errors.Is(err, ErrJobCreate) {
+		t.Fatalf("Ensure from a job: %v, want ErrJobCreate", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "ghost")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a job's Ensure left a folder: %v", err)
+	}
+	if got, _ := s.Teams(); len(got) != 0 {
+		t.Errorf("Teams %v", got)
+	}
+}
+
+func TestTheTeamFolderIsFixedInTheDataDirectory(t *testing.T) {
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "app.db"), []byte("the app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(t, func(o *Options) { o.DataDir = data })
+	// A team may be called snapshot, or anything else the data directory holds.
+	for _, team := range []string{"snapshot", "app"} {
+		if err := s.Ensure(as(team)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(data, "app.db")); string(b) != "the app" {
+		t.Errorf("app.db changed: %q", b)
+	}
+	for _, team := range []string{"snapshot", "app"} {
+		if _, err := os.Stat(filepath.Join(data, TeamsFolder, team, "team.db")); err != nil {
+			t.Errorf("%s: %v", team, err)
+		}
+	}
+	if _, err := New(Options{}); err == nil {
+		t.Error("New accepted no data directory")
+	}
+}
+
+func TestALinkInPlaceOfATeamsFileIsRefused(t *testing.T) {
+	data := t.TempDir()
+	s := newStore(t, func(o *Options) { o.DataDir = data })
+	if err := s.Ensure(as("real")); err != nil {
+		t.Fatal(err)
+	}
+	// A link to another database, such as the app's own, must not be adopted.
+	other := filepath.Join(data, "app.db")
+	db, err := sql.Open("sqlite", "file:"+other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE secrets (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if err := os.MkdirAll(filepath.Join(s.dir, "linked"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(s.dir, "linked", "team.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Read(as("linked"), func(Reader) error { return nil }); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("a linked file: %v, want ErrNotRegular", err)
+	}
+	if err := s.Ensure(as("linked")); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("Ensure on a linked file: %v, want ErrNotRegular", err)
+	}
+	// A link in place of the folder.
+	if err := os.Symlink(filepath.Join(s.dir, "real"), filepath.Join(s.dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Read(as("alias"), func(Reader) error { return nil }); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("a linked folder: %v, want ErrNotRegular", err)
+	}
+	if got, _ := s.Teams(); len(got) != 1 || got[0] != "real" {
+		t.Errorf("Teams %v, want [real]", got)
+	}
+}
+
+func TestAFileNamesExactlyOneTeam(t *testing.T) {
+	s := newStore(t, nil)
+	if err := s.Ensure(as("a")); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.dir, "a", "team.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kit_team(team, created_at) VALUES ('b', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s2, err := New(s.o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if err := s2.Read(as("a"), func(Reader) error { return nil }); !errors.Is(err, ErrWrongTeam) {
+		t.Errorf("a file naming two teams: %v, want ErrWrongTeam", err)
+	}
+}
+
+func TestTwoStoresCreatingOneFileWriteOneName(t *testing.T) {
+	data := t.TempDir()
+	var stores []*Store
+	for range 4 {
+		stores = append(stores, newStore(t, func(o *Options) { o.DataDir = data }))
+	}
+	var wg sync.WaitGroup
+	for _, st := range stores {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := st.Ensure(as("shared")); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	var n int
+	if err := stores[0].Read(as("shared"), func(r Reader) error {
+		return r.QueryRowContext(context.Background(), `SELECT count(*) FROM kit_team`).Scan(&n)
+	}); err != nil || n != 1 {
+		t.Errorf("%d team rows, %v", n, err)
 	}
 }
