@@ -62,6 +62,11 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 		return nil, nil, err
 	}
 	findings = append(findings, tm...)
+	tf, err := checkTeamFiles(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	findings = append(findings, tf...)
 	own, err := checkOwnership(root, m)
 	if err != nil {
 		return nil, nil, err
