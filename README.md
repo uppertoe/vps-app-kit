@@ -167,7 +167,7 @@ data_class: personal
 
 An app that leaves `site` out, or writes `site: true`, is unchanged: it needs a
 `subdomain`, and its `port` defaults to 8080. With `site: false` the manifest
-refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages` and `members`,
+refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages`, `members`, `records`, `tenancy`, `events` and `resources`,
 because nobody can reach the app to use them, and `SiteHost` returns `""`.
 `declaration.Build` accepts a nil router, or one that holds only `/healthz`,
 and refuses any other route. It writes the same fields as for any app, with
