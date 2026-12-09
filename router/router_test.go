@@ -1,3 +1,5 @@
+//lint:file-ignore SA1019 the old name of the setting is read, and tested, until v0.30.0
+
 package router
 
 import (
