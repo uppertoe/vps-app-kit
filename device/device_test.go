@@ -194,7 +194,7 @@ func TestSetupMistakes(t *testing.T) {
 	}
 }
 
-// Made with itsdangerous 2.2.0, as caffeination signs its cookies:
+// Made with itsdangerous 2.2.0, as a Python app signs its cookies:
 // URLSafeSerializer("test-secret-key-32-bytes-long-xx", salt=...).dumps(...).
 const (
 	pySecret   = "test-secret-key-32-bytes-long-xx"

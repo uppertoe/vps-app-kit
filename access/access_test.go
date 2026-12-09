@@ -47,8 +47,8 @@ func TestAllowsMatrix(t *testing.T) {
 }
 
 func TestCaddyLines(t *testing.T) {
-	got := Role("admin").CaddyLines("block-skills", "block-skills:8080", 0)
-	if len(got) != 1 || got[0] != `import role "block-skills" "admin" block-skills:8080` {
+	got := Role("admin").CaddyLines("records-app", "records-app:8080", 0)
+	if len(got) != 1 || got[0] != `import role "records-app" "admin" records-app:8080` {
 		t.Fatalf("got %q", got)
 	}
 }

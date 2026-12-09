@@ -225,7 +225,7 @@ func TestNoRecipientIsRefused(t *testing.T) {
 // refuse it at start-up: see the fromenv tests).
 func TestUnreservedDomainIsRefused(t *testing.T) {
 	for _, d := range []string{
-		"example.com", "demo.example.com", "rch.org.au", "invalid.com", "test.com",
+		"example.com", "demo.example.com", "example.org", "invalid.com", "test.com",
 		"fooinvalid", "footest", "demo.invalid.com", "demo.test.", ".test", "",
 		"demo..test", "*.test", "demo.test:25", "demo test", "demo.local",
 		"demo.internal", "demo.onion", "demo.home.arpa", "demo.teſt",
