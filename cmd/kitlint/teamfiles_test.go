@@ -82,7 +82,7 @@ type S struct{}
 func (s *S) show() { s.store.Visit() }
 func (s *S) routes(rt interface{ HandleFunc(string, any, any) }) { rt.HandleFunc("GET /show", nil, s.show) }
 type St struct{}
-func (st *St) Visit() { st.tx.Tx(nil, nil) }`, "get-writes", "through show through Visit it calls Tx"},
+func (st *St) Visit() { st.tx.Tx(nil, nil) }`, "get-writes", "show through Visit it calls Tx"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := lintTeamFilesApp(t, teamFilesManifest, map[string]string{"internal/x/x.go": c.src})
