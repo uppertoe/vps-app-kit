@@ -253,13 +253,21 @@ func TestALiveJobsLockIsRenewedAndNotTakenOver(t *testing.T) {
 	path := dbPath(t)
 	db := openDB(t, path)
 	// Two queues on two connections, as two containers would have.
-	a := newQueue(t, db, Options{Lock: 90 * time.Millisecond})
-	b := newQueue(t, openDB(t, path), Options{Lock: 90 * time.Millisecond})
+	//
+	// The lock is long enough that a runner starved of CPU for a while still
+	// renews in time: the worker renews at a third of the lock, so a lock
+	// lapses only if the renewal is held up for two thirds of it. That can
+	// happen to any lease, which is why the README tells every handler to be
+	// safe to run twice; in production the lock is a minute, so the renewal
+	// would need to be held up for forty seconds. A lock of 90 ms made this
+	// test fail under load with two suites running side by side.
+	a := newQueue(t, db, Options{Lock: 600 * time.Millisecond})
+	b := newQueue(t, openDB(t, path), Options{Lock: 600 * time.Millisecond})
 	var runs atomic.Int32
 	slow := func(ctx context.Context, _ Job) error {
 		runs.Add(1)
 		select {
-		case <-time.After(500 * time.Millisecond): // over five lock periods
+		case <-time.After(2500 * time.Millisecond): // over four lock periods
 		case <-ctx.Done():
 			return ctx.Err()
 		}
