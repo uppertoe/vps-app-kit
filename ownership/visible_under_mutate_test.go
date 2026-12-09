@@ -13,7 +13,7 @@ import (
 // widened the reach over the whole table but not under the parent; a list
 // through Visible never does.
 func TestMutationReportNamesTheParent(t *testing.T) {
-	p, db := tenantChildSetup(t)
+	p, db := teamChildSetup(t)
 	// Comment 3 is the inconsistent one under request 1; without it, the
 	// parent's key confines the list.
 	if _, err := db.Exec(`DELETE FROM comments WHERE id = 3`); err != nil {
@@ -21,7 +21,7 @@ func TestMutationReportNamesTheParent(t *testing.T) {
 	}
 	report := filepath.Join(t.TempDir(), "report")
 	t.Setenv("KIT_OWNERSHIP_REPORT", report)
-	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:tenant")
+	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:team")
 	g, err := p.Check(as(adminA), "requests", 1, Read)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +30,7 @@ func TestMutationReportNamesTheParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\tfalse\tparent:requests:read\n") {
+	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\tfalse\tparent:requests:read\n") {
 		t.Errorf("the report does not name the parent:\n%s", b)
 	}
 	// The same list through Visible widens.
@@ -38,19 +38,19 @@ func TestMutationReportNamesTheParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\ttrue\n") {
+	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\ttrue\n") {
 		t.Errorf("the report does not show Visible widened:\n%s", b)
 	}
 }
 
-// A child under the granted parent that is in another tenant is reached
-// once the tenant check is off, so the parent's key does not confine it,
+// A child under the granted parent that is in another team is reached
+// once the team check is off, so the parent's key does not confine it,
 // and the report says widened, with no parent.
 func TestMutationReportUnderParentStillWidens(t *testing.T) {
-	p, _ := tenantChildSetup(t)
+	p, _ := teamChildSetup(t)
 	report := filepath.Join(t.TempDir(), "report")
 	t.Setenv("KIT_OWNERSHIP_REPORT", report)
-	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:tenant")
+	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:team")
 	g, err := p.Check(as(adminA), "requests", 1, Read)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestMutationReportUnderParentStillWidens(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\ttenant\tadmin@example.org\ttrue\n") || strings.Contains(string(b), "parent:") {
+	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\ttrue\n") || strings.Contains(string(b), "parent:") {
 		t.Errorf("the report does not show the list widened under its parent:\n%s", b)
 	}
 }

@@ -19,13 +19,14 @@ import (
 	"github.com/uppertoe/vps-app-kit/jobs"
 )
 
-// HeaderTenant carries the sending tenant to the capture listener, which
-// refuses a message whose recipient is not in that tenant (its own registry
-// decides the recipient's tenant; the header is a cross-check). The
+// HeaderTeam carries the sending team to the capture listener, which
+// refuses a message whose recipient is not in that team (its own registry
+// decides the recipient's team; the header is a cross-check). The
 // transport writes it exactly once, from the identity in the context (in a
-// job, the queue's tenant), and omits it when there is no tenant. The name
-// and format are agreed with the gateway's capture transport.
-const HeaderTenant = "X-Backbar-Workspace"
+// job, the queue's team), and omits it when there is no team. The name
+// and format are agreed with the gateway's capture transport, which still
+// calls the team a workspace in the header's name.
+const HeaderTeam = "X-Backbar-Workspace"
 
 // PersonaRe is the shape of a demonstration persona's address, agreed with
 // the gateway: first.last.suffix at the demonstration domain. The capture
@@ -57,7 +58,7 @@ const (
 //     more than one recipient (the listener takes exactly one); at the
 //     demonstration domain, a recipient that is not a persona's address
 //     (PersonaRe); a message over 64 KiB;
-//   - in an app that declares tenancy, a message sent with no tenant.
+//   - in an app that declares teams, a message sent with no team.
 //
 // One bad address refuses the whole message; nothing is dropped silently.
 type Capture struct {
@@ -148,37 +149,37 @@ func checkDomain(d string) error {
 	return nil
 }
 
-// CheckContext is Check with the sending tenant's rule, which needs the
-// context: in an app that declares tenancy, a message with no tenant is
+// CheckContext is Check with the sending team's rule, which needs the
+// context: in an app that declares teams, a message with no team is
 // refused. Mailer.Send calls it in the request.
 func (c Capture) CheckContext(ctx context.Context, m Message) error {
 	if err := c.Check(m); err != nil {
 		return err
 	}
-	_, err := sendingTenant(ctx)
+	_, err := sendingTeam(ctx)
 	return err
 }
 
-// sendingTenant is the tenant to write in HeaderTenant, or a refusal. It is
-// the team the kit verified (package verified), never the Tenant field of an
+// sendingTeam is the team to write in HeaderTeam, or a refusal. It is
+// the team the kit verified (package verified), never the Team field of an
 // identity a caller built with gateway.WithIdentity. An identity that names a
-// tenant the context has not verified names no team.
-func sendingTenant(ctx context.Context) (string, error) {
-	return sendingTenantIn(ctx, gateway.TenancyRequired())
+// team the context has not verified names no team.
+func sendingTeam(ctx context.Context) (string, error) {
+	return sendingTeamIn(ctx, gateway.TeamsRequired())
 }
 
-// sendingTenantIn is sendingTenant for an app that does or does not declare
-// tenancy.
-func sendingTenantIn(ctx context.Context, tenancy bool) (string, error) {
+// sendingTeamIn is sendingTeam for an app that does or does not declare
+// teams.
+func sendingTeamIn(ctx context.Context, teams bool) (string, error) {
 	team, _ := verified.Team(ctx)
-	if id, ok := gateway.From(ctx); ok && id.Tenant != "" && id.Tenant != team {
+	if id, ok := gateway.From(ctx); ok && id.Team != "" && id.Team != team {
 		team = ""
 	}
-	if team != "" && !gateway.ValidTenant(team) {
-		return "", refuse("the tenant is not a tenant identifier")
+	if team != "" && !gateway.ValidTeam(team) {
+		return "", refuse("the team is not a team identifier")
 	}
-	if team == "" && tenancy {
-		return "", refuse("the app declares tenancy, and the message is sent with no verified team")
+	if team == "" && teams {
+		return "", refuse("the app declares teams, and the message is sent with no verified team")
 	}
 	return team, nil
 }
@@ -242,12 +243,12 @@ func (c Capture) checkAddress(a mail.Address) error {
 	return nil
 }
 
-// Send renders the message, adds the tenant header and sends it.
+// Send renders the message, adds the team header and sends it.
 func (c Capture) Send(ctx context.Context, m Message) error {
 	if err := c.Check(m); err != nil {
 		return err
 	}
-	tenant, err := sendingTenant(ctx)
+	team, err := sendingTeam(ctx)
 	if err != nil {
 		return err
 	}
@@ -264,8 +265,8 @@ func (c Capture) Send(ctx context.Context, m Message) error {
 	if err != nil {
 		return err
 	}
-	if tenant != "" {
-		body = append([]byte(HeaderTenant+": "+tenant+"\r\n"), body...)
+	if team != "" {
+		body = append([]byte(HeaderTeam+": "+team+"\r\n"), body...)
 	}
 	dial := c.Dial
 	if dial == nil {

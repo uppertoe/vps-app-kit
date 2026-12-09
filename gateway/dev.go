@@ -59,17 +59,17 @@ func devIdentity(r *http.Request) (Identity, bool) {
 		return Identity{}, false
 	}
 	email, rest, _ := strings.Cut(v, "|")
-	roles, tenant, _ := strings.Cut(rest, "|")
+	roles, team, _ := strings.Cut(rest, "|")
 	email = strings.ToLower(strings.TrimSpace(email))
 	id, err := parse(email, email, roles)
 	if err != nil {
 		return Identity{}, false
 	}
-	if tenant = strings.TrimSpace(tenant); tenant != "" {
-		if !ValidTenant(tenant) {
+	if team = strings.TrimSpace(team); team != "" {
+		if !ValidTeam(team) {
 			return Identity{}, false
 		}
-		id.Tenant = tenant
+		id.Team = team
 	}
 	id.Dev = true
 	if n := devName(r); n != "" && id.Named() {
@@ -89,8 +89,8 @@ var devPage = template.Must(template.New("dev").Parse(`<!doctype html>
 <p>If this is left empty, the app shows the email address.</p>
 <p><label>Remote-Roles <input name="roles" value="user"></label></p>
 <p>The roles this person holds in the app, separated by commas, such as user or user,admin. Leave the email empty for a request admitted by a network, with nobody signed in.</p>
-<p><label>Remote-Tenant <input name="tenant" value=""></label></p>
-<p>The tenant this person acts in, for an app whose app.yaml declares tenancy, such as tenant-a. Leave it empty for none.</p>
+<p><label>Remote-Tenant <input name="team" value=""></label></p>
+<p>The team this person acts in, for an app whose app.yaml declares teams, such as team-a. Leave it empty for none.</p>
 <p><button>Continue</button></p>
 </form>
 <form method="post" action="/dev/identity"><input type="hidden" name="clear" value="1"><button>Sign out</button></form>`))
@@ -104,7 +104,7 @@ var DevHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *ht
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("roles")) + "|" + strings.TrimSpace(r.FormValue("tenant"))
+		v := strings.TrimSpace(r.FormValue("email")) + "|" + strings.TrimSpace(r.FormValue("roles")) + "|" + strings.TrimSpace(r.FormValue("team"))
 		http.SetCookie(w, &http.Cookie{Name: devCookie, Value: url.QueryEscape(v), Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 
 		http.SetCookie(w, &http.Cookie{Name: devNameCookie, Value: url.QueryEscape(strings.TrimSpace(r.FormValue("name"))), Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})

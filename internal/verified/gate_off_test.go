@@ -17,7 +17,7 @@ func TestMarkForTestMarksNothingWithoutTheTag(t *testing.T) {
 	}
 	ctx := context.Background()
 	if got := MarkForTest(ctx, "", "", nil); got != ctx {
-		t.Fatal("an empty tenant must leave the context alone")
+		t.Fatal("an empty team must leave the context alone")
 	}
 	defer func() {
 		if recover() == nil {

@@ -100,7 +100,9 @@ var headers = map[string]string{
 	"anonymous": Anonymous, "not signed in": Anonymous, "a visitor": Anonymous, "visitor": Anonymous,
 	"network": Network, "the network": Network, "organisation's network": Network, "on the network": Network,
 	"card": Card, "break-glass card": Card, "a break-glass card": Card,
-	"outsider": Outsider, "another tenant": Outsider, "administrator in another tenant": Outsider,
+	"outsider": Outsider, "another team": Outsider, "administrator in another team": Outsider,
+	// The retired names, still read from an app's access matrix.
+	"another tenant": Outsider, "administrator in another tenant": Outsider,
 	"another workspace": Outsider, "administrator in another workspace": Outsider,
 }
 
@@ -228,7 +230,7 @@ func ParseMatrix(src string) (*Matrix, error) {
 					continue
 				}
 				if cols[j] == Outsider && v != No {
-					bad(n, "the Another tenant cell of `%s` reads %q; it must read no, because no page reaches another tenant's records (the only way across is ownership.Unrestricted, whose reason is published)", row.ID, c)
+					bad(n, "the Another team cell of `%s` reads %q; it must read no, because no page reaches another team's records (the only way across is ownership.Unrestricted, whose reason is published)", row.ID, c)
 					continue
 				}
 				row.Cells[cols[j]] = v

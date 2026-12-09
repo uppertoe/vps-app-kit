@@ -83,15 +83,25 @@ type Manifest struct {
 	// it, and kitlint warns on SQL that names one of these tables outside a
 	// checked function.
 	Records []Record `yaml:"records"`
-	// Tenancy, when set, keeps every table under records apart for each
-	// tenant, such as a workspace: each table names the column that holds
-	// its tenant, and package ownership adds that column's condition to
-	// every check, list, count and export. The tenant comes only from the
-	// gateway (gateway.Identity.Tenant).
-	Tenancy *Tenancy `yaml:"tenancy"`
+	// Teams, when set, keeps every table under records apart for each
+	// team, such as a team: each table names the column that holds
+	// its team, and package ownership adds that column's condition to
+	// every check, list, count and export. The team comes only from the
+	// gateway (gateway.Identity.Team).
+	Teams *Teams `yaml:"teams"`
+	// Tenancy is the key that Teams replaces. Parse accepts it, moves it to
+	// Teams, and sets both, so that code reading either sees the same value;
+	// it lists the key in Deprecated.
+	//
+	// Deprecated: use Teams and the teams key. Removed in v0.30.0.
+	Tenancy *Teams `yaml:"tenancy"`
+	// Deprecated lists the retired app.yaml keys that Parse found and moved
+	// to their new names, such as "tenancy" for teams, so that kitlint can
+	// warn about each. It is empty for a manifest that uses the new names.
+	Deprecated []string `yaml:"-"`
 	// Events lists the noticeboard events the app may emit (package
-	// events), from the kit's fixed vocabulary. It needs tenancy, since
-	// every event belongs to a tenant.
+	// events), from the kit's fixed vocabulary. It needs teams, since
+	// every event belongs to a team.
 	Events []string `yaml:"events"`
 	// Resources maps a resource key to the fixed words a noticeboard line
 	// may name it by, such as dinghy: a dinghy. An event names a resource
@@ -99,9 +109,9 @@ type Manifest struct {
 	Resources map[string]string `yaml:"resources"`
 }
 
-// Tenancy declares that the app keeps its records apart for each tenant.
-type Tenancy struct {
-	// Label names one tenant in plain words, such as "Workspace", for the
+// Teams declares that the app keeps its records apart for each team.
+type Teams struct {
+	// Label names one team in plain words, such as "Team", for the
 	// generated records page.
 	Label string `yaml:"label"`
 }
@@ -174,15 +184,20 @@ type Record struct {
 	// Parent is the column holding the key of the parent record, required
 	// with ChildOf.
 	Parent string `yaml:"parent"`
-	// Tenant is the column holding the tenant a record belongs to. It is
-	// required on every table when the app declares tenancy, and refused
+	// Team is the column holding the team a record belongs to. It is
+	// required on every table when the app declares teams, and refused
 	// otherwise.
+	Team string `yaml:"team"`
+	// Tenant is the key that Team replaces. Parse accepts it, moves it to
+	// Team, and sets both.
+	//
+	// Deprecated: use Team and the team key. Removed in v0.30.0.
 	Tenant string `yaml:"tenant"`
-	// Baseline makes the rows whose tenant column is NULL a shared
-	// baseline: every tenant may read them, under the read mode, and
-	// nobody may change them through a grant. Seed data that every tenant
+	// Baseline makes the rows whose team column is NULL a shared
+	// baseline: every team may read them, under the read mode, and
+	// nobody may change them through a grant. Seed data that every team
 	// starts from, such as the resources a booking app offers, is such a
-	// baseline. Optional; needs Tenant.
+	// baseline. Optional; needs Team.
 	Baseline bool `yaml:"baseline"`
 }
 
@@ -396,6 +411,9 @@ func Parse(b []byte) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("app.yaml: %w", err)
 	}
+	if err := m.moveRetiredKeys(); err != nil {
+		return nil, err
+	}
 	if m.Port == 0 && m.HasSite() {
 		m.Port = 8080
 	}
@@ -425,6 +443,61 @@ func Parse(b []byte) (*Manifest, error) {
 	return &m, m.validate()
 }
 
+// moveRetiredKeys moves the keys that the rename from tenant to team
+// retired, tenancy and a record's tenant, to teams and team, records each in
+// Deprecated, and sets both names so that code written for either reads the
+// same value. A manifest that holds a key under both its names is refused.
+func (m *Manifest) moveRetiredKeys() error {
+	if m.Tenancy != nil && m.Teams != nil {
+		return errors.New("app.yaml: teams and tenancy are both declared; tenancy is the old name of teams, so keep teams only")
+	}
+	for i, r := range m.Records {
+		if r.Tenant != "" && r.Team != "" {
+			return fmt.Errorf("app.yaml: records[%d]: team and tenant are both declared; tenant is the old name of team, so keep team only", i)
+		}
+	}
+	return m.Resolve()
+}
+
+// Resolve moves the retired keys, Tenancy and a record's Tenant, to Teams and
+// Team, as Parse does, and sets both names. It is safe to call again, and
+// ownership.New calls it, so a manifest built in Go with the old fields
+// behaves as one parsed from app.yaml. A manifest that holds a key under
+// both names is refused.
+func (m *Manifest) Resolve() error {
+	if m.Tenancy != nil && m.Teams != nil && m.Tenancy != m.Teams && *m.Tenancy != *m.Teams {
+		return errors.New("manifest: Teams and Tenancy differ; Tenancy is the old name of Teams, so set Teams only")
+	}
+	if m.Teams == nil && m.Tenancy != nil {
+		m.Teams = m.Tenancy
+		m.Deprecated = appendOnce(m.Deprecated, "tenancy")
+	}
+	if m.Teams != nil {
+		m.Tenancy = m.Teams
+	}
+	for i := range m.Records {
+		r := &m.Records[i]
+		if r.Tenant != "" && r.Team != "" && r.Tenant != r.Team {
+			return fmt.Errorf("manifest: records[%d]: Team and Tenant differ; Tenant is the old name of Team, so set Team only", i)
+		}
+		if r.Team == "" && r.Tenant != "" {
+			r.Team = r.Tenant
+			m.Deprecated = appendOnce(m.Deprecated, "tenant")
+		}
+		r.Tenant = r.Team
+	}
+	return nil
+}
+
+func appendOnce(l []string, s string) []string {
+	for _, x := range l {
+		if x == s {
+			return l
+		}
+	}
+	return append(l, s)
+}
+
 func (m *Manifest) validate() error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("app.yaml: "+format, a...)) }
@@ -446,16 +519,16 @@ func (m *Manifest) validate() error {
 			what string
 			n    int
 		}{{"webhooks", len(m.Webhooks)}, {"roles", len(m.Roles)}, {"card_pages", len(m.CardPages)}, {"members", len(m.Members)},
-			// Records belong to signed-in people, tenancy comes from the
+			// Records belong to signed-in people, teams comes from the
 			// gateway's identity, and events and their resources need
-			// tenancy, so none has meaning for an app nobody can reach.
+			// teams, so none has meaning for an app nobody can reach.
 			{"records", len(m.Records)}, {"events", len(m.Events)}, {"resources", len(m.Resources)}} {
 			if c.n > 0 {
 				bad("%s must be left out when site is false, because nobody can reach the app to use them", c.what)
 			}
 		}
-		if m.Tenancy != nil {
-			bad("tenancy must be left out when site is false, because the tenant comes from a signed-in person")
+		if m.Teams != nil {
+			bad("teams must be left out when site is false, because the team comes from a signed-in person")
 		}
 	}
 	if strings.TrimSpace(m.Title) == "" {
@@ -554,34 +627,34 @@ func (m *Manifest) validate() error {
 		seenGroup[g] = true
 	}
 	m.validateRecords(bad, seenRole, text)
-	m.validateTenancy(bad)
+	m.validateTeams(bad)
 	m.validateEvents(bad)
 	return errors.Join(errs...)
 }
 
-func (m *Manifest) validateTenancy(bad func(string, ...any)) {
-	if m.Tenancy != nil {
-		if l := strings.TrimSpace(m.Tenancy.Label); l == "" || strings.ContainsAny(l, "|\"{}\r\n") {
-			bad("tenancy.label must name one tenant in plain words, such as Workspace, on one line")
+func (m *Manifest) validateTeams(bad func(string, ...any)) {
+	if m.Teams != nil {
+		if l := strings.TrimSpace(m.Teams.Label); l == "" || strings.ContainsAny(l, "|\"{}\r\n") {
+			bad("teams.label must name one team in plain words, such as Team, on one line")
 		}
 		if len(m.Records) == 0 {
-			bad("tenancy is declared, but records declares no table to keep apart")
+			bad("teams is declared, but records declares no table to keep apart")
 		}
 	}
 	for i, r := range m.Records {
 		where := fmt.Sprintf("records[%d]", i)
 		switch {
-		case m.Tenancy == nil && r.Tenant != "":
-			bad("%s: tenant names a column, but the app declares no tenancy", where)
-		case m.Tenancy == nil && r.Baseline:
-			bad("%s: baseline needs tenancy and a tenant column", where)
-		case m.Tenancy == nil:
-		case r.Tenant == "":
-			bad("%s: the app declares tenancy, so the table must name the column that holds its tenant; a table every tenant shares is read through ownership.Unrestricted, whose reason is published", where)
-		case !SQLiteName.MatchString(r.Tenant):
-			bad("%s: tenant %q must be a lower-case SQLite name", where, r.Tenant)
-		case r.Tenant == r.IDColumn() || r.Tenant == r.Owner || r.Tenant == r.ReadFlag || r.Tenant == r.Parent || r.Tenant == r.RecordedBy:
-			bad("%s: tenant must name its own column, not the id, the owner, the read flag, the parent or recorded_by", where)
+		case m.Teams == nil && r.Team != "":
+			bad("%s: team names a column, but the app declares no teams", where)
+		case m.Teams == nil && r.Baseline:
+			bad("%s: baseline needs teams and a team column", where)
+		case m.Teams == nil:
+		case r.Team == "":
+			bad("%s: the app declares teams, so the table must name the column that holds its team; a table every team shares is read through ownership.Unrestricted, whose reason is published", where)
+		case !SQLiteName.MatchString(r.Team):
+			bad("%s: team %q must be a lower-case SQLite name", where, r.Team)
+		case r.Team == r.IDColumn() || r.Team == r.Owner || r.Team == r.ReadFlag || r.Team == r.Parent || r.Team == r.RecordedBy:
+			bad("%s: team must name its own column, not the id, the owner, the read flag, the parent or recorded_by", where)
 		}
 	}
 }
@@ -604,8 +677,10 @@ func IsKitTable(name string) bool {
 	return false
 }
 
-// Tenanted reports whether the app keeps its records apart for each tenant.
-func (m *Manifest) Tenanted() bool { return m.Tenancy != nil }
+// TeamScoped reports whether the app keeps its records apart for each team.
+// It reads the deprecated Tenancy too, so a manifest built in Go with the old
+// field is still team-scoped and never fails open.
+func (m *Manifest) TeamScoped() bool { return m.Teams != nil || m.Tenancy != nil }
 
 func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bool, text func(string, string)) {
 	cardRole := map[string]bool{}
@@ -896,8 +971,8 @@ func (m *Manifest) validateEvents(bad func(string, ...any)) {
 	if len(m.Events) == 0 {
 		return
 	}
-	if m.Tenancy == nil {
-		bad("events needs tenancy: every noticeboard event belongs to a tenant")
+	if m.Teams == nil {
+		bad("events needs teams: every noticeboard event belongs to a team")
 	}
 	seen := map[string]bool{}
 	for i, e := range m.Events {

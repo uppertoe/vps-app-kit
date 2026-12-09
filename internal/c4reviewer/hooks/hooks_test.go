@@ -1,7 +1,7 @@
 // target: internal/c4reviewer/hooks (package hooks_test)
 //
 // Reviewer tests for C4: hooks registered with ownership.OnExpire, and the
-// job queue's ExpireTenant. OnExpire is package-level in the design, so this
+// job queue's ExpireTeam. OnExpire is package-level in the design, so this
 // binary is the only one that registers hooks for these tests (see
 // fixture.SetHooks).
 package hooks_test
@@ -22,19 +22,19 @@ import (
 var bg = context.Background()
 
 // Hooks run after the transaction commits: a hook that reads the database
-// sees the tenant's rows already gone. With one connection, a hook run
+// sees the team's rows already gone. With one connection, a hook run
 // inside the transaction would wait for it and time out here instead.
 func TestHooksRunAfterCommit(t *testing.T) {
 	p, db := fixture.Setup(t)
 	var seen atomic.Int64
 	seen.Store(-1)
 	var ran atomic.Int32
-	fixture.SetHooks(t, p, func(ctx context.Context, tenant string) error {
+	fixture.SetHooks(t, p, func(ctx context.Context, team string) error {
 		ran.Add(1)
 		qctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		var n int64
-		if err := db.QueryRowContext(qctx, `SELECT count(*) FROM requests WHERE ws = ?`, tenant).Scan(&n); err != nil {
+		if err := db.QueryRowContext(qctx, `SELECT count(*) FROM requests WHERE ws = ?`, team).Scan(&n); err != nil {
 			return err
 		}
 		seen.Store(n)
@@ -47,24 +47,24 @@ func TestHooksRunAfterCommit(t *testing.T) {
 		t.Fatalf("hook ran %d times, want 1", ran.Load())
 	}
 	if seen.Load() != 0 {
-		t.Errorf("the hook saw %d of the tenant's requests; it ran before the commit", seen.Load())
+		t.Errorf("the hook saw %d of the team's requests; it ran before the commit", seen.Load())
 	}
 }
 
-// Each hook receives exactly the tenant expired, and a context carrying no
+// Each hook receives exactly the team expired, and a context carrying no
 // identity: a hook cannot act as anyone.
-func TestHooksReceiveTheTenantAndNoIdentity(t *testing.T) {
+func TestHooksReceiveTheTeamAndNoIdentity(t *testing.T) {
 	p, _ := fixture.Setup(t)
 	var got []string
 	var hadIdentity bool
-	fixture.SetHooks(t, p, func(ctx context.Context, tenant string) error {
-		got = append(got, tenant)
+	fixture.SetHooks(t, p, func(ctx context.Context, team string) error {
+		got = append(got, team)
 		if _, ok := gateway.From(ctx); ok {
 			hadIdentity = true
 		}
 		return nil
 	})
-	ctx := verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-b"}), "ws-b")
+	ctx := verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Team: "ws-b"}), "ws-b")
 	if _, _, err := fixture.Expire(ctx, p, "ws_a"); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestHooksReceiveTheTenantAndNoIdentity(t *testing.T) {
 	}
 }
 
-// Hooks never run when Expire refuses or rolls back: an invalid tenant, a
+// Hooks never run when Expire refuses or rolls back: an invalid team, a
 // failing statement, or Usage.
 func TestHooksDoNotRunWhenNothingWasCommitted(t *testing.T) {
 	p, db := fixture.Setup(t)
@@ -113,7 +113,7 @@ func TestHookErrorIsReturnedAndARepeatRetriesTheHook(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("Expire returned %v, want the hook's error", err)
 	}
-	fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Target)
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
 	_, total, err := fixture.Expire(bg, p, fixture.Target)
 	if err != nil || total != 0 {
 		t.Errorf("repeat: total %d err %v, want 0 and no error", total, err)
@@ -124,7 +124,7 @@ func TestHookErrorIsReturnedAndARepeatRetriesTheHook(t *testing.T) {
 }
 
 // When one registered hook fails, the others still run, so a failing cache
-// hook cannot leave the tenant's jobs behind. (Stricter reading; see
+// hook cannot leave the team's jobs behind. (Stricter reading; see
 // findings.)
 
 func TestEveryHookRunsWhenOneFails(t *testing.T) {

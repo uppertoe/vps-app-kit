@@ -56,13 +56,15 @@ const (
 	HeaderUser  = "Remote-User"
 	HeaderEmail = "Remote-Email"
 	HeaderRoles = "Remote-Roles"
-	// HeaderTenant is never read. The gateway signs the tenant as the
-	// assertion's tenant claim instead, and the router deletes any
+	// HeaderTenant is the name that Interlock gave the team header before
+	// it renamed team. It is never read. The gateway signs the team as the
+	// assertion's team claim instead, and the router deletes any
 	// Remote-Tenant a request carries on every route, so a copy sent by a
-	// client, or left empty by a proxy, can never name a tenant.
+	// client, or left empty by a proxy, can never name a team.
 	HeaderTenant = "Remote-Tenant"
-	// HeaderTeam is Remote-Tenant under Interlock's new name for it, and is
-	// treated the same way: never read, and deleted on every route.
+	// HeaderTeam is the same header under the name that Interlock's rename
+	// gave it, and is treated the same way. Interlock sends no team header
+	// at all, so the name is never read and is deleted on every route.
 	HeaderTeam = "Remote-Team"
 	// HeaderGroups is the header older gateways sent. The current gateway
 	// sends it empty; it is deleted on public routes and never read.
@@ -73,20 +75,20 @@ const (
 // it.
 var RoleNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// TenantRe is the shape of a tenant identifier: an opaque lower-case name
+// TeamRe is the shape of a team identifier: an opaque lower-case name
 // the gateway assigns, never one a person types. It begins with a letter,
 // so that no identifier can be read as a number: a column with numeric
-// affinity would store "100", "0100" and "1e2" as the same value. ValidTenant
+// affinity would store "100", "0100" and "1e2" as the same value. ValidTeam
 // also refuses the words SQLite may read as a number.
-var TenantRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+var TeamRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
-// ValidTenant reports whether s is a tenant identifier.
-func ValidTenant(s string) bool {
+// ValidTeam reports whether s is a team identifier.
+func ValidTeam(s string) bool {
 	switch s {
 	case "inf", "infinity", "nan":
 		return false
 	}
-	return TenantRe.MatchString(s)
+	return TeamRe.MatchString(s)
 }
 
 // Identity is who the gateway says is making the request.
@@ -109,9 +111,15 @@ type Identity struct {
 	// assertion: person, network or card. It is empty when the assertion
 	// was not checked or did not verify.
 	Reader string
-	// Tenant is the tenant the gateway says the person acts in, such as a
-	// workspace, or "" when it names none. It comes only from the gateway;
-	// package ownership confines a tenanted table's records to it.
+	// Team is the team the gateway says the person acts in, such as a
+	// team, or "" when it names none. It comes only from the gateway;
+	// package ownership confines a team-scoped table's records to it.
+	Team string
+	// Tenant is Team under its old name. WithIdentity makes the two agree:
+	// an identity that sets only one has both, and one that sets two
+	// different values names no team.
+	//
+	// Deprecated: use Team. Removed in v0.30.0.
 	Tenant string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
@@ -124,10 +132,10 @@ var (
 	ErrRepeatedHeader = errors.New("gateway: identity header sent more than once")
 	ErrBadRole        = errors.New("gateway: Remote-Roles holds a name that is not a role")
 	ErrBadEmail       = errors.New("gateway: Remote-Email is not a single address")
-	ErrBadTenant      = errors.New("gateway: the signed tenant claim is not a tenant identifier")
-	// ErrTeamClaimsDiffer is an ErrBadTenant: the assertion carries both a
+	ErrBadTeam        = errors.New("gateway: the signed team claim is not a team identifier")
+	// ErrTeamClaimsDiffer is an ErrBadTeam: the assertion carries both a
 	// team and a tenant claim and they do not agree.
-	ErrTeamClaimsDiffer = fmt.Errorf("%w: the team and tenant claims differ", ErrBadTenant)
+	ErrTeamClaimsDiffer = fmt.Errorf("%w: the team and tenant claims differ", ErrBadTeam)
 )
 
 // cardPrefix marks a break-glass card's session in Remote-Email.
@@ -137,8 +145,8 @@ const cardPrefix = "breakglass:"
 // more than one value for any of them, rather than picking one: Caddy sets
 // each exactly once, so a second value means something else added it.
 //
-// It never reads a tenant. The router takes the tenant from the verified
-// assertion (Assertion.Tenant), and only for an app that declares tenancy.
+// It never reads a team. The router takes the team from the verified
+// assertion (Assertion.Team), and only for an app that declares teams.
 func FromRequest(r *http.Request) (Identity, error) {
 	for _, h := range []string{HeaderUser, HeaderEmail, HeaderRoles} {
 		if len(r.Header.Values(h)) > 1 {
@@ -259,42 +267,43 @@ func (id Identity) AtDomain(domains ...string) bool {
 	return false
 }
 
-// tenancy records that the app declares tenancy. It is set once and never
+// teams records that the app declares teams. It is set once and never
 // cleared.
-var tenancy atomic.Bool
+var teams atomic.Bool
 
-// RequireTenancy records that the app declares tenancy, so that the router
-// takes the tenant from the verified assertion's tenant claim on every gated
+// RequireTeams records that the app declares teams, so that the router
+// takes the team from the verified assertion's team claim on every gated
 // route, and refuses every gated request unless the assertion is enforced.
-// ownership.New calls it when app.yaml declares tenancy, so an app has
-// nothing to set by hand, and an app without tenancy never reads the claim.
-func RequireTenancy() { tenancy.Store(true) }
+// ownership.New calls it when app.yaml declares teams, so an app has
+// nothing to set by hand, and an app without teams never reads the claim.
+func RequireTeams() { teams.Store(true) }
 
-// TenancyRequired reports whether RequireTenancy has been called.
-func TenancyRequired() bool { return tenancy.Load() }
+// TeamsRequired reports whether RequireTeams has been called.
+func TeamsRequired() bool { return teams.Load() }
 
-// ErrNoTenantKey means TenantKey was asked for a key for an identity with
-// no tenant, or with a value that is not a tenant identifier. Every such
+// ErrNoTeamKey means TeamKey was asked for a key for an identity with
+// no team, or with a value that is not a team identifier. Every such
 // identity would share one key, so the caller answers without the cache.
-var ErrNoTenantKey = errors.New("gateway: the identity names no tenant to key the cache by")
+var ErrNoTeamKey = errors.New("gateway: the identity names no team to key the cache by")
 
-// TenantKey returns a key for a cache or any other store kept outside the
-// database, prefixed with the identity's tenant, so that one tenant's
+// TeamKey returns a key for a cache or any other store kept outside the
+// database, prefixed with the identity's team, so that one team's
 // entries can never be served to another. Each part is written with its
 // length in front of it, so no two lists of parts give the same key, and
-// the tenant, which holds only lower-case letters, digits, hyphens and
+// the team, which holds only lower-case letters, digits, hyphens and
 // underscores, ends at the first "|".
 //
-// An identity with no tenant, or one whose tenant is not a tenant
-// identifier, answers ErrNoTenantKey rather than a key every such identity
+// An identity with no team, or one whose team is not a team
+// identifier, answers ErrNoTeamKey rather than a key every such identity
 // would share.
-func (id Identity) TenantKey(parts ...string) (string, error) {
-	if !ValidTenant(id.Tenant) {
-		return "", ErrNoTenantKey
+func (id Identity) TeamKey(parts ...string) (string, error) {
+	id = id.resolved()
+	if !ValidTeam(id.Team) {
+		return "", ErrNoTeamKey
 	}
 	var b strings.Builder
 	b.WriteString("tenant=")
-	b.WriteString(id.Tenant)
+	b.WriteString(id.Team)
 	b.WriteString("|")
 	for _, p := range parts {
 		b.WriteString(strconv.Itoa(len(p)))
@@ -344,7 +353,7 @@ type ctxKey struct{}
 // WithIdentity returns a context carrying id. The router calls it; handlers
 // read the identity back with From.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
-	return context.WithValue(ctx, ctxKey{}, id)
+	return context.WithValue(ctx, ctxKey{}, id.resolved())
 }
 
 // From returns the identity the router attached. ok is false on public and

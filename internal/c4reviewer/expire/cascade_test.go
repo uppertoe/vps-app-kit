@@ -1,12 +1,12 @@
 // target: internal/c4reviewer/expire (package expire_test)
 //
-// Children whose tenant differs from their parent's. The kit's own calls
-// never store one (CreateUnder stores the parent's tenant), but a migration,
+// Children whose team differs from their parent's. The kit's own calls
+// never store one (CreateUnder stores the parent's team), but a migration,
 // a seed script, a restore of an older backup, or an app's own INSERT can.
-// The design promises that Expire "never deletes ... another tenant's row"
-// and never a NULL-tenant row, yet a child table must reference its parent,
-// and the kit recommends ON DELETE CASCADE. Deleting the tenant's parent
-// would then take the other tenant's child with it, and with NO ACTION it
+// The design promises that Expire "never deletes ... another team's row"
+// and never a NULL-team row, yet a child table must reference its parent,
+// and the kit recommends ON DELETE CASCADE. Deleting the team's parent
+// would then take the other team's child with it, and with NO ACTION it
 // would fail the whole transaction for ever.
 //
 // Either outcome below is acceptable; silently deleting the other row is
@@ -28,7 +28,7 @@ type stray struct {
 }
 
 // strays inserts, under ws-a parents, children in ws-b, in NULL, and in a
-// look-alike tenant; and a grandchild in ws-b under a ws-a comment.
+// look-alike team; and a grandchild in ws-b under a ws-a comment.
 func strays() []stray {
 	return []stray{
 		{"ws-b comment under ws-a request",
@@ -44,7 +44,7 @@ func strays() []stray {
 	}
 }
 
-func TestExpireNeverCascadesIntoAnotherTenantsChild(t *testing.T) {
+func TestExpireNeverCascadesIntoAnotherTeamsChild(t *testing.T) {
 	for _, fk := range []struct{ name, action string }{{"cascade", fixture.Cascade}, {"no action", fixture.NoAction}} {
 		for _, s := range strays() {
 			t.Run(fk.name+"/"+s.name, func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestExpireNeverCascadesIntoAnotherTenantsChild(t *testing.T) {
 				_, _, err := fixture.Expire(bg, p, fixture.Target)
 				after := fixture.Rows(t, db)
 				if _, ok := after[s.body]; !ok {
-					t.Fatalf("Expire(%q) deleted %s, which is not the tenant's (err %v)", fixture.Target, s.body, err)
+					t.Fatalf("Expire(%q) deleted %s, which is not the team's (err %v)", fixture.Target, s.body, err)
 				}
 				if err != nil {
 					// The refusal must be whole.
@@ -69,9 +69,9 @@ func TestExpireNeverCascadesIntoAnotherTenantsChild(t *testing.T) {
 }
 
 // Usage agrees with Expire when strays exist: if Expire would refuse,
-// Usage either refuses too or still counts only the tenant's own rows; it
+// Usage either refuses too or still counts only the team's own rows; it
 // never counts the stray.
-func TestUsageNeverCountsAnotherTenantsChild(t *testing.T) {
+func TestUsageNeverCountsAnotherTeamsChild(t *testing.T) {
 	for _, s := range strays() {
 		t.Run(s.name, func(t *testing.T) {
 			p, db := fixture.Setup(t)

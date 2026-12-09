@@ -115,7 +115,7 @@ type Options struct {
 	AfterShutdown func(context.Context) error
 	// Internal, when set, is served on a second listener of its own, at
 	// InternalAddr, which Caddy does not proxy: the coordinator's lifecycle
-	// handler (package tenancy). Nil means no second listener.
+	// handler (package teams). Nil means no second listener.
 	Internal http.Handler
 	// InternalAddr is the internal listener's address. Default
 	// KIT_INTERNAL_ADDR, and ":8081" when that is unset.

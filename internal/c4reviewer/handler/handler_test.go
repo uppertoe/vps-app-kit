@@ -19,35 +19,35 @@ import (
 )
 
 // The happy path: usage reports and changes nothing; expire deletes exactly
-// the tenant's rows and reports them; both answer JSON with no-store.
+// the team's rows and reports them; both answer JSON with no-store.
 func TestUsageThenExpireThroughTheHandler(t *testing.T) {
 	e := setup(t)
 	before := fixture.Rows(t, e.db)
 	want, wantTotal := fixture.Expected(before, fixture.Target)
 
-	w := e.do(post(usagePath, "tenant="+fixture.Target))
+	w := e.do(post(usagePath, "team="+fixture.Target))
 	if w.Code != http.StatusOK {
 		t.Fatalf("usage: %d %q", w.Code, w.Body.String())
 	}
 	checkSuccessHeaders(t, w, "usage")
 	a := decode(t, w)
-	if a.Tenant != fixture.Target || a.Total != wantTotal || !fixture.SameCounts(a.Tables, want) {
+	if a.Team != fixture.Target || a.Total != wantTotal || !fixture.SameCounts(a.Tables, want) {
 		t.Errorf("usage = %+v, want %v total %d", a, want, wantTotal)
 	}
 	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "the usage request")
 
-	w = e.do(post(expirePath, "tenant="+fixture.Target))
+	w = e.do(post(expirePath, "team="+fixture.Target))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expire: %d %q", w.Code, w.Body.String())
 	}
 	checkSuccessHeaders(t, w, "expire")
 	a = decode(t, w)
-	if a.Tenant != fixture.Target || a.Total != wantTotal || !fixture.SameCounts(a.Tables, want) {
+	if a.Team != fixture.Target || a.Total != wantTotal || !fixture.SameCounts(a.Tables, want) {
 		t.Errorf("expire = %+v, want %v total %d", a, want, wantTotal)
 	}
-	fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, e.db), fixture.Target)
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, e.db), fixture.Target)
 
-	w = e.do(post(expirePath, "tenant="+fixture.Target))
+	w = e.do(post(expirePath, "team="+fixture.Target))
 	if w.Code != http.StatusOK || decode(t, w).Total != 0 {
 		t.Errorf("repeat expire: %d %q, want 200 and total 0", w.Code, w.Body.String())
 	}
@@ -105,7 +105,7 @@ func TestBadCredentialsGet401(t *testing.T) {
 		"access_token in query":  func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "access_token=" + token },
 		"token in cookie-less custom header": func(r *http.Request) {
 			r.Header.Del("Authorization")
-			r.Header.Set("X-Kit-Tenant-Token", token)
+			r.Header.Set("X-Kit-Team-Token", token)
 		},
 	}
 	for name, mutate := range cases {
@@ -113,7 +113,7 @@ func TestBadCredentialsGet401(t *testing.T) {
 			t.Run(name+path, func(t *testing.T) {
 				e := setup(t)
 				before := fixture.Rows(t, e.db)
-				r := post(path, "tenant="+fixture.Target)
+				r := post(path, "team="+fixture.Target)
 				mutate(r)
 				refused(t, e.do(r), http.StatusUnauthorized, name)
 				fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), name)
@@ -131,7 +131,7 @@ func TestTokenInTheFormGets401(t *testing.T) {
 	for _, field := range []string{"token", "access_token", "authorization", "Authorization"} {
 		e := setup(t)
 		before := fixture.Rows(t, e.db)
-		r := post(expirePath, "tenant="+fixture.Target+"&"+field+"=Bearer+"+token)
+		r := post(expirePath, "team="+fixture.Target+"&"+field+"=Bearer+"+token)
 		r.Header.Del("Authorization")
 		refused(t, e.do(r), http.StatusUnauthorized, field)
 		fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), field)
@@ -145,7 +145,7 @@ func TestOnlyPOSTIsAnswered(t *testing.T) {
 		for _, path := range []string{usagePath, expirePath} {
 			e := setup(t)
 			before := fixture.Rows(t, e.db)
-			r := post(path, "tenant="+fixture.Target)
+			r := post(path, "team="+fixture.Target)
 			r.Method = m
 			w := e.do(r)
 			if w.Code != http.StatusMethodNotAllowed {
@@ -154,12 +154,12 @@ func TestOnlyPOSTIsAnswered(t *testing.T) {
 			fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), m+" "+path)
 		}
 	}
-	// GET with the tenant in the query must not run usage either.
+	// GET with the team in the query must not run usage either.
 	e := setup(t)
-	r := httptest.NewRequest("GET", usagePath+"?tenant="+fixture.Target, nil)
+	r := httptest.NewRequest("GET", usagePath+"?team="+fixture.Target, nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	if w := e.do(r); w.Code == http.StatusOK {
-		t.Error("GET with the tenant in the query answered 200")
+		t.Error("GET with the team in the query answered 200")
 	}
 }
 
@@ -180,7 +180,7 @@ func TestBrowserAndProxyHeadersGet403(t *testing.T) {
 				name := fmt.Sprintf("%s=%q %s", h, v, path)
 				e := setup(t)
 				before := fixture.Rows(t, e.db)
-				r := post(path, "tenant="+fixture.Target)
+				r := post(path, "team="+fixture.Target)
 				r.Header[h] = []string{v} // set even when empty
 				refused(t, e.do(r), http.StatusForbidden, name)
 				fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), name)
@@ -190,7 +190,7 @@ func TestBrowserAndProxyHeadersGet403(t *testing.T) {
 	// Header names arrive in any case on the wire; Go canonicalises them,
 	// but a hand-built map may not be.
 	e := setup(t)
-	r := post(expirePath, "tenant="+fixture.Target)
+	r := post(expirePath, "team="+fixture.Target)
 	r.Header["origin"] = []string{"https://evil.example"}
 	if w := e.do(r); w.Code == http.StatusOK {
 		t.Error("a non-canonical origin header key was let through")
@@ -205,7 +205,7 @@ func TestOtherProxyHeadersGet403(t *testing.T) {
 		"Remote-Groups", "Remote-Name", "Remote-Tenant", "Remote-Reader", "Referer", "Upgrade-Insecure-Requests"} {
 		e := setup(t)
 		before := fixture.Rows(t, e.db)
-		r := post(expirePath, "tenant="+fixture.Target)
+		r := post(expirePath, "team="+fixture.Target)
 		r.Header.Set(h, "x")
 		refused(t, e.do(r), http.StatusForbidden, h)
 		fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), h)
@@ -214,7 +214,7 @@ func TestOtherProxyHeadersGet403(t *testing.T) {
 
 // The body is capped at 1 KiB, whether or not Content-Length says so.
 func TestBodyOver1KiBIsRefused(t *testing.T) {
-	big := "tenant=" + fixture.Target + "&pad=" + strings.Repeat("a", 1100)
+	big := "team=" + fixture.Target + "&pad=" + strings.Repeat("a", 1100)
 	for name, mk := range map[string]func() *http.Request{
 		"with length": func() *http.Request { return post(expirePath, big) },
 		"chunked": func() *http.Request {
@@ -230,7 +230,7 @@ func TestBodyOver1KiBIsRefused(t *testing.T) {
 			return r
 		},
 		"pad first": func() *http.Request {
-			return post(expirePath, "pad="+strings.Repeat("a", 1100)+"&tenant="+fixture.Target)
+			return post(expirePath, "pad="+strings.Repeat("a", 1100)+"&team="+fixture.Target)
 		},
 	} {
 		e := setup(t)
@@ -240,25 +240,25 @@ func TestBodyOver1KiBIsRefused(t *testing.T) {
 	}
 }
 
-// The tenant must be given exactly once, in the body. A tenant in the
-// query, alone or beside the body's, is refused; two tenant fields are
-// refused even when they agree; and a query naming one tenant cannot
+// The team must be given exactly once, in the body. A team in the
+// query, alone or beside the body's, is refused; two team fields are
+// refused even when they agree; and a query naming one team cannot
 // redirect a body naming another.
-func TestTenantOnlyOnceAndOnlyInTheBody(t *testing.T) {
+func TestTeamOnlyOnceAndOnlyInTheBody(t *testing.T) {
 	cases := []struct {
 		name, query, body string
 	}{
-		{"query only", "tenant=" + fixture.Target, ""},
-		{"query and body agree", "tenant=" + fixture.Target, "tenant=" + fixture.Target},
-		{"query names another", "tenant=ws-b", "tenant=" + fixture.Target},
-		{"empty query tenant", "tenant=", "tenant=" + fixture.Target},
-		{"twice in body, same", "", "tenant=" + fixture.Target + "&tenant=" + fixture.Target},
-		{"twice in body, differ", "", "tenant=" + fixture.Target + "&tenant=ws-b"},
-		{"twice, first empty", "", "tenant=&tenant=" + fixture.Target},
+		{"query only", "team=" + fixture.Target, ""},
+		{"query and body agree", "team=" + fixture.Target, "team=" + fixture.Target},
+		{"query names another", "team=ws-b", "team=" + fixture.Target},
+		{"empty query team", "team=", "team=" + fixture.Target},
+		{"twice in body, same", "", "team=" + fixture.Target + "&team=" + fixture.Target},
+		{"twice in body, differ", "", "team=" + fixture.Target + "&team=ws-b"},
+		{"twice, first empty", "", "team=&team=" + fixture.Target},
 		{"missing", "", "workspace=" + fixture.Target},
-		{"wrong case of the field", "", "Tenant=" + fixture.Target},
-		{"tenant[]", "", "tenant[]=" + fixture.Target},
-		{"semicolon separator", "", "tenant=" + fixture.Target + ";tenant=ws-b"},
+		{"wrong case of the field", "", "Team=" + fixture.Target},
+		{"team[]", "", "team[]=" + fixture.Target},
+		{"semicolon separator", "", "team=" + fixture.Target + ";team=ws-b"},
 	}
 	for _, c := range cases {
 		for _, path := range []string{usagePath, expirePath} {
@@ -269,49 +269,49 @@ func TestTenantOnlyOnceAndOnlyInTheBody(t *testing.T) {
 			w := e.do(r)
 			refused(t, w, 0, c.name+" "+path)
 			if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
-				t.Errorf("%s: a well-authenticated request with a bad tenant answered %d; want a 400-class answer that is not 401 or 403", c.name, w.Code)
+				t.Errorf("%s: a well-authenticated request with a bad team answered %d; want a 400-class answer that is not 401 or 403", c.name, w.Code)
 			}
 			fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), c.name)
 		}
 	}
 }
 
-// Every invalid tenant is refused with a 4xx (not 401 or 403), deletes
+// Every invalid team is refused with a 4xx (not 401 or 403), deletes
 // nothing, and the answer does not echo the raw value into anything but
 // JSON.
-func TestInvalidTenantsAreRefused(t *testing.T) {
+func TestInvalidTeamsAreRefused(t *testing.T) {
 	e := setup(t)
 	before := fixture.Rows(t, e.db)
 	for _, bad := range fixture.Invalid {
 		for _, path := range []string{usagePath, expirePath} {
-			r := post(path, "tenant="+urlEncode(bad))
+			r := post(path, "team="+urlEncode(bad))
 			w := e.do(r)
 			if w.Code < 400 || w.Code >= 500 || w.Code == 401 || w.Code == 403 {
-				t.Errorf("tenant %q on %s: status %d, want a 400-class refusal", bad, path, w.Code)
+				t.Errorf("team %q on %s: status %d, want a 400-class refusal", bad, path, w.Code)
 			}
 			if ct := w.Header().Get("Content-Type"); strings.HasPrefix(ct, "text/html") {
-				t.Errorf("tenant %q: refusal served as HTML", bad)
+				t.Errorf("team %q: refusal served as HTML", bad)
 			}
 		}
 	}
-	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "invalid tenants")
+	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "invalid teams")
 }
 
 // Stricter: only a urlencoded form is read. A multipart body or a JSON body
-// naming the tenant is refused, so there is one parser to review.
+// naming the team is refused, so there is one parser to review.
 func TestOnlyAURLEncodedBodyIsRead(t *testing.T) {
 	e := setup(t)
 	before := fixture.Rows(t, e.db)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	mw.WriteField("tenant", fixture.Target)
+	mw.WriteField("team", fixture.Target)
 	mw.Close()
 	r := post(expirePath, buf.String())
 	r.Header.Set("Content-Type", mw.FormDataContentType())
 	if w := e.do(r); w.Code == http.StatusOK {
 		t.Error("a multipart body was accepted")
 	}
-	r = post(expirePath, `{"tenant":"`+fixture.Target+`"}`)
+	r = post(expirePath, `{"team":"`+fixture.Target+`"}`)
 	r.Header.Set("Content-Type", "application/json")
 	if w := e.do(r); w.Code == http.StatusOK {
 		t.Error("a JSON body was accepted")
@@ -323,14 +323,14 @@ func TestOnlyAURLEncodedBodyIsRead(t *testing.T) {
 // nothing.
 func TestOnlyTheTwoPathsAnswer(t *testing.T) {
 	for _, path := range []string{
-		"/_kit/tenant/expire/", "/_kit/tenant/EXPIRE", "/_kit/tenant/expire.json",
-		"/_kit/tenant/purge", "/_kit/tenant/", "/_kit/", "/", "/healthz",
-		"/_kit/tenant/usage/../expire", "//_kit/tenant/expire", "/_kit/tenant/%65xpire",
-		"/_kit/tenant/grant", "/_kit/tenant/session",
+		"/_kit/team/expire/", "/_kit/team/EXPIRE", "/_kit/team/expire.json",
+		"/_kit/team/purge", "/_kit/team/", "/_kit/", "/", "/healthz",
+		"/_kit/team/usage/../expire", "//_kit/team/expire", "/_kit/team/%65xpire",
+		"/_kit/team/grant", "/_kit/team/session",
 	} {
 		e := setup(t)
 		before := fixture.Rows(t, e.db)
-		r := post("/", "tenant="+fixture.Target)
+		r := post("/", "team="+fixture.Target)
 		r.URL.Path = path
 		r.URL.RawPath = ""
 		r.RequestURI = path
@@ -348,15 +348,15 @@ func TestOnlyTheTwoPathsAnswer(t *testing.T) {
 func TestTheHandlerNeverCreatesOrChangesAnything(t *testing.T) {
 	e := setup(t)
 	before := fixture.Dump(t, e.db)
-	e.do(post(usagePath, "tenant="+fixture.Target))
-	e.do(post(usagePath, "tenant=ws-b"))
-	r := post(expirePath, "tenant="+fixture.Target)
+	e.do(post(usagePath, "team="+fixture.Target))
+	e.do(post(usagePath, "team=ws-b"))
+	r := post(expirePath, "team="+fixture.Target)
 	r.Header.Set("Authorization", "Bearer wrong")
 	e.do(r)
 	if after := fixture.Dump(t, e.db); !sameSet(before, after) {
 		t.Errorf("usage or a refusal changed the database: %v", diff(before, after))
 	}
-	e.do(post(expirePath, "tenant="+fixture.Target))
+	e.do(post(expirePath, "team="+fixture.Target))
 	after := fixture.Dump(t, e.db)
 	for k := range after {
 		if !before[k] {
@@ -365,12 +365,12 @@ func TestTheHandlerNeverCreatesOrChangesAnything(t *testing.T) {
 	}
 }
 
-// Logs carry the operation, the tenant and the counts at info level, and
+// Logs carry the operation, the team and the counts at info level, and
 // never the token or the Authorization header.
-func TestLogsNameTheTenantAndNeverTheToken(t *testing.T) {
+func TestLogsNameTheTeamAndNeverTheToken(t *testing.T) {
 	e := setup(t)
-	e.do(post(expirePath, "tenant="+fixture.Target))
-	bad := post(expirePath, "tenant="+fixture.Target)
+	e.do(post(expirePath, "team="+fixture.Target))
+	bad := post(expirePath, "team="+fixture.Target)
 	bad.Header.Set("Authorization", "Bearer "+token[:len(token)-1]+"!")
 	e.do(bad)
 	log := e.log.String()
@@ -383,7 +383,7 @@ func TestLogsNameTheTenantAndNeverTheToken(t *testing.T) {
 }
 
 // Concurrent expiries through the handler are serialised: every request
-// answers 200, the counts add up to the tenant's rows once, and no two
+// answers 200, the counts add up to the team's rows once, and no two
 // hook runs overlap.
 func TestConcurrentExpiriesThroughTheHandlerAreSerialised(t *testing.T) {
 	e := setup(t)
@@ -413,7 +413,7 @@ func TestConcurrentExpiriesThroughTheHandlerAreSerialised(t *testing.T) {
 			if i%3 == 0 {
 				path = usagePath
 			}
-			w := e.do(post(path, "tenant="+fixture.Target))
+			w := e.do(post(path, "team="+fixture.Target))
 			codes[i] = w.Code
 			if w.Code == 200 && path == expirePath {
 				var a answer
@@ -452,8 +452,8 @@ func TestARequestWaitingOver10SecondsGets503(t *testing.T) {
 	e := setup(t)
 	release := make(chan struct{})
 	var held atomic.Bool
-	fixture.SetHooks(t, e.p, func(_ context.Context, tenant string) error {
-		if tenant == "ws-b" && held.CompareAndSwap(false, true) {
+	fixture.SetHooks(t, e.p, func(_ context.Context, team string) error {
+		if team == "ws-b" && held.CompareAndSwap(false, true) {
 			select {
 			case <-release:
 			case <-time.After(12 * time.Second):
@@ -461,7 +461,7 @@ func TestARequestWaitingOver10SecondsGets503(t *testing.T) {
 		}
 		return nil
 	})
-	go e.do(post(expirePath, "tenant=ws-b"))
+	go e.do(post(expirePath, "team=ws-b"))
 	deadline := time.Now().Add(2 * time.Second)
 	for !held.Load() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -471,7 +471,7 @@ func TestARequestWaitingOver10SecondsGets503(t *testing.T) {
 	}
 	before := fixture.Rows(t, e.db)
 	start := time.Now()
-	w := e.do(post(expirePath, "tenant="+fixture.Target))
+	w := e.do(post(expirePath, "team="+fixture.Target))
 	took := time.Since(start)
 	close(release)
 	if w.Code != http.StatusServiceUnavailable {
@@ -494,14 +494,14 @@ func TestAHookErrorIsNot200AndARetrySucceeds(t *testing.T) {
 		}
 		return nil
 	})
-	w := e.do(post(expirePath, "tenant="+fixture.Target))
+	w := e.do(post(expirePath, "team="+fixture.Target))
 	if w.Code == http.StatusOK {
 		t.Errorf("a failed hook answered 200: %q", w.Body.String())
 	}
 	if strings.Contains(w.Body.String(), "cache down") {
 		t.Errorf("the hook's error text reached the response: %q", w.Body.String())
 	}
-	w = e.do(post(expirePath, "tenant="+fixture.Target))
+	w = e.do(post(expirePath, "team="+fixture.Target))
 	if w.Code != http.StatusOK || decode(t, w).Total != 0 {
 		t.Errorf("retry: %d %q", w.Code, w.Body.String())
 	}
@@ -518,7 +518,7 @@ func TestTokenComparisonTimingIsCoarselyFlat(t *testing.T) {
 	measure := func(tok string) time.Duration {
 		best := time.Hour
 		for i := 0; i < 2000; i++ {
-			r := post(usagePath, "tenant=ws-b")
+			r := post(usagePath, "team=ws-b")
 			r.Header.Set("Authorization", "Bearer "+tok)
 			s := time.Now()
 			e.do(r)

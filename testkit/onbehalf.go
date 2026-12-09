@@ -42,16 +42,16 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	// spaces around it; the record must belong to it in lower case.
 	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
 	owner, found := r.byMarker(t, a.table, marker)
-	tenant := r.lastTenant
+	team := r.lastTeam
 	if who.Key == Outsider {
-		// The outsider holds the role in their own tenant, and names a
-		// person of the other tenant: the record must stay in the
-		// outsider's tenant.
-		if found && tenant != who.Tenant {
-			fail(t, "%s saved the record in the tenant %q instead of %q, the outsider's own; take the tenant from ownership's CreateOnBehalf grant, never from the form", what, tenant, who.Tenant)
+		// The outsider holds the role in their own team, and names a
+		// person of the other team: the record must stay in the
+		// outsider's team.
+		if found && team != who.Team {
+			fail(t, "%s saved the record in the team %q instead of %q, the outsider's own; take the team from ownership's CreateOnBehalf grant, never from the form", what, team, who.Team)
 		}
 		if found {
-			r.markers[marker] = markerInfo{table: a.table, owner: named, tenant: tenant}
+			r.markers[marker] = markerInfo{table: a.table, owner: named, team: team}
 		}
 		r.leaks(t, what, who, a.table, cell, w)
 		return
@@ -66,7 +66,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: named, tenant: tenant}
+	r.markers[marker] = markerInfo{table: a.table, owner: named, team: team}
 	r.leaks(t, what, who, a.table, cell, w)
 	switch {
 	case !found:
@@ -74,8 +74,8 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 		return
 	case owner != address:
 		fail(t, "%s saved the owner %q instead of %q, the person named; take the owner from ownership's CreateOnBehalf grant", what, owner, address)
-	case tenant != who.Tenant:
-		fail(t, "%s saved the tenant %q instead of %q, the tenant of the person who added it; take the tenant from ownership's CreateOnBehalf grant", what, tenant, who.Tenant)
+	case team != who.Team:
+		fail(t, "%s saved the team %q instead of %q, the team of the person who added it; take the team from ownership's CreateOnBehalf grant", what, team, who.Team)
 	}
 	r.recordedBy(t, what, a.table, marker, who.Email)
 

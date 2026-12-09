@@ -1,6 +1,6 @@
 // target: internal/c6reviewer/fixture (package fixture)
 //
-// Rig: a tenanted app declaring events, its queue and an endpoint, wired
+// Rig: a team-scoped app declaring events, its queue and an endpoint, wired
 // together the way an app would wire them.
 package fixture
 
@@ -29,7 +29,7 @@ func NewRig(t *testing.T, eventsYAML string, b Behaviour, workers int) *Rig {
 	db := OpenDB(t)
 	q, lb := NewQueue(t, db, workers)
 	ep := NewEndpoint(t, b)
-	e, err := New(q, TenantedWith(t, eventsYAML), Options(ep.URL, Token))
+	e, err := New(q, TeamScopedWith(t, eventsYAML), Options(ep.URL, Token))
 	if err != nil {
 		t.Fatalf("events.New refused a valid set-up: %v", err)
 	}

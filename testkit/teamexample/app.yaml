@@ -1,0 +1,31 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+roles:
+  - name: admin
+    label: Administrator
+teams:
+  label: Team
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    team: team
+    read: managed:admin
+    change: managed:admin
+  - table: resources
+    label: Resources
+    team: team
+    baseline: true
+    read: public
+    change: role:admin
+    reason: Everyone in a team sees the resources they may book
+  - table: notes
+    label: Notes
+    owner: author_email
+    team: team
+    read: private
+    change: private
+    read_flag: shared
+    reason: An author may share a note with the rest of the team

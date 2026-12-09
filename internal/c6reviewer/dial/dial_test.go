@@ -46,7 +46,7 @@ func rig(t *testing.T, dial fixture.Dialer) (*events.Emitter, *fixture.Rig) {
 	t.Helper()
 	db := fixture.OpenDB(t)
 	q, lb := fixture.NewQueue(t, db, 1)
-	e, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"),
+	e, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"),
 		fixture.OptionsWithDial("http://frontdesk:8080/events/in", fixture.Token, dial))
 	if err != nil {
 		t.Fatal(err)

@@ -97,15 +97,15 @@ func Ephemeral() jobs.Option { return jobs.Ephemeral() }
 // Permanent marks a handler error as not worth retrying (design section 3).
 func Permanent(err error) error { return jobs.Permanent(err) }
 
-// ExpireTenant deletes a tenant's jobs: the queue's hook for
-// ownership.Expire, from the C4 design (jobs.Queue.ExpireTenant).
-func ExpireTenant(ctx context.Context, q *jobs.Queue, _ *sql.DB, tenant string) error {
-	_, err := q.ExpireTenant(ctx, tenant)
+// ExpireTeam deletes a team's jobs: the queue's hook for
+// ownership.Expire, from the C4 design (jobs.Queue.ExpireTeam).
+func ExpireTeam(ctx context.Context, q *jobs.Queue, _ *sql.DB, team string) error {
+	_, err := q.ExpireTeam(ctx, team)
 	return err
 }
 
-// TenantHeader is the header the capture transport writes to tell the
-// listener which workspace sent the message, from the job's identity and
+// TeamHeader is the header the capture transport writes to tell the
+// listener which team sent the message, from the job's identity and
 // never from the message. The design names none (finding F1); the tests
 // that need it fail until the builder names one here.
-const TenantHeader = "X-Backbar-Workspace" // agreed with the gateway's capture transport
+const TeamHeader = "X-Backbar-Workspace" // agreed with the gateway's capture transport

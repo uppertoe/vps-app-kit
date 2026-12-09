@@ -72,6 +72,11 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 		return nil, nil, err
 	}
 	warnings = append(warnings, onBehalf...)
+	retired, err := checkDeprecated(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	warnings = append(warnings, retired...)
 	warnings = append(warnings, checkDeclarationPresent(root)...)
 	warnings = append(warnings, checkOwnKeyMount(root, m)...)
 	warnings = append(warnings, checkProvisional(root, m)...)

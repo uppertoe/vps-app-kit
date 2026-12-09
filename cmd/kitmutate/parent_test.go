@@ -12,8 +12,8 @@ import (
 // fifth field is kept, marked malformed.
 func TestReadReportParent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report")
-	if err := os.WriteFile(path, []byte("comments\ttenant\ta@example.org\tfalse\tparent:requests:read\n"+
-		"comments\ttenant\tb@example.org\ttrue\tsomething\n"+
+	if err := os.WriteFile(path, []byte("comments\tteam\ta@example.org\tfalse\tparent:requests:read\n"+
+		"comments\tteam\tb@example.org\ttrue\tsomething\n"+
 		"comments\tlist\tc@example.org\ttrue\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestReadReportParent(t *testing.T) {
 var errExit = errors.New("exit status 1")
 
 func TestClassifyUnderParent(t *testing.T) {
-	m := mutation{table: "comments", op: "tenant"}
+	m := mutation{table: "comments", op: "team"}
 	r := classify(m, nil, "ok\n", []reached{{op: "list", who: "admin@example.org", widened: false, parent: "requests:read"}})
 	if r.outcome != guardedByParent || len(r.under) != 1 || r.under[0] != "requests:read" {
 		t.Errorf("%+v", r)
@@ -67,8 +67,8 @@ func TestClassifyMalformedFieldIsMissed(t *testing.T) {
 }
 
 func TestResolve(t *testing.T) {
-	ops := map[string]bool{"requests": true, "requests read": true, "requests edit": true, "requests tenant": true,
-		"comments": true, "comments tenant": true, "comments list": true, "replies": true, "replies tenant": true}
+	ops := map[string]bool{"requests": true, "requests read": true, "requests edit": true, "requests team": true,
+		"comments": true, "comments team": true, "comments list": true, "replies": true, "replies team": true}
 	plain := map[string]bool{"requests": true, "comments": true}
 	done := func(kv map[string]outcome) map[string]result {
 		out := map[string]result{}
@@ -80,7 +80,7 @@ func TestResolve(t *testing.T) {
 	child := func(op, under string) *result {
 		return &result{mutation: mutation{table: "comments", op: op}, outcome: guardedByParent, under: []string{under}}
 	}
-	allCaught := map[string]outcome{"requests": caught, "requests read": caught, "requests edit": caught, "requests tenant": caught}
+	allCaught := map[string]outcome{"requests": caught, "requests read": caught, "requests edit": caught, "requests team": caught}
 	for name, c := range map[string]struct {
 		r      *result
 		listed map[string]bool
@@ -88,24 +88,24 @@ func TestResolve(t *testing.T) {
 		want   outcome
 		says   string
 	}{
-		"every parent run caught": {child("tenant", "requests:read"), ops, allCaught, guardedByParent, "whose own check the matrix catches"},
+		"every parent run caught": {child("team", "requests:read"), ops, allCaught, guardedByParent, "whose own check the matrix catches"},
 		"without -ops, the whole table": {&result{mutation: mutation{table: "comments"}, outcome: guardedByParent, under: []string{"requests:read"}},
 			plain, map[string]outcome{"requests": caught}, guardedByParent, ""},
-		"the parent's read run missed": {child("tenant", "requests:read"), ops,
-			map[string]outcome{"requests": caught, "requests read": missed, "requests tenant": caught}, missed, "requests read (MISSED)"},
+		"the parent's read run missed": {child("team", "requests:read"), ops,
+			map[string]outcome{"requests": caught, "requests read": missed, "requests team": caught}, missed, "requests read (MISSED)"},
 		"the parent's read run unused": {child("list", "requests:read"), ops,
-			map[string]outcome{"requests": caught, "requests read": unused, "requests tenant": caught}, missed, "requests read (unused)"},
+			map[string]outcome{"requests": caught, "requests read": unused, "requests team": caught}, missed, "requests read (unused)"},
 		"the parent's run only guarded by the route": {child("list", "requests:edit"), ops,
-			map[string]outcome{"requests": caught, "requests edit": guarded, "requests tenant": caught}, missed, "requests edit (guarded)"},
-		"the parent's tenant run missed, for the child's tenant run": {child("tenant", "requests:read"), ops,
-			map[string]outcome{"requests": caught, "requests read": caught, "requests tenant": missed}, missed, "requests tenant (MISSED)"},
-		"the parent's tenant run does not count for the child's list run": {child("list", "requests:read"), ops,
-			map[string]outcome{"requests": caught, "requests read": caught, "requests tenant": missed}, guardedByParent, ""},
-		"the parent's whole-table run missed": {child("tenant", "requests:read"), ops,
-			map[string]outcome{"requests": missed, "requests read": caught, "requests tenant": caught}, missed, "requests (MISSED)"},
-		"a parent that was never run": {child("tenant", "nosuch:read"), ops, allCaught, missed, "nosuch (never run)"},
-		"a grandchild under a parent guarded by its own parent": {&result{mutation: mutation{table: "replies", op: "tenant"}, outcome: guardedByParent, under: []string{"comments:read"}},
-			ops, map[string]outcome{"comments": caught, "comments tenant": guardedByParent}, guardedByParent, ""},
+			map[string]outcome{"requests": caught, "requests edit": guarded, "requests team": caught}, missed, "requests edit (guarded)"},
+		"the parent's team run missed, for the child's team run": {child("team", "requests:read"), ops,
+			map[string]outcome{"requests": caught, "requests read": caught, "requests team": missed}, missed, "requests team (MISSED)"},
+		"the parent's team run does not count for the child's list run": {child("list", "requests:read"), ops,
+			map[string]outcome{"requests": caught, "requests read": caught, "requests team": missed}, guardedByParent, ""},
+		"the parent's whole-table run missed": {child("team", "requests:read"), ops,
+			map[string]outcome{"requests": missed, "requests read": caught, "requests team": caught}, missed, "requests (MISSED)"},
+		"a parent that was never run": {child("team", "nosuch:read"), ops, allCaught, missed, "nosuch (never run)"},
+		"a grandchild under a parent guarded by its own parent": {&result{mutation: mutation{table: "replies", op: "team"}, outcome: guardedByParent, under: []string{"comments:read"}},
+			ops, map[string]outcome{"comments": caught, "comments team": guardedByParent}, guardedByParent, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !resolve(c.r, done(c.done), c.listed) {
@@ -117,7 +117,7 @@ func TestResolve(t *testing.T) {
 		})
 	}
 	// A parent run that is listed but not yet decided waits.
-	if resolve(child("tenant", "requests:read"), done(map[string]outcome{"requests": caught}), ops) {
+	if resolve(child("team", "requests:read"), done(map[string]outcome{"requests": caught}), ops) {
 		t.Error("resolve decided before the parent's runs were known")
 	}
 }

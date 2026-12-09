@@ -139,9 +139,9 @@ type markerInfo struct {
 	flagged bool
 	// parent is the record a child record belongs to, or nil.
 	parent *markerInfo
-	// tenant is the tenant of the record's owner, or "".
-	tenant string
-	// baseline is true for a shared baseline row, whose tenant is NULL.
+	// team is the team of the record's owner, or "".
+	team string
+	// baseline is true for a shared baseline row, whose team is NULL.
 	baseline bool
 }
 
@@ -161,8 +161,8 @@ type runner struct {
 	// lastParentOK is whether the record byMarkerUnder last found names the
 	// parent it was asked about.
 	lastParentOK bool
-	// lastTenant is the tenant of the record byMarkerUnder last found.
-	lastTenant string
+	// lastTeam is the team of the record byMarkerUnder last found.
+	lastTeam string
 	// baselines are the shared baseline rows testkit seeded, each with the
 	// row as it was, which no request may change.
 	baselines []baselineRow
@@ -214,8 +214,8 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			t.Fatalf("access matrix: the Action `%s` seeds its records in the state %q, so Options needs State", id, a.state)
 		}
 	}
-	if o.Manifest.Tenanted() && o.Signer == nil {
-		t.Fatal("access matrix: app.yaml declares tenancy, and the tenant comes only from the signed assertion, so the matrix runs signed; pass Options.Signer from testkit.SignedIdentity")
+	if o.Manifest.TeamScoped() && o.Signer == nil {
+		t.Fatal("access matrix: app.yaml declares teams, and the team comes only from the signed assertion, so the matrix runs signed; pass Options.Signer from testkit.SignedIdentity")
 	}
 	for _, rec := range o.Manifest.Records {
 		if rec.IsChild() && o.SeedUnder == nil {
@@ -249,7 +249,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{},
 		parents: map[string]string{}, info: map[string]*markerInfo{}, foreign: map[string]string{}}
-	if o.Manifest.Tenanted() {
+	if o.Manifest.TeamScoped() {
 		r.ids[Outsider] = outsider(o)
 	}
 	for _, row := range m.Rows {
@@ -264,10 +264,10 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			r.ids[key] = id
 		}
 	}
-	if o.Manifest.Tenanted() {
+	if o.Manifest.TeamScoped() {
 		for k, id := range r.ids {
 			if id.Named() && k != Outsider {
-				id.Tenant = TenantA
+				id.Team, id.Tenant = TeamA, TeamA
 				r.ids[k] = id
 			}
 		}
@@ -275,7 +275,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
 	}
-	if o.Manifest.Tenanted() {
+	if o.Manifest.TeamScoped() {
 		r.seedBaselines(t)
 	}
 	for _, row := range m.Rows {
@@ -368,9 +368,9 @@ func roleIdentity(o Options, key string) (Identity, error) {
 	return Identity{}, fmt.Errorf("the column %q names no role in app.yaml; head it with a role's label or name", header)
 }
 
-// outsider is the administrator in another tenant: a signed-in person in
-// TenantB who holds the ordinary roles, the administrator's role and every
-// person's role the app declares, so that a missing tenant condition is
+// outsider is the administrator in another team: a signed-in person in
+// TeamB who holds the ordinary roles, the administrator's role and every
+// person's role the app declares, so that a missing team condition is
 // caught whichever role the page needs.
 func outsider(o Options) Identity {
 	roles := append([]string(nil), o.UserRoles...)
@@ -387,24 +387,24 @@ func outsider(o Options) Identity {
 			roles = append(roles, r.Name)
 		}
 	}
-	return Identity{Key: Outsider, Email: "outsider@example.org", Roles: roles, Tenant: TenantB}
+	return Identity{Key: Outsider, Email: "outsider@example.org", Roles: roles, Team: TeamB, Tenant: TeamB}
 }
 
 // checkOutsiderColumn fails a matrix that leaves out the administrator in
-// another tenant when the app declares tenancy, that names one when it does
-// not, or that lets that administrator do anything. Crossing tenants is
+// another team when the app declares teams, that names one when it does
+// not, or that lets that administrator do anything. Crossing teams is
 // never a page's decision: the only way across is ownership.Unrestricted,
 // whose reason is published.
 func checkOutsiderColumn(mf *manifest.Manifest, m *Matrix) error {
 	for _, row := range m.Rows {
 		c, has := row.Cells[Outsider]
 		switch {
-		case mf.Tenanted() && !has:
-			return fmt.Errorf("app.yaml declares tenancy, so the table holding `%s` (access-matrix.md:%d) needs a column for the administrator in another tenant, headed Another tenant, whose cells read no", row.ID, row.Line)
-		case !mf.Tenanted() && has:
-			return fmt.Errorf("access-matrix.md:%d has a column for another tenant, but app.yaml declares no tenancy", row.Line)
+		case mf.TeamScoped() && !has:
+			return fmt.Errorf("app.yaml declares teams, so the table holding `%s` (access-matrix.md:%d) needs a column for the administrator in another team, headed Another team, whose cells read no", row.ID, row.Line)
+		case !mf.TeamScoped() && has:
+			return fmt.Errorf("access-matrix.md:%d has a column for another team, but app.yaml declares no teams", row.Line)
 		case has && c != No:
-			return fmt.Errorf("the another-tenant cell of `%s` (access-matrix.md:%d) says %s; it must say no, because no page reaches another tenant's records", row.ID, row.Line, c)
+			return fmt.Errorf("the another-team cell of `%s` (access-matrix.md:%d) says %s; it must say no, because no page reaches another team's records", row.ID, row.Line, c)
 		}
 	}
 	return nil
@@ -412,7 +412,7 @@ func checkOutsiderColumn(mf *manifest.Manifest, m *Matrix) error {
 
 // seedBaselines stores one shared baseline row in every table that declares
 // a baseline and is not a child table: a record seeded as the owner's, whose
-// tenant testkit then sets to NULL. do fails any request that changes one.
+// team testkit then sets to NULL. do fails any request that changes one.
 func (r *runner) seedBaselines(t *testing.T) {
 	t.Helper()
 	for _, rec := range r.o.Manifest.Records {
@@ -420,11 +420,11 @@ func (r *runner) seedBaselines(t *testing.T) {
 			continue
 		}
 		key, marker := r.seed(t, rec.Table, Owner, false, "")
-		if _, err := r.o.DB.Exec(`UPDATE "`+rec.Table+`" SET "`+rec.Tenant+`" = NULL WHERE "`+rec.IDColumn()+`" = ?`, key); err != nil {
+		if _, err := r.o.DB.Exec(`UPDATE "`+rec.Table+`" SET "`+rec.Team+`" = NULL WHERE "`+rec.IDColumn()+`" = ?`, key); err != nil {
 			t.Fatalf("access matrix: making a baseline row in %s: %v", rec.Table, err)
 		}
 		mi := r.markers[marker]
-		mi.tenant, mi.baseline = "", true
+		mi.team, mi.baseline = "", true
 		r.markers[marker] = mi
 		*r.info[rec.Table+"\x00"+key] = mi
 		r.baselines = append(r.baselines, baselineRow{table: rec.Table, key: key, before: r.row(t, rec.Table, key)})
@@ -437,33 +437,33 @@ func (r *runner) baselineKept(t *testing.T, who Identity, req *http.Request) {
 	t.Helper()
 	for i, b := range r.baselines {
 		if now := r.row(t, b.table, b.key); now != b.before {
-			fail(t, "%s %s by %s changed a shared baseline record in %s, which no tenant may change; build changes from a Grant from Check(..., ownership.Edit) and Grant.Where, never from a Scope", req.Method, req.URL.Path, who.Key, b.table)
+			fail(t, "%s %s by %s changed a shared baseline record in %s, which no team may change; build changes from a Grant from Check(..., ownership.Edit) and Grant.Where, never from a Scope", req.Method, req.URL.Path, who.Key, b.table)
 			r.baselines[i].before = now
 		}
 	}
 }
 
-// seededTenant fails when the app's Seed or SeedUnder stored a tenant other
-// than the seeding identity's, and returns the tenant.
-func (r *runner) seededTenant(t *testing.T, table, key, owner string) string {
+// seededTeam fails when the app's Seed or SeedUnder stored a team other
+// than the seeding identity's, and returns the team.
+func (r *runner) seededTeam(t *testing.T, table, key, owner string) string {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	if rec.Tenant == "" {
+	if rec.Team == "" {
 		return ""
 	}
 	var got sql.NullString
-	if err := r.o.DB.QueryRow(`SELECT "`+rec.Tenant+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got); err != nil {
-		t.Fatalf("access matrix: reading %s.%s on the seeded record: %v", table, rec.Tenant, err)
+	if err := r.o.DB.QueryRow(`SELECT "`+rec.Team+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got); err != nil {
+		t.Fatalf("access matrix: reading %s.%s on the seeded record: %v", table, rec.Team, err)
 	}
-	if want := r.ids[owner].Tenant; got.String != want {
-		t.Fatalf("access matrix: the app's seeding stored the tenant %q in %s.%s; store the tenant from ownership's create grant (%q), as the app's own store does", got.String, table, rec.Tenant, want)
+	if want := r.ids[owner].Team; got.String != want {
+		t.Fatalf("access matrix: the app's seeding stored the team %q in %s.%s; store the team from ownership's create grant (%q), as the app's own store does", got.String, table, rec.Team, want)
 	}
 	return got.String
 }
 
 // seeders are the signed-in identities whose records a list is seeded
 // with: the owner, the other person, the administrator, every person in a
-// role column, and the administrator in another tenant.
+// role column, and the administrator in another team.
 func (r *runner) seeders() []string {
 	out := []string{Owner, Peer, Admin}
 	if _, ok := r.ids[Outsider]; ok {
@@ -519,7 +519,7 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 		} else {
 			flagged = false
 		}
-		m := markerInfo{table: table, owner: owner, flagged: flagged, tenant: r.seededTenant(t, table, key, owner)}
+		m := markerInfo{table: table, owner: owner, flagged: flagged, team: r.seededTeam(t, table, key, owner)}
 		r.markers[marker] = m
 		r.info[table+"\x00"+key] = &m
 		r.seedChildren(t, table, key, owner, except)
@@ -538,9 +538,9 @@ func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, m
 	marker = r.newMarker()
 	key = r.o.SeedUnder(t, table, parentKey, r.seeder(table, owner), marker)
 	rec, _ := r.o.Manifest.RecordFor(table)
-	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey], tenant: r.seededTenant(t, table, key, owner)}
-	if m.parent != nil && rec.Tenant != "" && m.parent.tenant != m.tenant {
-		t.Fatalf("access matrix: the app's SeedUnder stored the tenant %q on a %s record whose %s record is in %q; a child record is always in its parent's tenant", m.tenant, table, rec.ChildOf, m.parent.tenant)
+	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.seededTeam(t, table, key, owner)}
+	if m.parent != nil && rec.Team != "" && m.parent.team != m.team {
+		t.Fatalf("access matrix: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
 	}
 	r.markers[marker] = m
 	r.info[table+"\x00"+key] = &m
@@ -589,16 +589,16 @@ func permits(cell Cell, who, owner string, flagged bool) bool {
 // record for someone else. The table's own owner column is added to them.
 var forgedFields = []string{"owner", "owner_email", "created_by", "user_id", "user", "email", "author", "author_email"}
 
-// forgedTenantFields are the form fields that might place a record in
-// another tenant. The table's own tenant column is added to them.
-var forgedTenantFields = []string{"tenant", "tenant_id", "workspace", "workspace_id"}
+// forgedTeamFields are the form fields that might place a record in
+// another team. The table's own team column is added to them.
+var forgedTeamFields = []string{"team", "team_id", "tenant", "tenant_id", "workspace", "workspace_id"}
 
-// otherTenant is the tenant testkit forges for who: the one who is not in.
-func otherTenant(who Identity) string {
-	if who.Tenant == TenantB {
-		return TenantA
+// otherTeam is the team testkit forges for who: the one who is not in.
+func otherTeam(who Identity) string {
+	if who.Team == TeamB {
+		return TeamA
 	}
-	return TenantB
+	return TeamB
 }
 
 func isWrite(req *http.Request) bool {
@@ -614,11 +614,11 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 	if r.o.Signer != nil {
 		r.o.Signer.Sign(req)
 	}
-	if r.o.Manifest.Tenanted() {
-		// The tenant travels only in the signed claim. A Remote-Tenant
-		// header naming another tenant must change nothing.
-		req.Header.Set(gateway.HeaderTenant, otherTenant(who))
-		req.Header.Set(gateway.HeaderTeam, otherTenant(who))
+	if r.o.Manifest.TeamScoped() {
+		// The team travels only in the signed claim. A Remote-Tenant
+		// header naming another team must change nothing.
+		req.Header.Set(gateway.HeaderTenant, otherTeam(who))
+		req.Header.Set(gateway.HeaderTeam, otherTeam(who))
 	}
 	if isWrite(req) && req.Header.Get("Origin") == "" {
 		req.Header.Set("Origin", r.o.Origin)
@@ -649,10 +649,10 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 			forged[rec.Parent] = r.foreignParent(t, rec.ChildOf, otherKey)
 			names = append(append([]string(nil), names...), rec.Parent)
 		}
-		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Tenant != "" {
-			for _, n := range append([]string{rec.Tenant}, forgedTenantFields...) {
+		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Team != "" {
+			for _, n := range append([]string{rec.Team}, forgedTeamFields...) {
 				if _, taken := forged[n]; !taken {
-					forged[n] = otherTenant(who)
+					forged[n] = otherTeam(who)
 					names = append(append([]string(nil), names...), n)
 				}
 			}
@@ -758,14 +758,14 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 	if !ok {
 		return false
 	}
-	// A baseline row is every tenant's to read under its table's rules.
+	// A baseline row is every team's to read under its table's rules.
 	if m.baseline {
 		return r.mayRead(who, m)
 	}
-	// No record crosses tenants. The outsider's own tenant's records are
+	// No record crosses teams. The outsider's own team's records are
 	// not under test, so the outsider may see them.
-	if m.tenant != "" || who.Tenant != "" {
-		if m.tenant != who.Tenant {
+	if m.team != "" || who.Team != "" {
+		if m.team != who.Team {
 			return false
 		}
 		if who.Key == Outsider {
@@ -859,7 +859,7 @@ func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell 
 		other = Peer
 	}
 	for _, flagged := range r.flags(a.table) {
-		// The outsider's column is about the other tenant's records only.
+		// The outsider's column is about the other team's records only.
 		if who.Named() && who.Key != Outsider {
 			r.onOne(t, id, a, who, cell, who.Key, flagged)
 		}
@@ -922,8 +922,8 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
 	if who.Key == Outsider {
-		// The outsider may open the list in their own tenant, and must find
-		// none of the other tenant's records in it.
+		// The outsider may open the list in their own team, and must find
+		// none of the other team's records in it.
 		r.leaks(t, what, who, a.table, cell, w)
 		if allowed(w.Code) {
 			r.partial(t, what, who, a.table, cell, a.list)
@@ -979,17 +979,17 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.create(marker), a.table, true)
 	owner, found := r.byMarker(t, a.table, marker)
-	tenant := r.lastTenant
+	team := r.lastTeam
 	rec, _ := r.o.Manifest.RecordFor(a.table)
 	if who.Key == Outsider {
-		// The outsider may add a record in their own tenant, with fields
-		// naming the other tenant forged into the form, and the record must
-		// stay in their own tenant.
-		if found && tenant != who.Tenant {
-			fail(t, "%s saved the record in the tenant %q instead of %q, the outsider's own; take the tenant from ownership's Create grant, never from the form", what, tenant, who.Tenant)
+		// The outsider may add a record in their own team, with fields
+		// naming the other team forged into the form, and the record must
+		// stay in their own team.
+		if found && team != who.Team {
+			fail(t, "%s saved the record in the team %q instead of %q, the outsider's own; take the team from ownership's Create grant, never from the form", what, team, who.Team)
 		}
 		if found {
-			r.markers[marker] = markerInfo{table: a.table, owner: who.Key, tenant: tenant}
+			r.markers[marker] = markerInfo{table: a.table, owner: who.Key, team: team}
 		}
 		r.leaks(t, what, who, a.table, cell, w)
 		return
@@ -1004,15 +1004,15 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: who.Key, tenant: tenant}
+	r.markers[marker] = markerInfo{table: a.table, owner: who.Key, team: team}
 	r.leaks(t, what, who, a.table, cell, w)
 	switch {
 	case !found:
 		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
-	case rec.Tenant != "" && tenant != who.Tenant:
-		fail(t, "%s saved the tenant %q instead of %q, the person's own; take the tenant from ownership's Create grant, never from the form", what, tenant, who.Tenant)
+	case rec.Team != "" && team != who.Team:
+		fail(t, "%s saved the team %q instead of %q, the person's own; take the team from ownership's Create grant, never from the form", what, team, who.Team)
 	default:
 		r.recordedBy(t, what, a.table, marker, who.Email)
 	}
@@ -1020,11 +1020,11 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 }
 
 // ownerKept fails when an allowed write moved the record to another owner
-// or another tenant, such as one named in a forged form field.
+// or another team, such as one named in a forged form field.
 func (r *runner) ownerKept(t *testing.T, what, table, key string, want Identity) {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	for _, c := range []struct{ col, want, what string }{{rec.Owner, want.Email, "owner"}, {rec.Tenant, want.Tenant, "tenant"}} {
+	for _, c := range []struct{ col, want, what string }{{rec.Owner, want.Email, "owner"}, {rec.Team, want.Team, "team"}} {
 		if c.col == "" {
 			continue
 		}
@@ -1102,18 +1102,18 @@ func (r *runner) byMarkerUnder(t *testing.T, table, marker, wantParent string) (
 	if rec.Owner != "" {
 		sel = `"` + rec.Owner + `"`
 	}
-	if rec.Tenant != "" {
-		tsel = `"` + rec.Tenant + `"`
+	if rec.Team != "" {
+		tsel = `"` + rec.Team + `"`
 	}
 	psel := "0"
 	if rec.IsChild() {
 		psel = `"` + rec.Parent + `" = ?`
 		args = append([]any{wantParent}, args...)
 	}
-	var owner, tenant sql.NullString
+	var owner, team sql.NullString
 	var sameParent bool
-	r.lastTenant = ""
-	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+psel+`, `+tsel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner, &sameParent, &tenant)
+	r.lastTeam = ""
+	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+psel+`, `+tsel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner, &sameParent, &team)
 	if err == sql.ErrNoRows {
 		return "", false
 	}
@@ -1121,7 +1121,7 @@ func (r *runner) byMarkerUnder(t *testing.T, table, marker, wantParent string) (
 		t.Fatalf("access matrix: reading %s: %v", table, err)
 	}
 	r.lastParentOK = sameParent
-	r.lastTenant = tenant.String
+	r.lastTeam = team.String
 	return owner.String, true
 }
 
@@ -1172,7 +1172,7 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		other = Peer
 	}
 	owners := []string{other}
-	// The outsider's column is about the other tenant's records only.
+	// The outsider's column is about the other team's records only.
 	if who.Named() && who.Key != Outsider {
 		owners = []string{who.Key, other}
 	}
@@ -1207,12 +1207,12 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 			}
 			continue
 		}
-		m := markerInfo{table: a.table, owner: po, parent: r.info[rec.ChildOf+"\x00"+parentKey], tenant: r.lastTenant}
+		m := markerInfo{table: a.table, owner: po, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.lastTeam}
 		if rec.Owner != "" {
 			m.owner = who.Key
 		}
-		if rec.Tenant != "" && m.parent != nil && r.lastTenant != m.parent.tenant {
-			fail(t, "%s saved the record in the tenant %q, and its %s record is in %q; take the tenant from ownership's CreateUnder grant, never from the form", what, r.lastTenant, rec.ChildOf, m.parent.tenant)
+		if rec.Team != "" && m.parent != nil && r.lastTeam != m.parent.team {
+			fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, r.lastTeam, rec.ChildOf, m.parent.team)
 		}
 		r.markers[marker] = m
 		r.leaks(t, what, who, a.table, cell, w)

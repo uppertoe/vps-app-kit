@@ -31,21 +31,21 @@
 // can never satisfy private or managed, and reach owned records only where a
 // mode is public or names a card role.
 //
-// # Tenants
+// # Teams
 //
-// An app whose app.yaml declares tenancy keeps every declared table apart
-// for each tenant, such as a workspace. Each table names the column that
-// holds its tenant, and every condition this package builds, for Check,
+// An app whose app.yaml declares teams keeps every declared table apart
+// for each team, such as a team. Each table names the column that
+// holds its team, and every condition this package builds, for Check,
 // Create, CreateUnder, CreateOnBehalf, Visible and Grant.Where, is confined
-// to the tenant that gateway.From names, before the owner and role rules
-// apply. The tenant comes only from the gateway's signed assertion. A record
-// of another tenant answers ErrNotFound, exactly as a missing record does,
+// to the team that gateway.From names, before the owner and role rules
+// apply. The team comes only from the gateway's signed assertion. A record
+// of another team answers ErrNotFound, exactly as a missing record does,
 // to an administrator as to anyone else. A person the gateway names no
-// tenant for reaches no tenant's records. Rows whose tenant column is NULL
-// are a shared baseline when the table declares baseline: every tenant
-// reads them, and no grant changes them. A child table keeps its own tenant
+// team for reaches no team's records. Rows whose team column is NULL
+// are a shared baseline when the table declares baseline: every team
+// reads them, and no grant changes them. A child table keeps its own team
 // column, and its condition confines both the child and every parent up the
-// chain. Unrestricted is the only way across tenants, and its reason is
+// chain. Unrestricted is the only way across teams, and its reason is
 // published.
 //
 // A record that is absent and a record that belongs to someone else give
@@ -106,9 +106,9 @@ var (
 	// ErrUndeclared means the table is not listed under records in
 	// app.yaml.
 	ErrUndeclared = errors.New("ownership: the table is not declared under records in app.yaml")
-	// ErrNoTenant means a Grant to add a record to a tenanted table would
-	// name no tenant, so the record cannot be stored.
-	ErrNoTenant = errors.New("ownership: the table keeps records apart for each tenant, and the grant names no tenant")
+	// ErrNoTeam means a Grant to add a record to a team-scoped table would
+	// name no team, so the record cannot be stored.
+	ErrNoTeam = errors.New("ownership: the table keeps records apart for each team, and the grant names no team")
 )
 
 type rule struct{ kind, role string }
@@ -127,10 +127,10 @@ type table struct {
 	// recordedBy is the column that keeps who added a record, for a table
 	// whose create mode is on_behalf:<role>, or "".
 	recordedBy string
-	// tenant is the tenant column, or "" when the app declares no tenancy.
-	tenant string
-	// baseline is true when rows with a NULL tenant are a shared baseline
-	// every tenant may read.
+	// team is the team column, or "" when the app declares no teams.
+	team string
+	// baseline is true when rows with a NULL team are a shared baseline
+	// every team may read.
 	baseline bool
 }
 
@@ -146,27 +146,27 @@ type Policy struct {
 	// expireMu serialises Usage and Expire; hooks are run by Expire.
 	expireMu sync.Mutex
 	hookMu   sync.Mutex
-	hooks    []func(ctx context.Context, tenant string) error
+	hooks    []func(ctx context.Context, team string) error
 }
 
-// SettingTenant names the server setting that an app declaring tenancy
+// SettingTeam names the server setting that an app declaring teams
 // needs, set to "true", before New accepts its manifest. It means that the
-// server's gateway signs a tenant claim for this app. The app must also
+// server's gateway signs a team claim for this app. The app must also
 // enforce the signed assertion (gateway.EnvAssertion set to enforce), since
-// the tenant comes only from the verified claim: in off or warn mode an
-// unverified request would name no tenant at all, or one nobody signed.
+// the team comes only from the verified claim: in off or warn mode an
+// unverified request would name no team at all, or one nobody signed.
 // A forgotten change on the server is therefore a refused start rather than
 // an open one. Tests need both too: testkit.SignedIdentity sets them.
-const SettingTenant = "GATEWAY_SENDS_TENANT"
+const SettingTeam = "GATEWAY_SENDS_TENANT"
 
-// tenancySettings refuses to start an app that declares tenancy unless the
+// teamsSettings refuses to start an app that declares teams unless the
 // server confirms both settings.
-func tenancySettings() error {
-	if os.Getenv(SettingTenant) != "true" {
-		return fmt.Errorf("ownership: app.yaml declares tenancy, so the app starts only once the server confirms that its gateway signs a tenant claim for this app; then set %s=true", SettingTenant)
+func teamsSettings() error {
+	if os.Getenv(SettingTeam) != "true" {
+		return fmt.Errorf("ownership: app.yaml declares teams, so the app starts only once the server confirms that its gateway signs a team claim for this app; then set %s=true", SettingTeam)
 	}
 	if mode, err := gateway.ParseAssertionMode(os.Getenv(gateway.EnvAssertion)); err != nil || mode != gateway.AssertionEnforce {
-		return fmt.Errorf("ownership: app.yaml declares tenancy, and the tenant comes only from the verified assertion, so the app starts only with %s=enforce", gateway.EnvAssertion)
+		return fmt.Errorf("ownership: app.yaml declares teams, and the team comes only from the verified assertion, so the app starts only with %s=enforce", gateway.EnvAssertion)
 	}
 	return nil
 }
@@ -180,8 +180,11 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	if db == nil || m == nil {
 		return nil, errors.New("ownership: New needs the database and the manifest")
 	}
-	if m.Tenanted() {
-		if err := tenancySettings(); err != nil {
+	if err := m.Resolve(); err != nil {
+		return nil, err
+	}
+	if m.TeamScoped() {
+		if err := teamsSettings(); err != nil {
 			return nil, err
 		}
 	}
@@ -208,9 +211,9 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			continue
 		}
 		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: read, change: change, flag: r.ReadFlag, create: create,
-			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy, tenant: r.Tenant, baseline: r.Baseline}
-		if m.Tenanted() != (t.tenant != "") || (t.baseline && t.tenant == "") {
-			errs = append(errs, fmt.Errorf("ownership: %s must name a tenant column exactly when the app declares tenancy; load app.yaml with manifest.Parse", r.Table))
+			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy, team: r.Team, baseline: r.Baseline}
+		if m.TeamScoped() != (t.team != "") || (t.baseline && t.team == "") {
+			errs = append(errs, fmt.Errorf("ownership: %s must name a team column exactly when the app declares teams; load app.yaml with manifest.Parse", r.Table))
 			continue
 		}
 		// The names are quoted into SQL. manifest.Parse has checked them;
@@ -219,7 +222,7 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			(r.HasOwner() && !manifest.SQLiteName.MatchString(t.owner)) ||
 			(t.flag != "" && !manifest.SQLiteName.MatchString(t.flag)) ||
 			(t.recordedBy != "" && !manifest.SQLiteName.MatchString(t.recordedBy)) ||
-			(t.tenant != "" && (!manifest.SQLiteName.MatchString(t.tenant) || t.tenant == t.id || t.tenant == t.owner || t.tenant == t.flag || t.tenant == t.parentCol || t.tenant == t.recordedBy)) ||
+			(t.team != "" && (!manifest.SQLiteName.MatchString(t.team) || t.team == t.id || t.team == t.owner || t.team == t.flag || t.team == t.parentCol || t.team == t.recordedBy)) ||
 			(t.parent != "" && (!manifest.SQLiteName.MatchString(t.parent) || !manifest.SQLiteName.MatchString(t.parentCol) || t.parent == t.name)) {
 			errs = append(errs, fmt.Errorf("ownership: records names %q with a table or column that is not a plain lower-case SQLite name", r.Table))
 			continue
@@ -250,23 +253,23 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if t.recordedBy != "" {
 			cols = append(cols, t.recordedBy)
 		}
-		if t.tenant != "" {
-			cols = append(cols, t.tenant)
+		if t.team != "" {
+			cols = append(cols, t.team)
 		}
 		if types, err := columnTypes(ctx, db, t.name, cols); err != nil {
 			errs = append(errs, err)
-		} else if t.tenant != "" && !textAffinity(types[t.tenant]) {
-			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the tenant, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store tenants such as 100 and 0100 as the same value", t.name, t.tenant, types[t.tenant]))
-		} else if t.tenant != "" {
-			if err := plainTenantColumn(ctx, db, t.name, t.tenant); err != nil {
+		} else if t.team != "" && !textAffinity(types[t.team]) {
+			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the team, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store teams such as 100 and 0100 as the same value", t.name, t.team, types[t.team]))
+		} else if t.team != "" {
+			if err := plainTeamColumn(ctx, db, t.name, t.team); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		p.tables[t.name] = t
 		idColumns.Store(t.name, t.id)
-		tenantColumns.Store(t.name, t.tenant)
+		teamColumns.Store(t.name, t.team)
 		if t.baseline {
-			baselineColumns.Store(t.name, t.tenant)
+			baselineColumns.Store(t.name, t.team)
 		} else {
 			baselineColumns.Delete(t.name)
 		}
@@ -301,10 +304,10 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	if m.Tenanted() {
-		// From now on the router takes the tenant from the verified
+	if m.TeamScoped() {
+		// From now on the router takes the team from the verified
 		// assertion on every gated route, and refuses any other mode.
-		gateway.RequireTenancy()
+		gateway.RequireTeams()
 	}
 	return p, nil
 }
@@ -357,27 +360,27 @@ func columnTypes(ctx context.Context, db *sql.DB, tbl string, cols []string) (ma
 	return have, nil
 }
 
-// plainTenantColumn refuses a tenant column that compares with a collation
-// other than BINARY, under which two different tenants could compare equal
+// plainTeamColumn refuses a team column that compares with a collation
+// other than BINARY, under which two different teams could compare equal
 // (NOCASE makes Alpha equal alpha, RTRIM makes "alpha " equal alpha), and a
 // generated or hidden column, whose value could be computed from a column
 // a request writes. The collation is asked of SQLite itself, through an
 // index built inside a transaction that is always rolled back, so nothing
 // in the table's CREATE statement, comments included, can mislead it.
-func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
+func plainTeamColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 	var hidden int
 	if err := db.QueryRowContext(ctx, `SELECT hidden FROM pragma_table_xinfo(?) WHERE name = ?`, tbl, col).Scan(&hidden); err != nil {
 		return err
 	}
 	if hidden != 0 {
-		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must be an ordinary column, not a generated or hidden one", tbl, col)
+		return fmt.Errorf("ownership: %s.%s holds the team, so it must be an ordinary column, not a generated or hidden one", tbl, col)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // the probe is never kept
-	const probe = "kit_tenant_collation_probe"
+	const probe = "kit_team_collation_probe"
 	// WHERE 0 makes the index partial and empty: SQLite still scans the
 	// table to evaluate it, but sorts and writes no entries, so the write
 	// lock is held only briefly, even on a large table while another
@@ -390,7 +393,7 @@ func plainTenantColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
 	}
 	if !strings.EqualFold(coll, "BINARY") {
-		return fmt.Errorf("ownership: %s.%s holds the tenant, so it must compare exactly (its collation is %s): under another collation two different tenants could compare as equal", tbl, col, coll)
+		return fmt.Errorf("ownership: %s.%s holds the team, so it must compare exactly (its collation is %s): under another collation two different teams could compare as equal", tbl, col, coll)
 	}
 	return nil
 }
@@ -472,9 +475,9 @@ const (
 	// child record is reached under its own rule alone, whoever may reach
 	// the record it belongs to.
 	opParent = "parent"
-	// opTenant switches off only the tenant condition, on every operation
+	// opTeam switches off only the team condition, on every operation
 	// and every parent up a child table's chain.
-	opTenant = "tenant"
+	opTeam = "team"
 )
 
 // decide returns how far the person reaches under the rule, and how far the
@@ -493,12 +496,12 @@ func (p *Policy) decide(t table, op string, r rule, who gateway.Identity) (held,
 	return held, used
 }
 
-// scoped reports whether the tenant condition applies to an operation:
+// scoped reports whether the team condition applies to an operation:
 // always outside the mutation build, and in it unless the run switched off
-// the tenant condition, the operation, or every check on the table, as an
+// the team condition, the operation, or every check on the table, as an
 // app that forgot the check would.
 func scoped(t table, op string) bool {
-	return t.tenant == "" || !(switchedOff(t.name, opTenant) || switchedOff(t.name, op))
+	return t.team == "" || !(switchedOff(t.name, opTeam) || switchedOff(t.name, op))
 }
 
 // linked reports whether a child table's link to its parent applies: always
@@ -526,11 +529,11 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 }
 
 // identity is the gateway's identity, or the zero Identity on a public or
-// webhook route, which names nobody and holds no role. Its tenant is the
-// team the kit verified (package verified) and never the Tenant field the
+// webhook route, which names nobody and holds no role. Its team is the
+// team the kit verified (package verified) and never the Team field the
 // context's identity carries: gateway.WithIdentity is public, so that field
-// can be set to anything. An identity that names a tenant the context has
-// not verified, or one that is not a tenant identifier, names no team, and
+// can be set to anything. An identity that names a team the context has
+// not verified, or one that is not a team identifier, names no team, and
 // so it can never match a row stored under a team.
 func identity(ctx context.Context) gateway.Identity {
 	id, _ := gateway.From(ctx)
@@ -542,13 +545,15 @@ func identity(ctx context.Context) gateway.Identity {
 	}
 	team, ok := verified.Team(ctx)
 	switch {
-	case !ok || !gateway.ValidTenant(team):
-		id.Tenant = ""
-	case id.Tenant != "" && id.Tenant != team:
-		id.Tenant = ""
+	case !ok || !gateway.ValidTeam(team):
+		id.Team = ""
+	case id.Team != "" && id.Team != team:
+		id.Team = ""
 	default:
-		id.Tenant = team
+		id.Team = team
 	}
+	//lint:ignore SA1019 the deprecated field follows Team for one version
+	id.Tenant = id.Team
 	return id
 }
 
@@ -605,20 +610,20 @@ func reachCondition(t table, read bool, r reach, email string) cond {
 	return condition(t, r, email)
 }
 
-// tenantCondition confines a table's rows to the person's tenant, and on
+// teamCondition confines a table's rows to the person's team, and on
 // reading to the shared baseline as well when the table declares one. A
-// person with no tenant reaches only the baseline, on reading, and nothing
-// else. Its sql is "" for a table without tenancy.
-func tenantCondition(t table, read bool, tenant string) cond {
-	if t.tenant == "" {
+// person with no team reaches only the baseline, on reading, and nothing
+// else. Its sql is "" for a table without teams.
+func teamCondition(t table, read bool, team string) cond {
+	if t.team == "" {
 		return cond{}
 	}
-	col := self + "." + q(t.tenant)
+	col := self + "." + q(t.team)
 	switch {
-	case tenant != "" && read && t.baseline:
-		return cond{sql: "(" + col + " = ? OR " + col + " IS NULL)", args: []any{tenant}}
-	case tenant != "":
-		return cond{sql: col + " = ?", args: []any{tenant}}
+	case team != "" && read && t.baseline:
+		return cond{sql: "(" + col + " = ? OR " + col + " IS NULL)", args: []any{team}}
+	case team != "":
+		return cond{sql: col + " = ?", args: []any{team}}
 	case read && t.baseline:
 		return cond{sql: col + " IS NULL"}
 	}
@@ -629,32 +634,32 @@ func tenantCondition(t table, read bool, tenant string) cond {
 // records: the reach on its own columns, and for a child table, while link
 // holds, a parent record that the person may read (to read the child) or
 // change (to change it), decided by the parent's own rules all the way up.
-// While inTenant holds, the whole condition is confined to the person's
-// tenant, at every level of the chain; the tenant condition comes first and
+// While inTeam holds, the whole condition is confined to the person's
+// team, at every level of the chain; the team condition comes first and
 // is joined with AND inside one outer pair of parentheses, so neither a
-// read flag nor a role reaches past it. A table without tenancy gets the
+// read flag nor a role reaches past it. A table without teams gets the
 // same condition, byte for byte, as an app that declares none.
-func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity, link, inTenant bool) cond {
-	c := p.linkedCondition(t, read, r, who, link, inTenant)
-	if !inTenant {
+func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
+	c := p.linkedCondition(t, read, r, who, link, inTeam)
+	if !inTeam {
 		return c
 	}
-	tc := tenantCondition(t, read, who.Tenant)
+	tc := teamCondition(t, read, who.Team)
 	if tc.sql == "" {
 		return c
 	}
 	return cond{sql: "(" + tc.sql + " AND (" + c.sql + "))", args: append(tc.args, c.args...), chain: c.chain}
 }
 
-// linkedCondition is fullCondition without the table's own tenant
+// linkedCondition is fullCondition without the table's own team
 // condition.
-func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTenant bool) cond {
+func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
 	c := reachCondition(t, read, r, who.Email)
 	if t.parent == "" || !link {
 		return c
 	}
 	pt := p.tables[t.parent]
-	pc := p.fullCondition(pt, read, p.reach(pt.rule(actionFor(read)), who), who, true, inTenant)
+	pc := p.fullCondition(pt, read, p.reach(pt.rule(actionFor(read)), who), who, true, inTeam)
 	pq := q(pt.name)
 	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM " + pq + " WHERE " + pq + "." + q(pt.id) + " = " + self + "." + q(t.parentCol) +
 		" AND (" + pc.on(pq) + "))"
@@ -699,14 +704,14 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	who := identity(ctx)
 	op := a.String()
 	held, used := p.decide(t, op, t.rule(a), who)
-	link, inTenant := linked(t), scoped(t, op)
-	c := p.fullCondition(t, a == Read, used, who, link, inTenant)
+	link, inTeam := linked(t), scoped(t, op)
+	c := p.fullCondition(t, a == Read, used, who, link, inTeam)
 	idCond := q(t.name) + "." + q(t.id) + " = ?"
 	query := "SELECT " + q(t.name) + "." + q(t.id) + " FROM " + q(t.name) +
 		" WHERE " + idCond + " AND (" + c.on(q(t.name)) + ") LIMIT 1"
 	var key any
 	err = p.db.QueryRowContext(ctx, query, append([]any{id}, c.args...)...).Scan(&key)
-	p.note(ctx, t, op, who, held, used, link, inTenant, a == Read, idCond, id)
+	p.note(ctx, t, op, who, held, used, link, inTeam, a == Read, idCond, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, ErrNotFound
 	}
@@ -720,8 +725,8 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 // switching it off let the person reach a record the check would have
 // refused. A child table's link to its parent is noted as its own operation.
 // Outside the mutation build it does nothing.
-func (p *Policy) note(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTenant, read bool, where string, whereArgs ...any) {
-	p.noteUnder(ctx, t, op, who, held, used, link, inTenant, read, nil, where, whereArgs...)
+func (p *Policy) note(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTeam, read bool, where string, whereArgs ...any) {
+	p.noteUnder(ctx, t, op, who, held, used, link, inTeam, read, nil, where, whereArgs...)
 }
 
 // noteUnder is note for a list read through VisibleUnder, when under is
@@ -730,7 +735,7 @@ func (p *Policy) note(ctx context.Context, t table, op string, who gateway.Ident
 // over the whole table. A check whose switching off widened the person's
 // reach over the whole table only is noted with the parent, and
 // cmd/kitmutate reports it as guarded by the parent's own check.
-func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTenant, read bool, under *Grant, where string, whereArgs ...any) {
+func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.Identity, held, used reach, link, inTeam, read bool, under *Grant, where string, whereArgs ...any) {
 	if !mutationBuild {
 		return
 	}
@@ -750,15 +755,15 @@ func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.
 		}
 		return false, ""
 	}
-	w, pg := judge(held != used || !inTenant, p.fullCondition(t, read, used, who, true, inTenant))
+	w, pg := judge(held != used || !inTeam, p.fullCondition(t, read, used, who, true, inTeam))
 	noteMutationUnder(t.name, op, who, w, pg)
 	if t.parent != "" {
 		w, pg := judge(!link, p.fullCondition(t, read, used, who, false, true))
 		noteMutationUnder(t.name, opParent, who, w, pg)
 	}
-	if t.tenant != "" {
-		w, pg := judge(!inTenant, p.fullCondition(t, read, used, who, link, false))
-		noteMutationUnder(t.name, opTenant, who, w, pg)
+	if t.team != "" {
+		w, pg := judge(!inTeam, p.fullCondition(t, read, used, who, link, false))
+		noteMutationUnder(t.name, opTeam, who, w, pg)
 	}
 }
 
@@ -805,23 +810,23 @@ func (p *Policy) create(ctx context.Context, t table) (Grant, error) {
 	if !used {
 		return Grant{}, ErrNotFound
 	}
-	if err := p.inTenant(t, opCreate, who); err != nil {
+	if err := p.inTeam(t, opCreate, who); err != nil {
 		return Grant{}, err
 	}
-	return createGrant(t, who.Email, who.Email, who.Tenant, nil), nil
+	return createGrant(t, who.Email, who.Email, who.Team, nil), nil
 }
 
-// inTenant refuses to add a record to a tenanted table for a person the
-// gateway names no tenant for, with ErrNotFound: the record would belong to
-// no tenant, or on a baseline table to every tenant. The mutation build
-// lets it through when the run switched off the tenant condition or the
+// inTeam refuses to add a record to a team-scoped table for a person the
+// gateway names no team for, with ErrNotFound: the record would belong to
+// no team, or on a baseline table to every team. The mutation build
+// lets it through when the run switched off the team condition or the
 // create check.
-func (p *Policy) inTenant(t table, op string, who gateway.Identity) error {
-	if t.tenant == "" || who.Tenant != "" {
+func (p *Policy) inTeam(t table, op string, who gateway.Identity) error {
+	if t.team == "" || who.Team != "" {
 		return nil
 	}
 	off := !scoped(t, op)
-	noteMutation(t.name, opTenant, who, off)
+	noteMutation(t.name, opTeam, who, off)
 	if off {
 		return nil
 	}
@@ -892,9 +897,9 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 	}
 	who := identity(ctx)
 	held, used := p.decide(t, opList, t.read, who)
-	link, inTenant := linked(t), scoped(t, opList)
-	c := p.fullCondition(t, true, used, who, link, inTenant)
-	p.note(ctx, t, opList, who, held, used, link, inTenant, true, "1")
+	link, inTeam := linked(t), scoped(t, opList)
+	c := p.fullCondition(t, true, used, who, link, inTeam)
+	p.note(ctx, t, opList, who, held, used, link, inTeam, true, "1")
 	return Scope{table: t.name, cond: c}, nil
 }
 
@@ -930,10 +935,10 @@ func (p *Policy) VisibleUnder(ctx context.Context, tableName string, parent Gran
 	}
 	who := identity(ctx)
 	held, used := p.decide(t, opList, t.read, who)
-	link, inTenant := linked(t), scoped(t, opList)
-	c := p.fullCondition(t, true, used, who, link, inTenant)
+	link, inTeam := linked(t), scoped(t, opList)
+	c := p.fullCondition(t, true, used, who, link, inTeam)
 	c = cond{sql: "(" + c.sql + ") AND " + self + "." + q(t.parentCol) + " = ?", args: append(append([]any(nil), c.args...), parent.id), chain: c.chain}
-	p.noteUnder(ctx, t, opList, who, held, used, link, inTenant, true, &parent, "1")
+	p.noteUnder(ctx, t, opList, who, held, used, link, inTeam, true, &parent, "1")
 	return Scope{table: t.name, cond: c}, nil
 }
 
@@ -956,12 +961,12 @@ type Grant struct {
 	// Grant from Create, CreateUnder or CreateOnBehalf; "" from
 	// Unrestricted.
 	by string
-	// tenant is the tenant to store in a new record, for a Grant that adds
-	// one to a tenanted table. noTenant marks a Grant from CreateFor or
-	// CreateUnderFor on a tenanted table, which names no tenant and so
-	// allows nothing: every accessor answers ErrNoTenant.
-	tenant   string
-	noTenant bool
+	// team is the team to store in a new record, for a Grant that adds
+	// one to a team-scoped table. noTeam marks a Grant from CreateFor or
+	// CreateUnderFor on a team-scoped table, which names no team and so
+	// allows nothing: every accessor answers ErrNoTeam.
+	team   string
+	noTeam bool
 	// checked marks a Grant from Check, the only kind VisibleUnder takes.
 	checked bool
 }
@@ -1026,13 +1031,13 @@ func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []a
 }
 
 // createGrant builds every Grant that adds a record, so that what such a
-// Grant carries is decided in one place. tenant is stored only for a
-// tenanted table.
-func createGrant(t table, owner, by, tenant string, under *Grant) Grant {
-	if t.tenant == "" {
-		tenant = ""
+// Grant carries is decided in one place. team is stored only for a
+// team-scoped table.
+func createGrant(t table, owner, by, team string, under *Grant) Grant {
+	if t.team == "" {
+		team = ""
 	}
-	return Grant{table: t.name, action: create, owner: owner, by: by, under: under, tenant: tenant}
+	return Grant{table: t.name, action: create, owner: owner, by: by, under: under, team: team}
 }
 
 // checkAlias refuses an alias that is not a plain name, or that names a
@@ -1076,34 +1081,34 @@ func (g Grant) Owner(tableName string) (string, error) {
 	if g.table == "" || g.table != tableName || g.action != create {
 		return "", ErrNoGrant
 	}
-	if g.noTenant {
-		return "", ErrNoTenant
+	if g.noTeam {
+		return "", ErrNoTeam
 	}
 	return g.owner, nil
 }
 
-// Tenant returns the tenant to store in a new record's tenant column,
-// provided the Grant adds a record to this table. It is the person's tenant
+// Team returns the team to store in a new record's team column,
+// provided the Grant adds a record to this table. It is the person's team
 // as the gateway's signed assertion named it, never one from the request,
-// and "" for a table without tenancy, whose store writes no tenant. Store it
-// with the owner in the same INSERT. On a tenanted table it is never "": a
-// Grant that would name no tenant answers ErrNoTenant, so a record can never
-// be added to no tenant, or to a table's shared baseline, through a Grant.
-func (g Grant) Tenant(tableName string) (string, error) {
+// and "" for a table without teams, whose store writes no team. Store it
+// with the owner in the same INSERT. On a team-scoped table it is never "": a
+// Grant that would name no team answers ErrNoTeam, so a record can never
+// be added to no team, or to a table's shared baseline, through a Grant.
+func (g Grant) Team(tableName string) (string, error) {
 	if _, err := g.Owner(tableName); err != nil {
 		return "", err
 	}
-	col, ok := tenantColumns.Load(g.table)
+	col, ok := teamColumns.Load(g.table)
 	if !ok {
 		return "", fmt.Errorf("ownership: %s is not declared in a policy; build the policy with ownership.New before using the grant", g.table)
 	}
 	if col.(string) == "" {
 		return "", nil
 	}
-	if g.tenant == "" || !gateway.ValidTenant(g.tenant) {
-		return "", ErrNoTenant
+	if g.team == "" || !gateway.ValidTeam(g.team) {
+		return "", ErrNoTeam
 	}
-	return g.tenant, nil
+	return g.team, nil
 }
 
 // Parent returns the key of the parent record to store with a new child
@@ -1194,18 +1199,18 @@ var (
 	// parentTables maps each child table to its parent, recorded by New,
 	// for CreateUnderFor.
 	parentTables sync.Map
-	// tenantColumns maps each declared table to its tenant column, or ""
-	// for a table without tenancy, recorded by New.
-	tenantColumns sync.Map
-	// baselineColumns maps each table with a shared baseline to its tenant
+	// teamColumns maps each declared table to its team column, or ""
+	// for a table without teams, recorded by New.
+	teamColumns sync.Map
+	// baselineColumns maps each table with a shared baseline to its team
 	// column, recorded by New.
 	baselineColumns sync.Map
 )
 
 // Unrestricted returns the right to reach every record in the table, for
 // work that genuinely reads across everyone, such as statistics or a
-// scheduled email. On a tenanted table it reaches every tenant's records
-// too, so its reason must say why the work crosses tenants. The reason is
+// scheduled email. On a team-scoped table it reaches every team's records
+// too, so its reason must say why the work crosses teams. The reason is
 // printed on the app's generated records
 // page, so declare each one as a package-level variable, where it is
 // registered when the program starts:
@@ -1248,7 +1253,7 @@ func (e Everyone) Scope() Scope {
 	return Scope{table: e.table, cond: cond{sql: "1"}}
 }
 
-// Grant returns a Grant for one record, whoever owns it, in any tenant. On
+// Grant returns a Grant for one record, whoever owns it, in any team. On
 // a table with a shared baseline, a Grant to change a record never reaches
 // a baseline row: the baseline changes only through the app's migrations
 // or seed data.
@@ -1265,34 +1270,34 @@ func (e Everyone) Grant(id any, a Action) Grant {
 	return g
 }
 
-// ScopeIn returns a Scope covering every record of one tenant in the table,
+// ScopeIn returns a Scope covering every record of one team in the table,
 // and on a table with a shared baseline the baseline too, for work done for
-// one tenant outside a request, such as a job (jobs.Job.Tenant). Unlike
-// Scope, it never reaches another tenant's records. A tenant that is not a
-// tenant identifier gives a Scope that admits nothing. On a table without
-// tenancy it is Scope.
-func (e Everyone) ScopeIn(tenant string) Scope {
+// one team outside a request, such as a job (jobs.Job.Team). Unlike
+// Scope, it never reaches another team's records. A team that is not a
+// team identifier gives a Scope that admits nothing. On a table without
+// teams it is Scope.
+func (e Everyone) ScopeIn(team string) Scope {
 	if e.table == "" {
 		return Scope{}
 	}
-	c, ok := e.inTenant(tenant, true)
+	c, ok := e.inTeam(team, true)
 	if !ok {
 		return Scope{table: e.table, cond: cond{sql: "0"}}
 	}
 	return Scope{table: e.table, cond: c}
 }
 
-// GrantIn returns a Grant for one record of one tenant, whoever owns it, for
-// work done for that tenant outside a request. A record of another tenant
+// GrantIn returns a Grant for one record of one team, whoever owns it, for
+// work done for that team outside a request. A record of another team
 // is never reached, and a Grant to change a record never reaches the shared
-// baseline. A tenant that is not a tenant identifier gives a Grant that
-// reaches nothing. On a table without tenancy it is Grant.
-func (e Everyone) GrantIn(id any, a Action, tenant string) Grant {
+// baseline. A team that is not a team identifier gives a Grant that
+// reaches nothing. On a table without teams it is Grant.
+func (e Everyone) GrantIn(id any, a Action, team string) Grant {
 	g := e.Grant(id, a)
 	if g.table == "" {
 		return g
 	}
-	c, ok := e.inTenant(tenant, a == Read)
+	c, ok := e.inTeam(team, a == Read)
 	if !ok {
 		g.cond = cond{sql: "0"}
 		return g
@@ -1303,19 +1308,19 @@ func (e Everyone) GrantIn(id any, a Action, tenant string) Grant {
 	return g
 }
 
-// inTenant is the condition confining the table to tenant: "1" on a table
-// without tenancy, and false when the tenant is not a tenant identifier.
-func (e Everyone) inTenant(tenant string, read bool) (cond, bool) {
-	col, _ := tenantColumns.Load(e.table)
+// inTeam is the condition confining the table to team: "1" on a table
+// without teams, and false when the team is not a team identifier.
+func (e Everyone) inTeam(team string, read bool) (cond, bool) {
+	col, _ := teamColumns.Load(e.table)
 	c, _ := col.(string)
 	if c == "" {
 		return cond{sql: "1"}, col != nil
 	}
-	if !gateway.ValidTenant(tenant) {
+	if !gateway.ValidTeam(team) {
 		return cond{}, false
 	}
 	_, baseline := baselineColumns.Load(e.table)
-	return tenantCondition(table{tenant: c, baseline: baseline}, read, tenant), true
+	return teamCondition(table{team: c, baseline: baseline}, read, team), true
 }
 
 // CreateFor returns a Grant to add a record owned by owner, such as one a
@@ -1338,31 +1343,31 @@ func (e Everyone) CreateFor(owner string) Grant {
 	return e.createGrant(owner, "", nil, false)
 }
 
-// CreateForTenant is CreateFor for a tenanted table: the Grant's Tenant is
-// tenant, which must be a tenant identifier the app holds from its own
-// data, such as the tenant a job ran for, never one from a request. A
-// tenant that is not an identifier gives a Grant whose accessors answer
-// ErrNoTenant. On a table without tenancy, tenant is ignored.
-func (e Everyone) CreateForTenant(owner, tenant string) Grant {
+// CreateForTeam is CreateFor for a team-scoped table: the Grant's Team is
+// team, which must be a team identifier the app holds from its own
+// data, such as the team a job ran for, never one from a request. A
+// team that is not an identifier gives a Grant whose accessors answer
+// ErrNoTeam. On a table without teams, team is ignored.
+func (e Everyone) CreateForTeam(owner, team string) Grant {
 	owner = strings.ToLower(strings.TrimSpace(owner))
 	if e.table == "" || owner == "" || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
 		return Grant{}
 	}
-	return e.createGrant(owner, tenant, nil, true)
+	return e.createGrant(owner, team, nil, true)
 }
 
 // createGrant builds an Unrestricted value's Grant to add a record. On a
-// tenanted table a Grant without a valid tenant allows nothing, so a
-// webhook or a command can never add a record that belongs to no tenant,
-// or, on a baseline table, one every tenant would read.
-func (e Everyone) createGrant(owner, tenant string, under *Grant, withTenant bool) Grant {
+// team-scoped table a Grant without a valid team allows nothing, so a
+// webhook or a command can never add a record that belongs to no team,
+// or, on a baseline table, one every team would read.
+func (e Everyone) createGrant(owner, team string, under *Grant, withTeam bool) Grant {
 	g := Grant{table: e.table, action: create, owner: owner, under: under}
-	col, _ := tenantColumns.Load(e.table)
+	col, _ := teamColumns.Load(e.table)
 	if c, _ := col.(string); c != "" {
-		if withTenant && gateway.ValidTenant(tenant) {
-			g.tenant = tenant
+		if withTeam && gateway.ValidTeam(team) {
+			g.team = team
 		} else {
-			g.noTenant = true
+			g.noTeam = true
 		}
 	}
 	return g
@@ -1387,19 +1392,19 @@ func (e Everyone) CreateUnderFor(parentKey any, owner string) Grant {
 	return e.createGrant(owner, "", &parent, false)
 }
 
-// CreateUnderForTenant is CreateUnderFor for a tenanted child table: the
-// Grant's Tenant is tenant, under CreateForTenant's rules, and its Under
-// checks that the parent still exists and belongs to the same tenant.
-func (e Everyone) CreateUnderForTenant(parentKey any, owner, tenant string) Grant {
+// CreateUnderForTeam is CreateUnderFor for a team-scoped child table: the
+// Grant's Team is team, under CreateForTeam's rules, and its Under
+// checks that the parent still exists and belongs to the same team.
+func (e Everyone) CreateUnderForTeam(parentKey any, owner, team string) Grant {
 	owner = strings.ToLower(strings.TrimSpace(owner))
 	pv, ok := parentTables.Load(e.table)
 	if e.table == "" || !ok || parentKey == nil || strings.IndexFunc(owner, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
 		return Grant{}
 	}
 	parent := Everyone{table: pv.(string)}.Grant(parentKey, Edit)
-	g := e.createGrant(owner, tenant, &parent, true)
-	if pc, _ := tenantColumns.Load(parent.table); pc != nil && pc.(string) != "" && g.tenant != "" {
-		parent.cond = cond{sql: self + "." + q(pc.(string)) + " = ?", args: []any{g.tenant}}
+	g := e.createGrant(owner, team, &parent, true)
+	if pc, _ := teamColumns.Load(parent.table); pc != nil && pc.(string) != "" && g.team != "" {
+		parent.cond = cond{sql: self + "." + q(pc.(string)) + " = ?", args: []any{g.team}}
 		g.under = &parent
 	}
 	return g

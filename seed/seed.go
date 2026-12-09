@@ -1,8 +1,8 @@
 // Package seed makes deterministic synthetic data for performance tests.
 //
-// A Plan names a size, a seed, the number of owners and tenants, and how
+// A Plan names a size, a seed, the number of owners and teams, and how
 // unevenly records fall among them. Every value the plan gives (an owner, a
-// tenant, a time, a piece of text, a random stream) depends on the plan and
+// team, a time, a piece of text, a random stream) depends on the plan and
 // the record's index alone, never on the clock, the order of calls or the
 // machine, so the same plan builds the same dataset everywhere and Checksum
 // proves it.
@@ -56,20 +56,24 @@ type Plan struct {
 	Seed uint64
 	// Owners is the number of people who own records, at least 1.
 	Owners int
-	// Tenants is the number of tenants, at least 1. 1 means no tenancy.
+	// Teams is the number of teams, at least 1. 1 means no teams.
+	Teams int
+	// Tenants is Teams under its old name. The larger of the two counts.
+	//
+	// Deprecated: use Teams. Removed in v0.30.0.
 	Tenants int
-	// Skew is the Zipf exponent from 0 to 3: owner (or tenant) n holds a
+	// Skew is the Zipf exponent from 0 to 3: owner (or team) n holds a
 	// share proportional to 1/n^Skew, so owner 1 holds the most. 0 is
 	// uniform.
 	Skew float64
 }
 
 // DefaultPlan is the plan make seed and make perf use for a size: seed 1,
-// fifty owners, one tenant, and a skew of 1.1, under which the first owner
+// fifty owners, one team, and a skew of 1.1, under which the first owner
 // holds about a quarter of the records, as the most active person in a
 // small organisation does.
 func DefaultPlan(size int) Plan {
-	return Plan{Size: size, Seed: 1, Owners: 50, Tenants: 1, Skew: 1.1}
+	return Plan{Size: size, Seed: 1, Owners: 50, Teams: 1, Skew: 1.1}
 }
 
 // Validate reports a plan that cannot be built.
@@ -79,8 +83,8 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("seed: the size %d is outside 1 to %d", p.Size, MaxSize)
 	case p.Owners < 1:
 		return errors.New("seed: a plan needs at least one owner")
-	case p.Tenants < 1:
-		return errors.New("seed: a plan needs at least one tenant")
+	case p.teamCount() < 1:
+		return errors.New("seed: a plan needs at least one team")
 	case !(p.Skew >= 0 && p.Skew <= 3):
 		return fmt.Errorf("seed: the skew %v is outside 0 to 3", p.Skew)
 	}
@@ -177,9 +181,14 @@ func (p Plan) Owner(i int) string {
 	return "person" + strconv.Itoa(p.rank("owner", i, p.Owners)) + "@example.org"
 }
 
-// Tenant is the tenant of record i, from 1 to Tenants, tenant 1 the most
+// Team is the team of record i, from 1 to Teams, team 1 the most
 // frequent.
-func (p Plan) Tenant(i int) int { return p.rank("tenant", i, p.Tenants) }
+// The draw is named "tenant", as it was before the rename, so that a seed gives the same data.
+func (p Plan) Team(i int) int { return p.rank("tenant", i, p.teamCount()) }
+
+// teamCount is the number of teams: Teams, or the deprecated Tenants when
+// that is larger.
+func (p Plan) teamCount() int { return max(p.Teams, p.Tenants) }
 
 // Time is the time of record i: Base plus i seconds.
 func (p Plan) Time(i int) time.Time { return Base.Add(time.Duration(i) * time.Second) }

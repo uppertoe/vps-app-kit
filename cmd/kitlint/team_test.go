@@ -17,11 +17,11 @@ const teamPkgHdr = "package store\n"
 func TestTeamFlagsEveryWayToForgeATeam(t *testing.T) {
 	for name, c := range map[string]struct{ src, want string }{
 		"testkit forge": {teamPkgHdr + `import ("context"; "github.com/uppertoe/vps-app-kit/testkit")
-func f(ctx context.Context, team string) context.Context { return testkit.Identity{Tenant: team}.Context(ctx) }`, "testkit"},
+func f(ctx context.Context, team string) context.Context { return testkit.Identity{Team: team}.Context(ctx) }`, "testkit"},
 		"testkit, aliased": {teamPkgHdr + `import tk "github.com/uppertoe/vps-app-kit/testkit"
 var _ tk.Identity`, "testkit"},
 		"dot gateway": {teamPkgHdr + `import ("context"; . "github.com/uppertoe/vps-app-kit/gateway")
-func f(ctx context.Context, team string) context.Context { return WithIdentity(ctx, Identity{Tenant: team}) }`, "dot import"},
+func f(ctx context.Context, team string) context.Context { return WithIdentity(ctx, Identity{Team: team}) }`, "dot import"},
 		"dot ownership": {teamPkgHdr + `import . "github.com/uppertoe/vps-app-kit/ownership"
 var _ = Read`, "dot import"},
 		"a driver the old list missed": {teamPkgHdr + `import "github.com/ncruces/go-sqlite3"
@@ -31,7 +31,7 @@ var _ = sq.Select`, "not on the list"},
 		"a package that only looks like the app's": {teamPkgHdr + `import "example.org/app-evil/store"
 var _ = store.X`, "not on the list"},
 		"WithIdentity": {teamPkgHdr + `import ("context"; "github.com/uppertoe/vps-app-kit/gateway")
-func f(ctx context.Context, team string) context.Context { return gateway.WithIdentity(ctx, gateway.Identity{Tenant: team}) }`, "WithIdentity"},
+func f(ctx context.Context, team string) context.Context { return gateway.WithIdentity(ctx, gateway.Identity{Team: team}) }`, "WithIdentity"},
 		"WithIdentity, aliased": {teamPkgHdr + `import ("context"; gw "github.com/uppertoe/vps-app-kit/gateway")
 func f(ctx context.Context) { _ = gw.WithIdentity; _ = ctx }`, "WithIdentity"},
 		"cgo": {"package store\n// #include <string.h>\nimport \"C\"\nfunc f() {}\n", "cgo"},
@@ -81,20 +81,20 @@ const teamApp = `name: demo
 title: Demo
 subdomain: demo
 data_class: personal
-tenancy:
+teams:
   label: Team
 records:
   - table: requests
     label: Requests
     owner: author_email
-    tenant: team
+    team: team
     read: private
     change: private
 `
 
-// Only an app that declares tenancy is held to it, tests and testdata are not
+// Only an app that declares teams is held to it, tests and testdata are not
 // shipped, and a finding fails the run.
-func TestTeamAppliesOnlyToATenantedApp(t *testing.T) {
+func TestTeamAppliesOnlyToATeamScopedApp(t *testing.T) {
 	src := teamPkgHdr + "import \"reflect\"\nvar _ = reflect.ValueOf\n"
 	build := func(manifestText string) (string, *manifest.Manifest) {
 		root := t.TempDir()
@@ -119,11 +119,11 @@ func TestTeamAppliesOnlyToATenantedApp(t *testing.T) {
 	}
 	root, m := build("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\n")
 	if got, err := checkTeam(root, m); err != nil || len(got) != 0 {
-		t.Fatalf("an app without tenancy: %v, %v", got, err)
+		t.Fatalf("an app without teams: %v, %v", got, err)
 	}
 	root, m = build(teamApp)
 	got, err := checkTeam(root, m)
 	if err != nil || len(got) != 1 || got[0].rule != "team" {
-		t.Fatalf("a tenanted app: %v, %v (tests and testdata are not shipped)", got, err)
+		t.Fatalf("a team-scoped app: %v, %v (tests and testdata are not shipped)", got, err)
 	}
 }

@@ -1,7 +1,7 @@
 // target: internal/c4reviewer/handler (package handler_test)
 //
-// Reviewer tests for C4: the internal handler from package tenancy, and the
-// internal listener in package serve. This binary loads a tenancy manifest,
+// Reviewer tests for C4: the internal handler from package teams, and the
+// internal listener in package serve. This binary loads a teams manifest,
 // so it is kept apart from internal/c4reviewer/plain.
 package handler_test
 
@@ -24,8 +24,8 @@ import (
 const token = "c4rev-Q2hpY2tlbi1hbmQtbGVla3MtYXJlLWdvb2QtZm9yLXlvdQ"
 
 const (
-	usagePath  = "/_kit/tenant/usage"
-	expirePath = "/_kit/tenant/expire"
+	usagePath  = "/_kit/team/usage"
+	expirePath = "/_kit/team/expire"
 )
 
 // syncBuf is a log sink safe for concurrent writes.
@@ -53,7 +53,7 @@ type env struct {
 	log *syncBuf
 }
 
-// setup builds the seeded tenancy app with KIT_TENANT_TOKEN set and the
+// setup builds the seeded teams app with KIT_TEAM_TOKEN set and the
 // handler built from it.
 func setup(t *testing.T) env {
 	t.Helper()
@@ -62,7 +62,7 @@ func setup(t *testing.T) env {
 	buf := &syncBuf{}
 	h, ok := fixture.NewHandler(p, slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if !ok {
-		t.Fatal("no handler although KIT_TENANT_TOKEN is set")
+		t.Fatal("no handler although KIT_TEAM_TOKEN is set")
 	}
 	return env{p, db, h, buf}
 }
@@ -84,6 +84,7 @@ func (e env) do(r *http.Request) *httptest.ResponseRecorder {
 }
 
 type answer struct {
+	Team   string           `json:"team"`
 	Tenant string           `json:"tenant"`
 	Tables map[string]int64 `json:"tables"`
 	Total  int64            `json:"total"`
@@ -134,7 +135,7 @@ func noToken(t *testing.T, w *httptest.ResponseRecorder, what string) {
 	}
 }
 
-// targetRowsLeft counts the target tenant's rows in the declared tables.
+// targetRowsLeft counts the target team's rows in the declared tables.
 func targetRowsLeft(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
 	_, n := fixture.Expected(fixture.Rows(t, db), fixture.Target)

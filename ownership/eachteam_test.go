@@ -14,13 +14,13 @@ import (
 // vctx is a context as the router builds it: the identity, and the verified
 // team beside it.
 func vctx(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant), id.Email, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Roles)
 }
 
 // Work that concerns every team runs once in each, with only that team
 // verified, however the caller's own context is marked.
 func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
-	p, db := tenantSetup(t)
+	p, db := teamSetup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	q, err := jobs.New(ctx, db, jobs.Options{})
@@ -31,10 +31,10 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 	q.Handle("stats", func(jctx context.Context, j jobs.Job) error {
 		team, _ := verified.Team(jctx)
 		var n int
-		if err := db.QueryRowContext(jctx, `SELECT count(*) FROM requests WHERE workspace = ?`, team).Scan(&n); err != nil {
+		if err := db.QueryRowContext(jctx, `SELECT count(*) FROM requests WHERE team = ?`, team).Scan(&n); err != nil {
 			return err
 		}
-		got <- strings.Join([]string{j.Tenant, team, string(rune('0' + n))}, ":")
+		got <- strings.Join([]string{j.Team, team, string(rune('0' + n))}, ":")
 		return nil
 	})
 	// Called with no team in the context, it queues one job for each team,
@@ -60,7 +60,7 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 
 // A request or a job of one team cannot start work in every other.
 func TestEnqueueEachTeamRefusesATeamContext(t *testing.T) {
-	p, db := tenantSetup(t)
+	p, db := teamSetup(t)
 	q, err := jobs.New(context.Background(), db, jobs.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestEnqueueEachTeamRefusesATeamContext(t *testing.T) {
 	}
 }
 
-func TestEnqueueEachTeamNeedsTenancy(t *testing.T) {
+func TestEnqueueEachTeamNeedsTeams(t *testing.T) {
 	// Other tests register Unrestricted tables of their own manifests.
 	regMu.Lock()
 	saved := registry
@@ -91,7 +91,7 @@ func TestEnqueueEachTeamNeedsTenancy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.EnqueueEachTeam(context.Background(), q, "stats", nil); err != ErrNotTenanted {
+	if _, err := p.EnqueueEachTeam(context.Background(), q, "stats", nil); err != ErrNotTeamScoped {
 		t.Fatalf("%v", err)
 	}
 }

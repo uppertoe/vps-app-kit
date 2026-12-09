@@ -57,11 +57,12 @@ type Claims struct {
 	Iat    int64  `json:"iat"`
 	Exp    int64  `json:"exp"`
 	Jti    string `json:"jti"`
-	// Tenant is the tenant claim, omitted when empty, as the gateway omits
-	// it for a person with no tenant.
+	// Tenant is the tenant claim, the team claim's name before Interlock's
+	// rename. Interlock signs it beside the team claim, with the same value,
+	// during the transition; it is omitted when empty.
 	Tenant string `json:"tenant,omitempty"`
-	// Team is the team claim, which Interlock signs beside the tenant claim
-	// with the same value while tenant is renamed team.
+	// Team is the team claim, omitted when empty, as the gateway omits it
+	// for a person in no team.
 	Team string `json:"team,omitempty"`
 }
 

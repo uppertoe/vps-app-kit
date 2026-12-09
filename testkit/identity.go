@@ -44,19 +44,19 @@ const (
 	Network = "network"
 	// Card is a break-glass card's session.
 	Card = "card"
-	// Outsider is an administrator in another tenant, for an app whose
-	// app.yaml declares tenancy. Its column is required then and refused
+	// Outsider is an administrator in another team, for an app whose
+	// app.yaml declares teams. Its column is required then and refused
 	// otherwise, and every cell in it reads no: nothing the outsider does
-	// reaches a record of the tenant the other identities share.
+	// reaches a record of the team the other identities share.
 	Outsider = "outsider"
 )
 
-// The tenants the fixture identities act in, for an app that declares
-// tenancy: every identity that is signed in acts in TenantA, except the
-// Outsider, who acts in TenantB.
+// The teams the fixture identities act in, for an app that declares
+// teams: every identity that is signed in acts in TeamA, except the
+// Outsider, who acts in TeamB.
 const (
-	TenantA = "tenant-a"
-	TenantB = "tenant-b"
+	TeamA = "tenant-a"
+	TeamB = "tenant-b"
 )
 
 // Keys lists the identities in the order the matrix's columns take.
@@ -73,9 +73,27 @@ type Identity struct {
 	Roles []string
 	// CardLabel is the break-glass card's label, for Card.
 	CardLabel string
-	// Tenant is the tenant the gateway names, or "" for none. Seed must
-	// store it in the record's tenant column.
+	// Team is the team the gateway names, or "" for none. Seed must
+	// store it in the record's team column.
+	Team string
+	// Tenant is Team under its old name. Sign, Gateway and Context read
+	// whichever of the two is set, and testkit sets both on the identities
+	// it builds.
+	//
+	// Deprecated: use Team. Removed in v0.30.0.
 	Tenant string
+}
+
+// team is Team, or Tenant when only that is set. When both are set and differ
+// the identity names no team, so that it fails closed.
+func (i Identity) team() string {
+	switch {
+	case i.Tenant == "" || i.Tenant == i.Team:
+		return i.Team
+	case i.Team == "":
+		return i.Tenant
+	}
+	return ""
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -97,15 +115,15 @@ func (i Identity) Sign(r *http.Request) {
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
 	}
-	if i.Tenant != "" {
-		r.Header.Set(gateway.HeaderTenant, i.Tenant)
+	if team := i.team(); team != "" {
+		r.Header.Set(gateway.HeaderTenant, team)
 	}
 }
 
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Tenant: i.Tenant}
+	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Team: i.team()}
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -114,7 +132,7 @@ func (i Identity) Context(ctx context.Context) context.Context {
 		return ctx
 	}
 	g := i.Gateway()
-	return verified.MarkForTest(gateway.WithIdentity(ctx, g), i.Tenant, g.Email, g.Roles)
+	return verified.MarkForTest(gateway.WithIdentity(ctx, g), g.Team, g.Email, g.Roles)
 }
 
 // Identities builds the six fixture identities. userRoles are the roles
@@ -141,3 +159,11 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
 	}
 }
+
+// TenantA and TenantB are TeamA and TeamB.
+//
+// Deprecated: use TeamA and TeamB. Removed in v0.30.0.
+const (
+	TenantA = TeamA
+	TenantB = TeamB
+)

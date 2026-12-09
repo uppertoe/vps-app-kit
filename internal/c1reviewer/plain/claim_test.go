@@ -1,9 +1,9 @@
 // target: internal/c1reviewer/plain (package plain_test)
 //
-// An app with no tenancy declared ignores every tenant claim and header:
+// An app with no teams declared ignores every team claim and header:
 // it never reads the claim, never refuses a request because of it, and
 // its conditions do not change even if an identity somehow carries a
-// tenant. Its background jobs see the same context they did on main.
+// team. Its background jobs see the same context they did on main.
 package plain_test
 
 import (
@@ -28,7 +28,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
 
-const plainApp = "tenantdemo"
+const plainApp = "teamdemo"
 
 func plainRouter(t *testing.T, k signedid.Key) *router.Router {
 	t.Helper()
@@ -38,19 +38,19 @@ func plainRouter(t *testing.T, k signedid.Key) *router.Router {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := router.New(router.Options{PublicOrigin: "https://tenantdemo.example.org", App: plainApp, Assertion: v})
+	rt := router.New(router.Options{PublicOrigin: "https://teamdemo.example.org", App: plainApp, Assertion: v})
 	rt.HandleFunc("GET /mine", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 		id, _ := gateway.From(r.Context())
-		_ = json.NewEncoder(w).Encode(map[string]any{"tenant": id.Tenant, "email": id.Email})
+		_ = json.NewEncoder(w).Encode(map[string]any{"team": id.Team, "email": id.Email})
 	})
 	return rt
 }
 
-func plainSigned(k signedid.Key, rawTenant string) *http.Request {
+func plainSigned(k signedid.Key, rawTeam string) *http.Request {
 	c := signedid.NewClaims(plainApp, "ann@example.org", "user", "person", time.Now())
 	b, _ := json.Marshal(c)
-	if rawTenant != "" {
-		b = append(b[:len(b)-1], []byte(`,"tenant":`+rawTenant+`}`)...)
+	if rawTeam != "" {
+		b = append(b[:len(b)-1], []byte(`,"team":`+rawTeam+`}`)...)
 	}
 	r := httptest.NewRequest("GET", "/mine", nil)
 	r.Header.Set(gateway.HeaderUser, "ann@example.org")
@@ -60,7 +60,7 @@ func plainSigned(k signedid.Key, rawTenant string) *http.Request {
 	return r
 }
 
-func TestPlainAppIgnoresTenantClaimsAndHeaders(t *testing.T) {
+func TestPlainAppIgnoresTeamClaimsAndHeaders(t *testing.T) {
 	k := signedid.Generate()
 	rt := plainRouter(t, k)
 	for _, c := range []struct {
@@ -84,18 +84,18 @@ func TestPlainAppIgnoresTenantClaimsAndHeaders(t *testing.T) {
 		w := httptest.NewRecorder()
 		rt.ServeHTTP(w, r)
 		if w.Code != 200 {
-			t.Errorf("%s: %d; a plain app must not refuse a request over a tenant", c.name, w.Code)
+			t.Errorf("%s: %d; a plain app must not refuse a request over a team", c.name, w.Code)
 			continue
 		}
-		if !strings.Contains(w.Body.String(), `"tenant":""`) {
-			t.Errorf("%s: the plain app read a tenant: %s", c.name, w.Body.String())
+		if !strings.Contains(w.Body.String(), `"team":""`) {
+			t.Errorf("%s: the plain app read a team: %s", c.name, w.Body.String())
 		}
 	}
 }
 
-// Even an identity that carries a tenant (from a bug, a job or a test) gives
+// Even an identity that carries a team (from a bug, a job or a test) gives
 // a plain app exactly main's conditions.
-func TestPlainConditionsIgnoreAnIdentitysTenant(t *testing.T) {
+func TestPlainConditionsIgnoreAnIdentitysTeam(t *testing.T) {
 	p := plainPolicy(t)
 	want := conditions(t, p, ctxFor)
 	got := conditions(t, p, func(id *gateway.Identity) context.Context {
@@ -103,16 +103,16 @@ func TestPlainConditionsIgnoreAnIdentitysTenant(t *testing.T) {
 			return context.Background()
 		}
 		with := *id
-		with.Tenant = "alpha"
+		with.Team = "alpha"
 		return verified.MarkPerson(gateway.WithIdentity(context.Background(), with), with.Email, with.Roles)
 	})
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		for i := range want {
 			if i >= len(got) || got[i] != want[i] {
-				t.Fatalf("a tenant on the identity changed a plain condition:\n with    %s\n without %s", at(got, i), want[i])
+				t.Fatalf("a team on the identity changed a plain condition:\n with    %s\n without %s", at(got, i), want[i])
 			}
 		}
-		t.Fatal("a tenant on the identity changed the plain conditions")
+		t.Fatal("a team on the identity changed the plain conditions")
 	}
 }
 

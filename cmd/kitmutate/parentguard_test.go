@@ -30,31 +30,31 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-tenancy:
-  label: Workspace
+teams:
+  label: Team
 records:
   - table: replies
     label: Replies
     child_of: comments
     parent: comment_id
-    tenant: workspace
+    team: team
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    tenant: workspace
+    team: team
     read: role:admin
     change: role:admin
   - table: requests
     label: Requests
     owner: author_email
-    tenant: workspace
+    team: team
     read: managed:admin
     change: managed:admin
   - table: resources
     label: Resources
     owner: author_email
-    tenant: workspace
+    team: team
     read: private
     change: private
 `
@@ -222,14 +222,14 @@ func TestParentGuardParentOnlyRouteGuarded(t *testing.T) {
 // nothing: the child's list run rests on requests read, which never ran.
 func TestParentGuardParentOpUnused(t *testing.T) {
 	got, out := scripted(t, true, map[string]run{
-		"requests:read":   {}, // no report: unused
-		"comments":        guardedRun("comments", "", "requests:read"),
-		"comments:list":   guardedRun("comments", "list", "requests:read"),
-		"requests":        {fails: true},
-		"requests:list":   {fails: true},
-		"requests:edit":   {fails: true},
-		"requests:role":   {fails: true},
-		"requests:tenant": {fails: true},
+		"requests:read": {}, // no report: unused
+		"comments":      guardedRun("comments", "", "requests:read"),
+		"comments:list": guardedRun("comments", "list", "requests:read"),
+		"requests":      {fails: true},
+		"requests:list": {fails: true},
+		"requests:edit": {fails: true},
+		"requests:role": {fails: true},
+		"requests:team": {fails: true},
 	})
 	wantVerdict(t, got, out, "requests read", "unused")
 	wantMissedNaming(t, got, out, "comments list", "requests read")
@@ -248,17 +248,17 @@ func TestParentGuardWrongParentOperation(t *testing.T) {
 	wantMissedNaming(t, got, out, "comments list", "requests edit")
 }
 
-// A child's tenant run rests on the parent's tenant run as well. Here the
-// parent's read and whole-table runs are caught, but its tenant run is
-// MISSED, so the child's tenant run is MISSED.
-func TestParentGuardTenantNeedsParentTenantRun(t *testing.T) {
+// A child's team run rests on the parent's team run as well. Here the
+// parent's read and whole-table runs are caught, but its team run is
+// MISSED, so the child's team run is MISSED.
+func TestParentGuardTeamNeedsParentTeamRun(t *testing.T) {
 	got, out := scripted(t, true, map[string]run{
-		"requests:tenant": {lines: []string{line("requests", "tenant", "admin-b@example.org", true, "")}},
-		"comments:tenant": guardedRun("comments", "tenant", "requests:read"),
-		"comments:list":   guardedRun("comments", "list", "requests:read"),
+		"requests:team": {lines: []string{line("requests", "team", "admin-b@example.org", true, "")}},
+		"comments:team": guardedRun("comments", "team", "requests:read"),
+		"comments:list": guardedRun("comments", "list", "requests:read"),
 	})
-	wantVerdict(t, got, out, "requests tenant", "MISSED")
-	wantMissedNaming(t, got, out, "comments tenant", "requests tenant")
+	wantVerdict(t, got, out, "requests team", "MISSED")
+	wantMissedNaming(t, got, out, "comments team", "requests team")
 	// The list run rests on requests and requests read, both caught.
 	wantVerdict(t, got, out, "comments list", parentVerdict)
 }
@@ -267,17 +267,17 @@ func TestParentGuardTenantNeedsParentTenantRun(t *testing.T) {
 // and lines with no parent field keep the old verdicts.
 func TestParentGuardWidenedOrUnmarked(t *testing.T) {
 	got, out := scripted(t, true, map[string]run{
-		// Widened under the parent: another tenant's rows (design (e)).
-		"comments:tenant": {lines: []string{
-			line("comments", "tenant", "admin@example.org", false, "parent:requests:read"),
-			line("comments", "tenant", "admin-b@example.org", true, "parent:requests:read"),
+		// Widened under the parent: another team's rows (design (e)).
+		"comments:team": {lines: []string{
+			line("comments", "team", "admin@example.org", false, "parent:requests:read"),
+			line("comments", "team", "admin-b@example.org", true, "parent:requests:read"),
 		}},
 		// Plain Visible plus AND request_id = ?: widened, no field (design (a)).
 		"comments:list": {lines: []string{line("comments", "list", "owner@example.org", true, "")}},
 		// Old four-field lines that widen nobody stay guarded by the route.
 		"comments:parent": {lines: []string{line("comments", "parent", "owner@example.org", false, "")}},
 	})
-	wantVerdict(t, got, out, "comments tenant", "MISSED")
+	wantVerdict(t, got, out, "comments team", "MISSED")
 	wantVerdict(t, got, out, "comments list", "MISSED")
 	wantVerdict(t, got, out, "comments parent", "guarded")
 }

@@ -28,12 +28,12 @@ func TestMutationGuardedByParent(t *testing.T) {
 		got := run(t)
 		// The notes' own role is narrower than the request's, so switching
 		// it off shows the owner the notes on their own request.
-		for _, name := range []string{"requests", "requests read", "requests tenant", "notes list", "notes role"} {
+		for _, name := range []string{"requests", "requests read", "requests team", "notes list", "notes role"} {
 			if got[name] != caught {
 				t.Errorf("%s was %s, want caught", name, got[name])
 			}
 		}
-		for _, name := range []string{"comments tenant", "notes tenant"} {
+		for _, name := range []string{"comments team", "notes team"} {
 			if got[name] != guardedByParent {
 				t.Errorf("%s was %s, want guarded by parent", name, got[name])
 			}
@@ -47,7 +47,7 @@ func TestMutationGuardedByParent(t *testing.T) {
 	t.Run("plain Visible", func(t *testing.T) {
 		t.Setenv("TESTKIT_BUG", "plain-visible")
 		got := run(t)
-		for _, name := range []string{"comments tenant", "notes tenant"} {
+		for _, name := range []string{"comments team", "notes team"} {
 			if got[name] != missed {
 				t.Errorf("%s was %s, want MISSED", name, got[name])
 			}

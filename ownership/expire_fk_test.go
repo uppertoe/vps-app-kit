@@ -10,26 +10,26 @@ import (
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
 
-// Expire never reaches a row outside the tenant through a foreign key that
+// Expire never reaches a row outside the team through a foreign key that
 // is not a declared child_of link (the C4 code review's probe): an
-// undeclared table whose key into a tenanted table cascades or sets NULL is
+// undeclared table whose key into a team-scoped table cascades or sets NULL is
 // refused, deleting and changing nothing, while one that only references
-// the tenant's own rows, or that would stop the delete itself, is fine.
+// the team's own rows, or that would stop the delete itself, is fine.
 func TestExpireRefusesACascadeOutsideChildOf(t *testing.T) {
-	const yaml = "name: probe\ntitle: Probe\nsubdomain: probe\ndata_class: personal\ntenancy:\n  label: Workspace\nrecords:\n  - {table: requests, label: Requests, owner: author_email, tenant: ws, read: private, change: private}\n  - {table: notes, label: Notes, owner: author_email, tenant: ws, read: private, change: private}\n"
+	const yaml = "name: probe\ntitle: Probe\nsubdomain: probe\ndata_class: personal\nteams:\n  label: Team\nrecords:\n  - {table: requests, label: Requests, owner: author_email, team: ws, read: private, change: private}\n  - {table: notes, label: Notes, owner: author_email, team: ws, read: private, change: private}\n"
 	for _, c := range []struct {
 		name, ddl, rows string
 		refused         bool
 	}{
 		{"undeclared cascade", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE CASCADE, body TEXT)", "INSERT INTO attachments VALUES (1, 1, 'x')", true},
 		{"undeclared set null", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE SET NULL, body TEXT)", "INSERT INTO attachments VALUES (1, 1, 'x')", true},
-		{"declared, another tenant", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 2", true},
-		{"declared, the same tenant", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 1", false},
+		{"declared, another team", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 2", true},
+		{"declared, the same team", "CREATE TABLE attachments (id INTEGER PRIMARY KEY)", "UPDATE notes SET request_id = 1 WHERE id = 1", false},
 		{"undeclared cascade on a unique column", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_body TEXT REFERENCES requests(body) ON DELETE CASCADE)", "INSERT INTO attachments VALUES (1, 'r-a')", true},
-		{"undeclared, other tenant's request only", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE CASCADE, body TEXT)", "INSERT INTO attachments VALUES (1, 2, 'x')", false},
+		{"undeclared, other team's request only", "CREATE TABLE attachments (id INTEGER PRIMARY KEY, request_id INTEGER REFERENCES requests(id) ON DELETE CASCADE, body TEXT)", "INSERT INTO attachments VALUES (1, 2, 'x')", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			tenancyEnv(t)
+			teamsEnv(t)
 			db, err := sqlitex.Open(filepath.Join(t.TempDir(), "p.db"))
 			if err != nil {
 				t.Fatal(err)

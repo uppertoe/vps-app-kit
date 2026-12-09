@@ -1,13 +1,13 @@
 // target: internal/c1reviewer/routing (a new directory; package routing_test)
 //
-// Reviewer tests for C1: where the router takes the tenant from. They live
+// Reviewer tests for C1: where the router takes the team from. They live
 // in a package of their own because the kit may keep "this app declares
-// tenancy" as process-wide state once ownership.New has loaded a tenancy
+// teams" as process-wide state once ownership.New has loaded a teams
 // manifest; the plain-app invariants run in internal/c1reviewer/plain, a
 // separate binary that never loads one.
 //
-// enableTenancy is the one place that turns tenancy on. The design note
-// says the router reads the claim only for an app that declares tenancy but
+// enableTeams is the one place that turns teams on. The design note
+// says the router reads the claim only for an app that declares teams but
 // not how the router learns it; if the implementation takes a router
 // option instead, set it in newRouter and leave the tests alone.
 package routing_test
@@ -40,42 +40,42 @@ import (
 )
 
 const (
-	app    = "tenantdemo"
-	origin = "https://tenantdemo.example.org"
+	app    = "teamdemo"
+	origin = "https://teamdemo.example.org"
 )
 
-const tenancyYAML = `name: tenantdemo
-title: Tenant demo
-subdomain: tenantdemo
+const teamsYAML = `name: teamdemo
+title: Team demo
+subdomain: teamdemo
 data_class: personal
-tenancy:
-  label: Workspace
+teams:
+  label: Team
 records:
   - table: requests
     label: Requests
     owner: author_email
-    tenant: workspace
+    team: team
     read: private
     change: private
 `
 
-const tenancySchema = `CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL);`
+const teamsSchema = `CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);`
 
-// enableTenancy loads the tenancy manifest through ownership.New, as an app
+// enableTeams loads the teams manifest through ownership.New, as an app
 // does at start-up, and returns the policy and its database.
-func enableTenancy(t *testing.T) (*ownership.Policy, *sql.DB) {
+func enableTeams(t *testing.T) (*ownership.Policy, *sql.DB) {
 	t.Helper()
-	t.Setenv(ownership.SettingTenant, "true")
+	t.Setenv(ownership.SettingTeam, "true")
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(tenancySchema); err != nil {
+	if _, err := db.Exec(teamsSchema); err != nil {
 		t.Fatal(err)
 	}
-	m, err := manifest.Parse([]byte(tenancyYAML))
+	m, err := manifest.Parse([]byte(teamsYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,19 +101,19 @@ func newRouter(t *testing.T, mode gateway.AssertionMode, k signedid.Key, log *sl
 	return router.New(router.Options{PublicOrigin: origin, App: app, Assertion: v, Log: log})
 }
 
-// echo answers with the identity's tenant and whatever Remote-Tenant the
+// echo answers with the identity's team and whatever Remote-Tenant the
 // handler can still see.
 func echo(w http.ResponseWriter, r *http.Request) {
 	id, ok := gateway.From(r.Context())
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": ok, "tenant": id.Tenant, "email": id.Email,
+		"ok": ok, "team": id.Team, "email": id.Email,
 		"header": r.Header.Values(gateway.HeaderTenant),
 	})
 }
 
 type seen struct {
 	OK     bool     `json:"ok"`
-	Tenant string   `json:"tenant"`
+	Team   string   `json:"team"`
 	Email  string   `json:"email"`
 	Header []string `json:"header"`
 }
@@ -127,28 +127,28 @@ func decode(t *testing.T, w *httptest.ResponseRecorder) seen {
 	return s
 }
 
-// claims builds the gateway's claims for sub with the tenant member given
+// claims builds the gateway's claims for sub with the team member given
 // as raw JSON; "" leaves the member out.
-func claims(sub, roles, rawTenant string, now time.Time) []byte {
+func claims(sub, roles, rawTeam string, now time.Time) []byte {
 	c := signedid.NewClaims(app, sub, roles, signedid.ReaderFor(sub), now)
 	b, _ := json.Marshal(c)
-	if rawTenant == "" {
+	if rawTeam == "" {
 		return b
 	}
-	return append(b[:len(b)-1], []byte(`,"tenant":`+rawTenant+`}`)...)
+	return append(b[:len(b)-1], []byte(`,"team":`+rawTeam+`}`)...)
 }
 
 func mint(k signedid.Key, body []byte) string {
 	return k.MintRaw(`{"alg":"EdDSA","typ":"JWT","kid":"`+k.KID+`"}`, body)
 }
 
-// signed builds a gated request for sub whose assertion carries rawTenant.
-func signed(k signedid.Key, method, path, sub, roles, rawTenant string) *http.Request {
+// signed builds a gated request for sub whose assertion carries rawTeam.
+func signed(k signedid.Key, method, path, sub, roles, rawTeam string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
 	r.Header.Set(gateway.HeaderUser, sub)
 	r.Header.Set(gateway.HeaderEmail, sub)
 	r.Header.Set(gateway.HeaderRoles, roles)
-	r.Header.Set(gateway.HeaderAssertion, mint(k, claims(sub, roles, rawTenant, time.Now())))
+	r.Header.Set(gateway.HeaderAssertion, mint(k, claims(sub, roles, rawTeam, time.Now())))
 	return r
 }
 

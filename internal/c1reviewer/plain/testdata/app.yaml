@@ -1,7 +1,7 @@
-# Reviewer fixture for C1: the same app with NO tenancy declared.
-name: tenantdemo
-title: Tenant demo
-subdomain: tenantdemo
+# Reviewer fixture for C1: the same app with NO teams declared.
+name: teamdemo
+title: Team demo
+subdomain: teamdemo
 data_class: personal
 roles:
   - name: admin
@@ -20,7 +20,7 @@ records:
     label: Resources
     read: public
     change: role:admin
-    reason: Everyone in a workspace sees the resources they may book
+    reason: Everyone in a team sees the resources they may book
   - table: bookings
     label: Bookings
     owner: booker_email
@@ -34,7 +34,7 @@ records:
     read: private
     change: private
     read_flag: shared
-    reason: An author may share a recipe with everyone in the workspace
+    reason: An author may share a recipe with everyone in the team
   - table: notices
     label: Notices
     read: public

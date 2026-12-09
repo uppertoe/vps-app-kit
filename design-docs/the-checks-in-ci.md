@@ -167,15 +167,15 @@ also sends one token made with the published key, which the app must admit,
 so that the refusals are known to be the app's own. An app on a kit older than
 the check is tested on its headers alone, and kitgate says so.
 
-An app that keeps its records apart for each workspace starts only with the
-gateway's tenant setting and in enforce mode, so kitgate starts it with
+An app that keeps its records apart for each team starts only with the
+gateway's team setting and in enforce mode, so kitgate starts it with
 `GATEWAY_SENDS_TENANT=true` and refuses any other `-assertion`. The standard
-gateway signs no tenant claim, so every person kitgate signs in through Caddy
-is in no workspace. The route levels do not depend on the workspace, so they
+gateway signs no team claim, so every person kitgate signs in through Caddy
+is in no team. The route levels do not depend on the team, so they
 are checked that way. Going round Caddy, kitgate also sends a token with a
-tenant claim made with the published key, which the app must admit, and one
+team claim made with the published key, which the app must admit, and one
 whose claim the gateway never signs, which the app must refuse. The comparison
-with the matrix leaves out the Another tenant column, which says nothing about
+with the matrix leaves out the Another team column, which says nothing about
 a route's level; the access matrix's own tests check it. The locked-down probe
 starts such an app with the same settings and the app's development key set,
 `testdata/dev-signing-keys.pub`.

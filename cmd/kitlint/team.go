@@ -13,7 +13,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/manifest"
 )
 
-// The team checks fail an app that declares tenancy when its code could
+// The team checks fail an app that declares teams when its code could
 // build or borrow a team the router did not verify. They are findings, not
 // warnings: the team an identity names decides whose records a request
 // reaches, and a way to choose it is not a design decision for the author.
@@ -30,7 +30,7 @@ import (
 var bannedStd = map[string]bool{"reflect": true, "unsafe": true, "C": true}
 
 // allowedThirdParty are the only imports from outside the standard library,
-// the kit and the app's own module that an app declaring tenancy may make.
+// the kit and the app's own module that an app declaring teams may make.
 // Any other package could reach the database or a context value outside the
 // kit's own code, so it is refused until the kit's list names it; the list
 // is reviewed with the kit.
@@ -43,10 +43,10 @@ const (
 	teamHint   = "the router attaches the verified team, and an app takes it from there"
 )
 
-// checkTeam returns the findings for an app that declares tenancy, and none
+// checkTeam returns the findings for an app that declares teams, and none
 // for any other.
 func checkTeam(root string, m *manifest.Manifest) ([]finding, error) {
-	if !m.Tenanted() {
+	if !m.TeamScoped() {
 		return nil, nil
 	}
 	var out []finding
@@ -127,7 +127,7 @@ func lintTeamSource(rel string, src []byte, module string) ([]finding, error) {
 				}
 			}
 			if !ok {
-				add(imp, p+" is not on the list of third-party packages an app declaring tenancy may import; ask for it to be added to the kit's list")
+				add(imp, p+" is not on the list of third-party packages an app declaring teams may import; ask for it to be added to the kit's list")
 			}
 		}
 	}

@@ -1,16 +1,16 @@
 // target: internal/c4reviewer/fixture/fixture.go (package fixture; not a
 // test file, so the three C4 reviewer test packages can share it)
 //
-// Reviewer fixture for C4 (tenant lifecycle), written from the design note
-// alone. It builds a tenancy app whose declared tables cover every shape the
+// Reviewer fixture for C4 (team lifecycle), written from the design note
+// alone. It builds a teams app whose declared tables cover every shape the
 // lifecycle calls must handle: a parent, its child and grandchild, a
-// baseline table with children in each tenant, a table with a read flag, an
+// baseline table with children in each team, a table with a read flag, an
 // on_behalf table and a table with no owner. It also keeps one undeclared
-// table that happens to have a tenant-looking column.
+// table that happens to have a team-looking column.
 //
 // Every row's body is a unique marker, so a test can say exactly which rows
-// went. Tenant values include neighbours that a prefix match, a LIKE or a
-// GLOB would confuse with the tenant being expired, and look-alike values
+// went. Team values include neighbours that a prefix match, a LIKE or a
+// GLOB would confuse with the team being expired, and look-alike values
 // that only a byte-exact comparison keeps apart.
 //
 // Only the adapters in adapters.go name the C4 calls whose signatures the
@@ -32,10 +32,10 @@ import (
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
 
-// Target is the tenant most tests expire.
+// Target is the team most tests expire.
 const Target = "ws-a"
 
-// Valid lists every valid tenant the fixture seeds. Each one is a prefix,
+// Valid lists every valid team the fixture seeds. Each one is a prefix,
 // a suffix, a LIKE pattern or a LIKE match of another:
 //
 //	ws      prefix of ws-a, ws-ab, ws_a, wsxa
@@ -44,12 +44,12 @@ const Target = "ws-a"
 //	ws_a    as a LIKE pattern matches ws-a and wsxa
 //	wsxa    matched by LIKE 'ws_a'
 //	xws-a   ends with ws-a
-//	ws-b    an ordinary second tenant
+//	ws-b    an ordinary second team
 var Valid = []string{"ws", "ws-a", "ws-ab", "ws_a", "wsxa", "xws-a", "ws-b"}
 
-// LookAlikes are tenant values stored directly in the database that are
+// LookAlikes are team values stored directly in the database that are
 // not valid identifiers but resemble ws-a. No call may ever count or delete
-// them, because no valid tenant equals them byte for byte.
+// them, because no valid team equals them byte for byte.
 var LookAlikes = []string{
 	"WS-A", "Ws-a", "ws-a ", " ws-a", "ws-a\x00", "ws-a\n", "",
 	"ws‐a", // U+2010 HYPHEN
@@ -58,8 +58,8 @@ var LookAlikes = []string{
 	"ｗｓ-a", // full-width ws
 }
 
-// Invalid are tenant arguments every lifecycle call must refuse with
-// ownership.ErrNoTenant, without counting or deleting anything.
+// Invalid are team arguments every lifecycle call must refuse with
+// ownership.ErrNoTeam, without counting or deleting anything.
 var Invalid = []string{
 	"", "100", "0100", "1ws", "-ws", "_ws",
 	"WS-A", "Ws-a", "ws-A",
@@ -73,16 +73,16 @@ var Invalid = []string{
 	"ws‐a", "wѕ-a", "ws-а", "ｗｓ-a",
 }
 
-// Long64 is the longest valid tenant.
+// Long64 is the longest valid team.
 var Long64 = "a" + strings.Repeat("b", 63)
 
-// AppYAML declares tenancy and every table shape the lifecycle covers.
+// AppYAML declares teams and every table shape the lifecycle covers.
 const AppYAML = `name: lifedemo
 title: Lifecycle demo
 subdomain: lifedemo
 data_class: personal
-tenancy:
-  label: Workspace
+teams:
+  label: Team
 roles:
   - name: admin
     label: Administrator
@@ -90,60 +90,60 @@ records:
   - table: requests
     label: Requests
     owner: author_email
-    tenant: ws
+    team: ws
     read: managed:admin
     change: managed:admin
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    tenant: ws
+    team: ws
   - table: replies
     label: Replies
     child_of: comments
     parent: comment_id
-    tenant: ws
+    team: ws
   - table: resources
     label: Resources
-    tenant: ws
+    team: ws
     baseline: true
     read: public
     change: role:admin
-    reason: Everyone in a workspace sees the resources they may book
+    reason: Everyone in a team sees the resources they may book
   - table: bookings
     label: Bookings
     owner: booker_email
     child_of: resources
     parent: resource_id
-    tenant: ws
+    team: ws
     read: private
     change: private
   - table: recipes
     label: Recipes
     owner: author_email
-    tenant: ws
+    team: ws
     read: private
     change: private
     read_flag: shared
-    reason: An author may share a recipe with everyone in the workspace
+    reason: An author may share a recipe with everyone in the team
   - table: loans
     label: Loans
     owner: borrower_email
-    tenant: ws
+    team: ws
     read: managed:admin
     change: role:admin
     create: on_behalf:admin
     recorded_by: lent_by
   - table: notices
     label: Notices
-    tenant: ws
+    team: ws
     read: public
     change: role:admin
     create: public
     reason: Every member reads the notices, and anyone may post one
 `
 
-// Declared lists the tenanted tables AppYAML declares.
+// Declared lists the team-scoped tables AppYAML declares.
 var Declared = []string{"requests", "comments", "replies", "resources", "bookings", "recipes", "loans", "notices"}
 
 // Schema builds every table. Children reference their parents with
@@ -169,10 +169,10 @@ const (
 	NoAction = ""
 )
 
-// Env sets what a tenancy app needs to start.
+// Env sets what a teams app needs to start.
 func Env(t testing.TB) {
 	t.Helper()
-	t.Setenv(ownership.SettingTenant, "true")
+	t.Setenv(ownership.SettingTeam, "true")
 	t.Setenv(gateway.EnvAssertion, "enforce")
 }
 
@@ -199,8 +199,8 @@ func Manifest(t testing.TB) *manifest.Manifest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !m.Tenanted() {
-		t.Fatal("the fixture declares tenancy but Tenanted says it does not")
+	if !m.TeamScoped() {
+		t.Fatal("the fixture declares teams but TeamScoped says it does not")
 	}
 	return m
 }
@@ -224,9 +224,9 @@ func SetupWith(t testing.TB, onDelete string) (*ownership.Policy, *sql.DB) {
 	return p, db
 }
 
-// Seed adds the baseline, then one family of rows for every valid tenant,
-// every look-alike and NULL. Every child is in its parent's tenant, except
-// bookings on the baseline resource, which belong to the booking's tenant
+// Seed adds the baseline, then one family of rows for every valid team,
+// every look-alike and NULL. Every child is in its parent's team, except
+// bookings on the baseline resource, which belong to the booking's team
 // as CreateUnder stores them.
 func Seed(t testing.TB, db *sql.DB) {
 	t.Helper()
@@ -239,7 +239,7 @@ func Seed(t testing.TB, db *sql.DB) {
 		values = append(values, v)
 	}
 	for i, v := range values {
-		m := fmt.Sprintf("%d", i) // marker suffix; the tenant may not be printable
+		m := fmt.Sprintf("%d", i) // marker suffix; the team may not be printable
 		req := insert(t, db, `INSERT INTO requests(author_email, ws, body) VALUES ('owner@example.org', ?, ?)`, v, "req-"+m)
 		com := insert(t, db, `INSERT INTO comments(request_id, ws, body) VALUES (?, ?, ?)`, req, v, "com-"+m)
 		insert(t, db, `INSERT INTO replies(comment_id, ws, body) VALUES (?, ?, ?)`, com, v, "rep-"+m)
@@ -283,13 +283,13 @@ func Insert(t testing.TB, db *sql.DB, q string, args ...any) int64 {
 // Row is one row of a table as the fixture tracks it.
 type Row struct {
 	Table, Body string
-	Tenant      sql.NullString
+	Team        sql.NullString
 }
 
 func (r Row) String() string {
 	ws := "NULL"
-	if r.Tenant.Valid {
-		ws = fmt.Sprintf("%q", r.Tenant.String)
+	if r.Team.Valid {
+		ws = fmt.Sprintf("%q", r.Team.String)
 	}
 	return fmt.Sprintf("%s/%s(ws=%s)", r.Table, r.Body, ws)
 }
@@ -309,7 +309,7 @@ func Rows(t testing.TB, db *sql.DB) map[string]Row {
 		for rows.Next() {
 			var r Row
 			r.Table = tbl
-			if err := rows.Scan(&r.Body, &r.Tenant); err != nil {
+			if err := rows.Scan(&r.Body, &r.Team); err != nil {
 				t.Fatal(err)
 			}
 			out[tbl+"/"+r.Body] = r
@@ -322,19 +322,19 @@ func Rows(t testing.TB, db *sql.DB) map[string]Row {
 	return out
 }
 
-// Of reports whether the row's tenant is exactly tenant, byte for byte.
-func (r Row) Of(tenant string) bool { return r.Tenant.Valid && r.Tenant.String == tenant }
+// Of reports whether the row's team is exactly team, byte for byte.
+func (r Row) Of(team string) bool { return r.Team.Valid && r.Team.String == team }
 
 // Declares reports whether the row's table is declared in app.yaml.
 func (r Row) Declares() bool { return r.Table != "notes" }
 
-// Expected counts, per declared table, the rows Expire(tenant) must delete,
+// Expected counts, per declared table, the rows Expire(team) must delete,
 // from a snapshot taken before.
-func Expected(before map[string]Row, tenant string) (map[string]int64, int64) {
+func Expected(before map[string]Row, team string) (map[string]int64, int64) {
 	per := map[string]int64{}
 	var total int64
 	for _, r := range before {
-		if r.Declares() && r.Of(tenant) {
+		if r.Declares() && r.Of(team) {
 			per[r.Table]++
 			total++
 		}
@@ -342,14 +342,14 @@ func Expected(before map[string]Row, tenant string) (map[string]int64, int64) {
 	return per, total
 }
 
-// CheckOnlyTenantGone fails the test unless after is exactly before less
-// the declared rows whose tenant is exactly tenant.
-func CheckOnlyTenantGone(t testing.TB, before, after map[string]Row, tenant string) {
+// CheckOnlyTeamGone fails the test unless after is exactly before less
+// the declared rows whose team is exactly team.
+func CheckOnlyTeamGone(t testing.TB, before, after map[string]Row, team string) {
 	t.Helper()
 	var wrongGone, wrongKept, appeared []string
 	for k, r := range before {
 		_, kept := after[k]
-		shouldGo := r.Declares() && r.Of(tenant)
+		shouldGo := r.Declares() && r.Of(team)
 		switch {
 		case shouldGo && kept:
 			wrongKept = append(wrongKept, r.String())
@@ -366,13 +366,13 @@ func CheckOnlyTenantGone(t testing.TB, before, after map[string]Row, tenant stri
 	sort.Strings(wrongKept)
 	sort.Strings(appeared)
 	if len(wrongGone) > 0 {
-		t.Errorf("Expire(%q) deleted rows that are not the tenant's: %v", tenant, wrongGone)
+		t.Errorf("Expire(%q) deleted rows that are not the team's: %v", team, wrongGone)
 	}
 	if len(wrongKept) > 0 {
-		t.Errorf("Expire(%q) left the tenant's rows behind: %v", tenant, wrongKept)
+		t.Errorf("Expire(%q) left the team's rows behind: %v", team, wrongKept)
 	}
 	if len(appeared) > 0 {
-		t.Errorf("rows appeared during Expire(%q): %v", tenant, appeared)
+		t.Errorf("rows appeared during Expire(%q): %v", team, appeared)
 	}
 }
 

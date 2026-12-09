@@ -129,7 +129,7 @@ func TestBadURLsRefused(t *testing.T) {
 			t.Errorf("the refusal echoes the URL's password: %v", err)
 		}
 		q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)
-		if _, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"), fixture.Options(u, fixture.Token)); err == nil {
+		if _, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"), fixture.Options(u, fixture.Token)); err == nil {
 			t.Errorf("events.New accepted %s by hand: %q", why, u)
 		}
 	}
@@ -154,7 +154,7 @@ func TestTokenRules(t *testing.T) {
 			}
 		}
 		q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)
-		if _, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"), fixture.Options("http://frontdesk:8080/events", tok)); err == nil {
+		if _, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"), fixture.Options("http://frontdesk:8080/events", tok)); err == nil {
 			t.Errorf("events.New accepted a token with %s by hand", why)
 		}
 	}
@@ -180,14 +180,14 @@ func TestOneWithoutTheOtherRefused(t *testing.T) {
 			t.Errorf("FromEnv accepted URL %q with token set %v", c.url, c.tok != "")
 		}
 		q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)
-		if _, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"), fixture.Options(c.url, c.tok)); err == nil {
+		if _, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"), fixture.Options(c.url, c.tok)); err == nil {
 			t.Errorf("events.New accepted URL %q with token set %v", c.url, c.tok != "")
 		}
 	}
 }
 
 // Both unset: events are off. New succeeds, Emit returns nil, and nothing
-// is enqueued or sent, for a declared name with a valid tenant.
+// is enqueued or sent, for a declared name with a valid team.
 func TestBothUnsetIsOff(t *testing.T) {
 	t.Setenv("EVENTS_URL", "")
 	t.Setenv("EVENTS_TOKEN", "")
@@ -200,7 +200,7 @@ func TestBothUnsetIsOff(t *testing.T) {
 	}
 	db := fixture.OpenDB(t)
 	q, _ := fixture.NewQueue(t, db, 1)
-	e, err := fixture.New(q, fixture.TenantedWith(t, fixture.AllEvents), o)
+	e, err := fixture.New(q, fixture.TeamScopedWith(t, fixture.AllEvents), o)
 	if err != nil {
 		t.Fatalf("events.New refused events off: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestBothUnsetIsOff(t *testing.T) {
 		}
 	}
 	// An undeclared Name is still a programming error, on or off.
-	e2, _ := fixture.New(q2(t), fixture.TenantedWith(t, "events: [booking.made]\n"), o)
+	e2, _ := fixture.New(q2(t), fixture.TeamScopedWith(t, "events: [booking.made]\n"), o)
 	if e2 != nil {
 		if err := fixture.Emit(fixture.Member("alpha"), e2, events.AccessRefused); err == nil {
 			t.Error("with events off, an undeclared Name was accepted; an app would ship the mistake unseen (finding: off hides refusals)")

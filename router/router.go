@@ -238,13 +238,13 @@ func (rt *Router) wrap(level access.Level, h http.Handler) http.Handler {
 		inner = secure.NoStore(secure.LimitBody(rt.opts.MaxBody,
 			secure.SameOrigin(rt.opts.PublicOrigin, rt.refuse(http.StatusForbidden))(rt.gate(level, h))))
 	}
-	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTenantHeader(inner))
+	return secure.HeadersFramedBy(rt.opts.Frame.Ancestor(), dropTeamHeader(inner))
 }
 
-// dropTenantHeader deletes Remote-Tenant and Remote-Team on every route. The gateway never
-// sends it (the tenant travels only in the signed assertion), so any copy
+// dropTeamHeader deletes Remote-Tenant and Remote-Team on every route. The gateway never
+// sends it (the team travels only in the signed assertion), so any copy
 // came from somewhere else, and nothing may read it.
-func dropTenantHeader(h http.Handler) http.Handler {
+func dropTeamHeader(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gateway.DeleteHeader(r.Header, gateway.HeaderTenant)
 		gateway.DeleteHeader(r.Header, gateway.HeaderTeam)
@@ -266,13 +266,13 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
 			return
 		}
-		// The tenant comes only from the verified assertion's tenant claim,
-		// and only for an app whose app.yaml declares tenancy, which
-		// ownership.New records with gateway.RequireTenancy; there is no
-		// option to forget. The dev stand-in carries its own tenant.
-		tenanted := gateway.TenancyRequired()
-		if !id.Dev || !tenanted {
-			id.Tenant = ""
+		// The team comes only from the verified assertion's team claim,
+		// and only for an app whose app.yaml declares teams, which
+		// ownership.New records with gateway.RequireTeams; there is no
+		// option to forget. The dev stand-in carries its own team.
+		teamScoped := gateway.TeamsRequired()
+		if !id.Dev || !teamScoped {
+			id.Team = ""
 		}
 		mode := rt.assert.Mode()
 		if mode != gateway.AssertionOff && !id.Dev {
@@ -280,8 +280,8 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			switch {
 			case err == nil:
 				id.Reader = a.Reader
-				if tenanted {
-					if id.Tenant, err = a.Tenant(); err != nil {
+				if teamScoped {
+					if id.Team, err = a.Team(); err != nil {
 						rt.assert.Report(r, err)
 						rt.opts.Deny(w, r, http.StatusUnauthorized)
 						return
@@ -294,7 +294,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 				rt.assert.Report(r, err)
 			}
 		}
-		if tenanted && !id.Dev && mode != gateway.AssertionEnforce {
+		if teamScoped && !id.Dev && mode != gateway.AssertionEnforce {
 			// ownership.New refuses to start in this case; this is the
 			// second lock, for a router built without it.
 			rt.opts.Deny(w, r, http.StatusUnauthorized)
@@ -304,7 +304,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Tenant), id.Email, id.Roles)))
+		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Roles)))
 	})
 }
 
@@ -330,7 +330,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if KitPath(r.URL.Path) {
 		// The kit's internal paths are served only on the internal
-		// listener (package tenancy), never on the app's router, whatever
+		// listener (package teams), never on the app's router, whatever
 		// catch-all route the app registers.
 		rt.opts.Deny(w, r, http.StatusNotFound)
 		return

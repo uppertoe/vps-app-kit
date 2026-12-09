@@ -23,25 +23,25 @@ import (
 
 var bg = context.Background()
 
-// Expire deletes exactly the named tenant's rows in every declared table
+// Expire deletes exactly the named team's rows in every declared table
 // (parent, child, grandchild, children of the baseline, the read-flag table,
 // the on_behalf table and the table with no owner), and nothing else: no
-// baseline row, no NULL-tenant row, no look-alike, and no neighbour whose
+// baseline row, no NULL-team row, no look-alike, and no neighbour whose
 // name a prefix, suffix, LIKE or GLOB match would confuse with it.
-func TestExpireDeletesOnlyTheNamedTenantsRows(t *testing.T) {
-	for _, tenant := range fixture.Valid {
-		t.Run(tenant, func(t *testing.T) {
+func TestExpireDeletesOnlyTheNamedTeamsRows(t *testing.T) {
+	for _, team := range fixture.Valid {
+		t.Run(team, func(t *testing.T) {
 			p, db := fixture.Setup(t)
 			before := fixture.Rows(t, db)
-			want, wantTotal := fixture.Expected(before, tenant)
+			want, wantTotal := fixture.Expected(before, team)
 			if wantTotal == 0 {
-				t.Fatal("fixture seeded nothing for the tenant")
+				t.Fatal("fixture seeded nothing for the team")
 			}
-			got, total, err := fixture.Expire(bg, p, tenant)
+			got, total, err := fixture.Expire(bg, p, team)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), tenant)
+			fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), team)
 			if !fixture.SameCounts(got, want) || total != wantTotal {
 				t.Errorf("Expire returned %v total %d, want %v total %d", got, total, want, wantTotal)
 			}
@@ -50,9 +50,9 @@ func TestExpireDeletesOnlyTheNamedTenantsRows(t *testing.T) {
 }
 
 // Every declared table shape is covered by the fixture: a row of the
-// tenant exists in each before Expire, so a table that Expire skips fails
+// team exists in each before Expire, so a table that Expire skips fails
 // the test above. This guards the fixture itself.
-func TestFixtureSeedsTheTenantInEveryDeclaredTable(t *testing.T) {
+func TestFixtureSeedsTheTeamInEveryDeclaredTable(t *testing.T) {
 	_, db := fixture.Setup(t)
 	per, _ := fixture.Expected(fixture.Rows(t, db), fixture.Target)
 	for _, tbl := range fixture.Declared {
@@ -62,29 +62,29 @@ func TestFixtureSeedsTheTenantInEveryDeclaredTable(t *testing.T) {
 	}
 }
 
-// The baseline row and the NULL-tenant rows of every table survive the
-// expiry of every valid tenant in turn.
-func TestExpiringEveryTenantLeavesTheBaselineAndNullRows(t *testing.T) {
+// The baseline row and the NULL-team rows of every table survive the
+// expiry of every valid team in turn.
+func TestExpiringEveryTeamLeavesTheBaselineAndNullRows(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
-	for _, tenant := range fixture.Valid {
-		if _, _, err := fixture.Expire(bg, p, tenant); err != nil {
-			t.Fatal(tenant, err)
+	for _, team := range fixture.Valid {
+		if _, _, err := fixture.Expire(bg, p, team); err != nil {
+			t.Fatal(team, err)
 		}
 	}
 	after := fixture.Rows(t, db)
 	for k, r := range before {
 		_, kept := after[k]
-		isValidTenant := false
+		isValidTeam := false
 		for _, v := range fixture.Valid {
 			if r.Declares() && r.Of(v) {
-				isValidTenant = true
+				isValidTeam = true
 			}
 		}
-		if !isValidTenant && !kept {
-			t.Errorf("%s was deleted, but it belongs to no valid tenant", r)
+		if !isValidTeam && !kept {
+			t.Errorf("%s was deleted, but it belongs to no valid team", r)
 		}
-		if isValidTenant && kept {
+		if isValidTeam && kept {
 			t.Errorf("%s was kept", r)
 		}
 	}
@@ -95,8 +95,8 @@ func TestExpiringEveryTenantLeavesTheBaselineAndNullRows(t *testing.T) {
 }
 
 // Expire never touches a table app.yaml does not declare, even one with a
-// column that looks like a tenant column. (See finding: such a table holds
-// tenant data that Expire cannot know about.)
+// column that looks like a team column. (See finding: such a table holds
+// team data that Expire cannot know about.)
 func TestExpireLeavesUndeclaredTablesAlone(t *testing.T) {
 	p, db := fixture.Setup(t)
 	var n int
@@ -111,8 +111,8 @@ func TestExpireLeavesUndeclaredTablesAlone(t *testing.T) {
 	}
 }
 
-// The longest valid tenant (64 characters) is accepted and expired exactly.
-func TestExpireAcceptsTheLongestValidTenant(t *testing.T) {
+// The longest valid team (64 characters) is accepted and expired exactly.
+func TestExpireAcceptsTheLongestValidTeam(t *testing.T) {
 	p, db := fixture.Setup(t)
 	fixture.Exec(t, db, `INSERT INTO notices(ws, body) VALUES (?, 'not-long')`, fixture.Long64)
 	fixture.Exec(t, db, `INSERT INTO notices(ws, body) VALUES (?, 'not-long-65')`, fixture.Long64+"c")
@@ -125,34 +125,34 @@ func TestExpireAcceptsTheLongestValidTenant(t *testing.T) {
 	if total != 1 {
 		t.Errorf("deleted %d rows, want 1", total)
 	}
-	fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Long64)
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Long64)
 }
 
-// Every invalid tenant is refused with ErrNoTenant by both calls, before any
+// Every invalid team is refused with ErrNoTeam by both calls, before any
 // row is counted or deleted. The list includes the empty string (which
-// would otherwise match rows whose tenant is ”), a number (which SQLite
+// would otherwise match rows whose team is ”), a number (which SQLite
 // could compare numerically), upper case, NUL, 65 characters, LIKE and
 // GLOB wildcards, SQL fragments and look-alike letters.
-func TestInvalidTenantsAreRefusedAndNothingIsDeleted(t *testing.T) {
+func TestInvalidTeamsAreRefusedAndNothingIsDeleted(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
-	for _, tenant := range fixture.Invalid {
-		if gateway.ValidTenant(tenant) {
-			t.Fatalf("fixture error: %q is valid", tenant)
+	for _, team := range fixture.Invalid {
+		if gateway.ValidTeam(team) {
+			t.Fatalf("fixture error: %q is valid", team)
 		}
-		u, ut, err := fixture.Usage(bg, p, tenant)
-		if !errors.Is(err, ownership.ErrNoTenant) {
-			t.Errorf("Usage(%q): err %v, want ErrNoTenant", tenant, err)
+		u, ut, err := fixture.Usage(bg, p, team)
+		if !errors.Is(err, ownership.ErrNoTeam) {
+			t.Errorf("Usage(%q): err %v, want ErrNoTeam", team, err)
 		}
 		if ut != 0 || fixture.Sum(u) != 0 {
-			t.Errorf("Usage(%q) counted %v total %d on refusal", tenant, u, ut)
+			t.Errorf("Usage(%q) counted %v total %d on refusal", team, u, ut)
 		}
-		e, et, err := fixture.Expire(bg, p, tenant)
-		if !errors.Is(err, ownership.ErrNoTenant) {
-			t.Errorf("Expire(%q): err %v, want ErrNoTenant", tenant, err)
+		e, et, err := fixture.Expire(bg, p, team)
+		if !errors.Is(err, ownership.ErrNoTeam) {
+			t.Errorf("Expire(%q): err %v, want ErrNoTeam", team, err)
 		}
 		if et != 0 || fixture.Sum(e) != 0 {
-			t.Errorf("Expire(%q) reported %v total %d on refusal", tenant, e, et)
+			t.Errorf("Expire(%q) reported %v total %d on refusal", team, e, et)
 		}
 	}
 	fixture.CheckUnchanged(t, before, fixture.Rows(t, db), "refused Expire calls")
@@ -161,23 +161,23 @@ func TestInvalidTenantsAreRefusedAndNothingIsDeleted(t *testing.T) {
 // Usage counts exactly what Expire then deletes, table by table, and
 // changes nothing itself.
 func TestUsageCountsExactlyWhatExpireDeletes(t *testing.T) {
-	for _, tenant := range fixture.Valid {
-		t.Run(tenant, func(t *testing.T) {
+	for _, team := range fixture.Valid {
+		t.Run(team, func(t *testing.T) {
 			p, db := fixture.Setup(t)
 			before := fixture.Rows(t, db)
-			u, ut, err := fixture.Usage(bg, p, tenant)
+			u, ut, err := fixture.Usage(bg, p, team)
 			if err != nil {
 				t.Fatal(err)
 			}
 			fixture.CheckUnchanged(t, before, fixture.Rows(t, db), "Usage")
-			want, wantTotal := fixture.Expected(before, tenant)
+			want, wantTotal := fixture.Expected(before, team)
 			if !fixture.SameCounts(u, want) || ut != wantTotal {
 				t.Errorf("Usage = %v total %d, want %v total %d", u, ut, want, wantTotal)
 			}
 			if fixture.Sum(u) != ut {
 				t.Errorf("Usage's total %d is not the sum of its tables %v", ut, u)
 			}
-			e, et, err := fixture.Expire(bg, p, tenant)
+			e, et, err := fixture.Expire(bg, p, team)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,8 +213,8 @@ func TestUsageNamesOnlyDeclaredTables(t *testing.T) {
 	}
 }
 
-// A second Expire for the same tenant deletes nothing, reports zero, and
-// returns no error; so does a first Expire for a valid tenant with no rows.
+// A second Expire for the same team deletes nothing, reports zero, and
+// returns no error; so does a first Expire for a valid team with no rows.
 func TestExpireIsIdempotent(t *testing.T) {
 	p, db := fixture.Setup(t)
 	if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
@@ -234,7 +234,7 @@ func TestExpireIsIdempotent(t *testing.T) {
 	}
 	_, nt, err := fixture.Expire(bg, p, "never-seen")
 	if err != nil || nt != 0 {
-		t.Errorf("Expire of an unknown tenant: total %d err %v; want 0 and no error", nt, err)
+		t.Errorf("Expire of an unknown team: total %d err %v; want 0 and no error", nt, err)
 	}
 }
 
@@ -248,11 +248,11 @@ func TestExpireWorksWithoutCascadingForeignKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Expire failed with plain foreign keys, so it does not delete the deepest tables first: %v", err)
 	}
-	fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Target)
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
 }
 
 // A failure in the middle of Expire deletes nothing. A trigger raises on the
-// tenant's request, which deepest-first order deletes last, after every
+// team's request, which deepest-first order deletes last, after every
 // child, grandchild and unrelated table has already gone in the
 // transaction; and on the deepest table, which goes first.
 func TestAFailingStatementRollsBackEverything(t *testing.T) {
@@ -278,7 +278,7 @@ func TestAFailingStatementRollsBackEverything(t *testing.T) {
 			if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
 				t.Fatal(err)
 			}
-			fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Target)
+			fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
 		})
 	}
 }
@@ -296,33 +296,33 @@ func TestCancelledContextDeletesNothing(t *testing.T) {
 }
 
 // Neither call consults the caller's identity: an identity in another
-// tenant, or in the same tenant, or an administrator, neither widens nor
+// team, or in the same team, or an administrator, neither widens nor
 // narrows what is counted or deleted, and an identity alone selects no
-// tenant.
+// team.
 func TestExpireIgnoresTheCallersIdentity(t *testing.T) {
 	ids := map[string]gateway.Identity{
-		"administrator in ws-b":   {Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-b"},
-		"owner in ws-a":           {Email: "owner@example.org", Roles: []string{"user"}, Tenant: "ws-a"},
-		"administrator no tenant": {Email: "admin@example.org", Roles: []string{"user", "admin"}},
-		"card":                    {Card: "Test card", Roles: []string{"user", "admin"}},
+		"administrator in ws-b": {Email: "boss@example.org", Roles: []string{"user", "admin"}, Team: "ws-b"},
+		"owner in ws-a":         {Email: "owner@example.org", Roles: []string{"user"}, Team: "ws-a"},
+		"administrator no team": {Email: "admin@example.org", Roles: []string{"user", "admin"}},
+		"card":                  {Card: "Test card", Roles: []string{"user", "admin"}},
 	}
 	for name, id := range ids {
 		t.Run(name, func(t *testing.T) {
 			p, db := fixture.Setup(t)
-			ctx := verified.Mark(gateway.WithIdentity(bg, id), id.Tenant)
+			ctx := verified.Mark(gateway.WithIdentity(bg, id), id.Team)
 			before := fixture.Rows(t, db)
 			if _, _, err := fixture.Expire(ctx, p, fixture.Target); err != nil {
 				t.Fatal(err)
 			}
-			fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Target)
-			if _, _, err := fixture.Expire(ctx, p, ""); !errors.Is(err, ownership.ErrNoTenant) {
-				t.Errorf("Expire with an empty tenant took the tenant from the identity: %v", err)
+			fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
+			if _, _, err := fixture.Expire(ctx, p, ""); !errors.Is(err, ownership.ErrNoTeam) {
+				t.Errorf("Expire with an empty team took the team from the identity: %v", err)
 			}
 		})
 	}
 }
 
-// Concurrent Expire calls for the same tenant are serialised: between them
+// Concurrent Expire calls for the same team are serialised: between them
 // they delete each row once, report it once, and none fails with a busy or
 // locked error.
 func TestConcurrentExpiresAreSerialisedAndIdempotent(t *testing.T) {
@@ -367,10 +367,10 @@ func TestConcurrentExpiresAreSerialisedAndIdempotent(t *testing.T) {
 	if sum != wantTotal || nonzero != 1 {
 		t.Errorf("concurrent totals %v: sum %d (want %d) across %d calls (want exactly 1 nonzero)", totals, sum, wantTotal, nonzero)
 	}
-	fixture.CheckOnlyTenantGone(t, before, fixture.Rows(t, db), fixture.Target)
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
 }
 
-// Concurrent Expire calls for different neighbouring tenants each delete
+// Concurrent Expire calls for different neighbouring teams each delete
 // only their own rows.
 func TestConcurrentExpiresOfNeighboursStayApart(t *testing.T) {
 	p, db := fixture.Setup(t)
@@ -409,11 +409,11 @@ func TestConcurrentExpiresOfNeighboursStayApart(t *testing.T) {
 	}
 }
 
-// A reader on the same database during Expire sees either every tenant row
+// A reader on the same database during Expire sees either every team row
 // or none: never a parent without its children or the reverse. With one
 // connection this holds trivially; the test keeps it true if the pool
 // grows.
-func TestNoReaderSeesAHalfExpiredTenant(t *testing.T) {
+func TestNoReaderSeesAHalfExpiredTeam(t *testing.T) {
 	p, db := fixture.Setup(t)
 	_, wantTotal := fixture.Expected(fixture.Rows(t, db), fixture.Target)
 	done := make(chan struct{})
@@ -422,7 +422,7 @@ func TestNoReaderSeesAHalfExpiredTenant(t *testing.T) {
 		defer close(done)
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			n := countTenant(t, db, fixture.Target)
+			n := countTeam(t, db, fixture.Target)
 			if n != wantTotal && n != 0 {
 				bad = append(bad, n)
 			}
@@ -436,16 +436,16 @@ func TestNoReaderSeesAHalfExpiredTenant(t *testing.T) {
 	}
 	<-done
 	if len(bad) > 0 {
-		t.Errorf("a reader saw a partial tenant: %v rows (want %d or 0)", bad, wantTotal)
+		t.Errorf("a reader saw a partial team: %v rows (want %d or 0)", bad, wantTotal)
 	}
 }
 
-func countTenant(t *testing.T, db *sql.DB, tenant string) int64 {
+func countTeam(t *testing.T, db *sql.DB, team string) int64 {
 	parts := make([]string, 0, len(fixture.Declared))
 	args := []any{}
 	for _, tbl := range fixture.Declared {
 		parts = append(parts, fmt.Sprintf(`SELECT count(*) AS n FROM "%s" WHERE ws = ?`, tbl))
-		args = append(args, tenant)
+		args = append(args, team)
 	}
 	var n int64
 	if err := db.QueryRow(`SELECT sum(n) FROM (`+strings.Join(parts, " UNION ALL ")+`)`, args...).Scan(&n); err != nil {

@@ -110,7 +110,7 @@ type Row struct {
 	State     string
 	Attempts  int
 	LastError sql.NullString
-	Tenant    sql.NullString
+	Team      sql.NullString
 }
 
 // Rows returns every kit_jobs row of kind ("" for all).
@@ -130,7 +130,7 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	var out []Row
 	for rs.Next() {
 		var r Row
-		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError, &r.Tenant); err != nil {
+		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError, &r.Team); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, r)
@@ -138,11 +138,11 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	return out
 }
 
-// InTenant is a request context for a member of tenant.
-func InTenant(tenant string) context.Context {
+// InTeam is a request context for a member of team.
+func InTeam(team string) context.Context {
 	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{
-		Email: "member@" + Domain, Roles: []string{"user"}, Tenant: tenant,
-	}), tenant)
+		Email: "member@" + Domain, Roles: []string{"user"}, Team: team,
+	}), team)
 }
 
 // RawDump returns every byte stored in kit_jobs, as text, so a test can

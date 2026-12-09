@@ -118,7 +118,7 @@ var (
 )
 
 func as(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant), id.Email, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Roles)
 }
 
 // Record 1 is the owner's, record 2 the peer's, and record 99 does not exist.

@@ -1,10 +1,10 @@
 // Package events emits noticeboard events: that something happened in a
-// tenant, such as a booking, and nothing more. The club's noticeboard turns
-// the tenant into a short tag with a keyed hash, so other visitors see that
+// team, such as a booking, and nothing more. The club's noticeboard turns
+// the team into a short tag with a keyed hash, so other visitors see that
 // the club is in use without seeing anything a visitor typed.
 //
 // An event carries its name, from a fixed vocabulary that no app can extend
-// or construct from text, its tenant, and the minute. It is sent through the
+// or construct from text, its team, and the minute. It is sent through the
 // job queue, once, to an endpoint on the server's internal network, and is
 // dropped if the endpoint does not take it, so the noticeboard's
 // availability never fails, slows or retries anything in the app.
@@ -167,9 +167,9 @@ type Emitter struct {
 	// so it never holds one of the app's workers while the endpoint is slow;
 	// with the buffer full an event is dropped.
 	out chan jobs.Job
-	// expired holds the tenants expired since their events were handed
+	// expired holds the teams expired since their events were handed
 	// over, with when, so the sender drops their events; inflight cancels
-	// a post under way for an expired tenant.
+	// a post under way for an expired team.
 	expired    map[string]time.Time
 	inflight   string
 	cancelPost context.CancelFunc
@@ -218,18 +218,18 @@ func New(q *jobs.Queue, m *manifest.Manifest, o Options) (*Emitter, error) {
 	e.out = make(chan jobs.Job, outBuffer)
 	e.expired = map[string]time.Time{}
 	e.done = make(chan struct{})
-	// Expiring a tenant (ownership.Expire, jobs.ExpireTenant) cancels its
+	// Expiring a team (ownership.Expire, jobs.ExpireTeam) cancels its
 	// jobs; the events it has handed over are dropped too, and a post under
 	// way is cancelled.
-	e.stopWatch = q.WatchCancel(func(tenant string) {
+	e.stopWatch = q.WatchCancel(func(team string) {
 		e.mu.Lock()
-		e.expired[tenant] = time.Now()
+		e.expired[team] = time.Now()
 		for t, at := range e.expired {
 			if time.Since(at) > minuteSlack {
 				delete(e.expired, t)
 			}
 		}
-		if e.inflight == tenant && e.cancelPost != nil {
+		if e.inflight == team && e.cancelPost != nil {
 			e.cancelPost()
 		}
 		e.mu.Unlock()
@@ -239,8 +239,8 @@ func New(q *jobs.Queue, m *manifest.Manifest, o Options) (*Emitter, error) {
 		for j := range e.out {
 			ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 			e.mu.Lock()
-			_, gone := e.expired[j.Tenant]
-			e.inflight, e.cancelPost = j.Tenant, cancel
+			_, gone := e.expired[j.Team]
+			e.inflight, e.cancelPost = j.Team, cancel
 			e.mu.Unlock()
 			if !gone {
 				e.post(ctx, j)
@@ -292,10 +292,10 @@ const minuteLayout = "2006-01-02T15:04Z"
 
 var minuteRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$`)
 
-// Emit queues the event for the tenant of the person in ctx, at the current
+// Emit queues the event for the team of the person in ctx, at the current
 // minute. It refuses an undeclared event even with events off. With events
-// off, or no valid tenant, it does nothing. One event of each name is queued
-// for a tenant in a minute; more are dropped.
+// off, or no valid team, it does nothing. One event of each name is queued
+// for a team in a minute; more are dropped.
 func (e *Emitter) Emit(ctx context.Context, n Name) error { return e.EmitForTx(ctx, nil, n, "") }
 
 // EmitTx is Emit inside tx, so that the event is queued only if the write
@@ -321,12 +321,12 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 		return nil
 	}
 	// The event belongs to the team the router verified, not to whatever
-	// tenant an identity built by the caller names.
+	// team an identity built by the caller names.
 	team, _ := verified.Team(ctx)
-	if !gateway.ValidTenant(team) {
+	if !gateway.ValidTeam(team) {
 		return nil
 	}
-	id := gateway.Identity{Tenant: team}
+	id := gateway.Identity{Team: team}
 	minute := time.Now().UTC().Truncate(time.Minute).Format(minuteLayout)
 	if _, ok := e.resources[key]; !ok {
 		key = ""
@@ -336,7 +336,7 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 		Minute   string `json:"minute"`
 		Resource string `json:"resource,omitempty"`
 	}{n.s, minute, key})
-	// The queue takes the tenant from the identity, and keeps it in its own
+	// The queue takes the team from the identity, and keeps it in its own
 	// column; nothing else of the person goes with the job.
 	jctx := verified.Mark(gateway.WithIdentity(context.WithoutCancel(ctx), id), team)
 	opts := []jobs.Option{jobs.Ephemeral(), jobs.MaxAttempts(1), jobs.Key("kit.event|" + n.s + "|" + key + "|" + minute)}
@@ -420,7 +420,7 @@ func (e *Emitter) Flush(ctx context.Context) error {
 // post makes one attempt.
 func (e *Emitter) post(ctx context.Context, j jobs.Job) {
 	event, minute, resource, ok := e.payloadOK(j.Payload)
-	if !ok || !gateway.ValidTenant(j.Tenant) {
+	if !ok || !gateway.ValidTeam(j.Team) {
 		e.o.Log.Debug("event dropped", "event", "malformed")
 		return
 	}
@@ -433,10 +433,10 @@ func (e *Emitter) post(ctx context.Context, j jobs.Job) {
 	}
 	body, _ := json.Marshal(struct {
 		Event    string `json:"event"`
-		Tenant   string `json:"tenant"`
+		Team     string `json:"team"`
 		Minute   string `json:"minute"`
 		Resource string `json:"resource,omitempty"`
-	}{event, j.Tenant, minute, resource})
+	}{event, j.Team, minute, resource})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.o.URL, bytes.NewReader(body))
 	if err != nil {
 		return
@@ -459,7 +459,7 @@ func (e *Emitter) post(ctx context.Context, j jobs.Job) {
 func (e *Emitter) hasResource(key string) bool { return e.resources[key] }
 
 // Close stops the sender once the events already handed to it are sent or
-// dropped, and stops watching for expired tenants. Emit after Close queues
+// dropped, and stops watching for expired teams. Emit after Close queues
 // jobs that are dropped when they run. It is safe to call more than once.
 func (e *Emitter) Close() {
 	if e == nil || e.out == nil {
