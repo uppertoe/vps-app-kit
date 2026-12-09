@@ -59,14 +59,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 )
 
 // Action is what a Grant allows.
@@ -132,6 +135,9 @@ type table struct {
 	// baseline is true when rows with a NULL team are a shared baseline
 	// every team may read.
 	baseline bool
+	// appScope is true for a table in the app's own database when teams keep
+	// their records in files: every other table is in each team's file.
+	appScope bool
 }
 
 // inherit is the rule of a child table's mode that app.yaml leaves to the
@@ -140,7 +146,10 @@ var inherit = rule{kind: manifest.ModePublic}
 
 // Policy holds the app's records declarations and its database.
 type Policy struct {
-	db        *sql.DB
+	db *sql.DB
+	// store holds each team's file when teams keep their records in files,
+	// and is nil otherwise.
+	store     *teamstore.Store
 	tables    map[string]table
 	cardRoles map[string]bool
 	// expireMu serialises Usage and Expire; hooks are run by Expire.
@@ -197,15 +206,48 @@ func noTeamsSetting() error {
 // Unrestricted value names must be declared. Call it after the migrations
 // have run, so that a misspelt name stops the app at start-up.
 func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error) {
+	if m != nil && m.Resolve() == nil && m.TeamFiles() {
+		return nil, errors.New("ownership: teams.storage is files, so the policy needs the store of the team files: build it with ownership.NewWithStore")
+	}
+	return newPolicy(ctx, db, nil, m)
+}
+
+// NewWithStore is New for an app whose teams keep their records in files
+// (teams.storage: files in app.yaml). db is the app's own database, which
+// holds the tables declared scope: app, and store holds one file for each
+// team, which holds every other declared table. Call it after the app's own
+// migrations have run and before the app serves.
+//
+// Before it returns it checks the settings that New checks, runs
+// store.CheckScope, so that an undeclared table in db or a team column in an
+// app table stops the app, and runs store.MigrateAll, so that every team's
+// file is migrated before the app is ready; a team whose migration fails is
+// logged and answers 503 and does not stop the app. It then records the store
+// for the router, which creates a verified team's file on its first request
+// and binds each write to its team (package teamfiles).
+func NewWithStore(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manifest.Manifest) (*Policy, error) {
+	if store == nil {
+		return nil, errors.New("ownership: NewWithStore needs the store of the team files")
+	}
+	if m == nil {
+		return nil, errors.New("ownership: NewWithStore needs the manifest")
+	}
+	if err := m.Resolve(); err != nil {
+		return nil, err
+	}
+	if !m.TeamFiles() {
+		return nil, errors.New("ownership: NewWithStore is for an app whose app.yaml says teams: storage: files; use New")
+	}
+	return newPolicy(ctx, db, store, m)
+}
+
+func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manifest.Manifest) (*Policy, error) {
 	guardMutation()
 	if db == nil || m == nil {
 		return nil, errors.New("ownership: New needs the database and the manifest")
 	}
 	if err := m.Resolve(); err != nil {
 		return nil, err
-	}
-	if m.TeamFiles() {
-		return nil, errors.New("ownership: teams.storage is files, which package teamstore serves; ownership does not read an app whose teams keep their records in files yet")
 	}
 	if m.TeamScoped() {
 		if err := teamsSettings(); err != nil {
@@ -214,7 +256,41 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	} else if err := noTeamsSetting(); err != nil {
 		return nil, err
 	}
-	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
+	p := &Policy{db: db, store: store, tables: map[string]table{}, cardRoles: map[string]bool{}}
+	if store != nil {
+		if err := store.CheckScope(ctx, db, m); err != nil {
+			return nil, err
+		}
+		// The columns of the team tables are read from a file that has the
+		// team migrations run on it, and the app's own database holds the rest.
+		var pol *Policy
+		err := store.WithScratch(ctx, func(scratch *sql.DB) (err error) {
+			pol, err = p.build(ctx, db, scratch, m)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		gateway.RequireTeams()
+		for team, err := range store.MigrateAll(ctx) {
+			slog.Error("a team's file could not be migrated, so the team is refused until it can be", "team", team, "err", err)
+		}
+		teamfiles.Set(store)
+		return pol, nil
+	}
+	return p.build(ctx, db, nil, m)
+}
+
+// build checks the declared tables against the databases and fills the
+// policy. teamDB is a file with the team migrations run on it when teams keep
+// their records in files, and nil otherwise.
+func (p *Policy) build(ctx context.Context, db, teamDB *sql.DB, m *manifest.Manifest) (*Policy, error) {
+	dbOf := func(t table) *sql.DB {
+		if teamDB != nil && !t.appScope {
+			return teamDB
+		}
+		return db
+	}
 	for _, r := range m.Roles {
 		if r.Card {
 			p.cardRoles[r.Name] = true
@@ -237,8 +313,11 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			continue
 		}
 		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: read, change: change, flag: r.ReadFlag, create: create,
-			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy, team: r.Team, baseline: r.Baseline}
-		if m.TeamScoped() != (t.team != "") || (t.baseline && t.team == "") {
+			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy, team: r.Team, baseline: r.Baseline,
+			appScope: r.AppScope()}
+		if m.TeamFiles() {
+			// The file is the team: no table has a team column.
+		} else if m.TeamScoped() != (t.team != "") || (t.baseline && t.team == "") {
 			errs = append(errs, fmt.Errorf("ownership: %s must name a team column exactly when the app declares teams; load app.yaml with manifest.Parse", r.Table))
 			continue
 		}
@@ -282,12 +361,12 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if t.team != "" {
 			cols = append(cols, t.team)
 		}
-		if types, err := columnTypes(ctx, db, t.name, cols); err != nil {
+		if types, err := columnTypes(ctx, dbOf(t), t.name, cols); err != nil {
 			errs = append(errs, err)
 		} else if t.team != "" && !textAffinity(types[t.team]) {
 			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the team, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store teams such as 100 and 0100 as the same value", t.name, t.team, types[t.team]))
 		} else if t.team != "" {
-			if err := plainTeamColumn(ctx, db, t.name, t.team); err != nil {
+			if err := plainTeamColumn(ctx, dbOf(t), t.name, t.team); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -309,7 +388,7 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			errs = append(errs, fmt.Errorf("ownership: %s is declared a child of %s, which records in app.yaml does not declare", t.name, t.parent))
 			continue
 		}
-		if err := foreignKey(ctx, db, t, pt); err != nil {
+		if err := foreignKey(ctx, dbOf(t), t, pt); err != nil {
 			errs = append(errs, err)
 		}
 		parentTables.Store(t.name, t.parent)
@@ -330,7 +409,7 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	if m.TeamScoped() {
+	if m.TeamScoped() && !m.TeamFiles() {
 		// From now on the router takes the team from the verified
 		// assertion on every gated route, and refuses any other mode.
 		gateway.RequireTeams()
@@ -547,8 +626,8 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 	uc, rc := used.on(q(t.name)), held.on(q(t.name))
 	args := append(append(append([]any(nil), whereArgs...), used.args...), held.args...)
 	var n int
-	err := p.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
-		" AND COALESCE(("+uc+"), 0) AND NOT COALESCE(("+rc+"), 0))", args...).Scan(&n)
+	err := p.scan(ctx, t, "SELECT EXISTS (SELECT 1 FROM "+q(t.name)+" WHERE "+where+
+		" AND COALESCE(("+uc+"), 0) AND NOT COALESCE(("+rc+"), 0))", args, &n)
 	// An error counts as widened, so that kitmutate never calls a check
 	// redundant because it could not tell.
 	return err != nil || n == 1
@@ -738,7 +817,7 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	query := "SELECT " + q(t.name) + "." + q(t.id) + " FROM " + q(t.name) +
 		" WHERE " + idCond + " AND (" + c.on(q(t.name)) + ") LIMIT 1"
 	var key any
-	err = p.db.QueryRowContext(ctx, query, append([]any{id}, c.args...)...).Scan(&key)
+	err = p.scan(ctx, t, query, append([]any{id}, c.args...), &key)
 	p.note(ctx, t, op, who, held, used, link, inTeam, a == Read, idCond, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, ErrNotFound
@@ -896,7 +975,7 @@ func (p *Policy) CreateUnder(ctx context.Context, tableName string, parentID any
 	bypassed := false
 	if perr != nil && switchedOff(t.name, opParent) {
 		var key any
-		if err := p.db.QueryRowContext(ctx, "SELECT "+q(pt.id)+" FROM "+q(pt.name)+" WHERE "+q(pt.id)+" = ?", parentID).Scan(&key); err == nil {
+		if err := p.scan(ctx, pt, "SELECT "+q(pt.id)+" FROM "+q(pt.name)+" WHERE "+q(pt.id)+" = ?", []any{parentID}, &key); err == nil {
 			parent, perr, bypassed = Everyone{table: pt.name}.Grant(key, Edit), nil, true
 			parent.idCol = pt.id
 		}
@@ -1436,4 +1515,19 @@ func (e Everyone) CreateUnderForTeam(parentKey any, owner, team string) Grant {
 		g.under = &parent
 	}
 	return g
+}
+
+// scan runs a query that returns one row on the database that holds the table
+// and scans it. When teams keep their records in files, a table that is not
+// scope: app is read from the file of the team the context carries, and a
+// context that carries none gets teamstore.ErrNoTeam. Call Check and Visible
+// from the handler, outside the app's own Tx or Read, so that the request
+// holds one handle at a time (teamstore.ErrNested).
+func (p *Policy) scan(ctx context.Context, t table, query string, args []any, dest ...any) error {
+	if p.store == nil || t.appScope {
+		return p.db.QueryRowContext(ctx, query, args...).Scan(dest...)
+	}
+	return p.store.Read(ctx, func(r teamstore.Reader) error {
+		return r.QueryRowContext(ctx, query, args...).Scan(dest...)
+	})
 }

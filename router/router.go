@@ -33,6 +33,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
@@ -52,7 +53,9 @@ type Options struct {
 	// (TeamField) or in the header X-Kit-Team (TeamHeaders). A form opened
 	// under one team, then posted after the person's team changed, or a
 	// hand-written form or fetch that leaves the binding out, is answered 409.
-	// Set it for an app whose teams keep their records in files.
+	// An app whose teams keep their records in files has the binding on
+	// whatever this says, and the router adds the field and the header to its
+	// pages itself (ownership.NewWithStore records that the app is so).
 	BindTeam bool
 	// MaxBody caps every request body except a webhook's. Default 64 KiB.
 	MaxBody int64
@@ -343,7 +346,8 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		if rt.opts.BindTeam && teamScoped && id.Team != "" && !safeMethod(r.Method) {
+		files := teamfiles.Store()
+		if (rt.opts.BindTeam || files != nil) && teamScoped && id.Team != "" && !safeMethod(r.Method) {
 			if !rt.teamBound(r, id.Team) {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusConflict)
@@ -351,7 +355,19 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 				return
 			}
 		}
-		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Card, id.Roles)))
+		ctx := verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Card, id.Roles)
+		if files != nil && teamScoped && id.Team != "" {
+			// The team's file is made on the first request of a team whose claim
+			// the gateway signed, and nowhere else.
+			if err := files.Ensure(ctx); err != nil {
+				rt.teamFileRefused(w, r, id.Team, err)
+				return
+			}
+			bw := &bindWriter{ResponseWriter: w, team: id.Team}
+			defer bw.finish()
+			w = bw
+		}
+		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -518,4 +534,19 @@ func TeamHeaders(ctx context.Context) string {
 	}
 	b, _ := json.Marshal(map[string]string{BindHeader: team})
 	return string(b)
+}
+
+// teamFileRefused answers a request whose team's file could not be opened: a
+// team whose migration failed, or a file that cannot be opened, is refused
+// with a plain page, and the other teams are served as before.
+func (rt *Router) teamFileRefused(w http.ResponseWriter, r *http.Request, team string, err error) {
+	lg := rt.opts.Log
+	if lg == nil {
+		lg = slog.Default()
+	}
+	lg.Error("a team's file could not be opened", "team", team, "err", err)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Retry-After", "30")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte("Your team's records cannot be opened at the moment. Try again shortly.\n"))
 }
