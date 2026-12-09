@@ -306,11 +306,11 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 		s.log.Error("the watermark was ahead of the clock; it has been moved back", "schedule", sp.Name,
 			"watermark", wallclock.Stamp(wm), "now", wallclock.Stamp(now), "moved_to", wallclock.Stamp(back))
 		wm = back
-		// Occurrences planned while the clock was ahead are not owed yet:
-		// drop their rows, and the jobs that are not running, so that each
-		// is planned again, and runs, when its real time comes. Left alone,
-		// the row would refuse the second plan and the job's key would turn
-		// the second job into the first.
+		// Occurrences planned while the clock was ahead and not yet started
+		// are not owed yet: drop their rows, and their queued jobs, so that
+		// each is planned again, and runs, when its real time comes. A row
+		// whose occurrence has started or finished stays, and so refuses a
+		// second plan: an occurrence is never run twice for a wrong clock.
 		if err := dropFuture(ctx, tx, sp.Name, now); err != nil {
 			return err
 		}
@@ -433,15 +433,17 @@ func (s *Scheduler) countBefore(r Rule, from, before time.Time) (int, time.Time,
 	return n, first, last
 }
 
-// dropFuture deletes the occurrences of a schedule that are due after now,
-// and their jobs unless a worker is running one.
+// dropFuture deletes the occurrences of a schedule that are due after now and
+// have not started (queued or skipped), and their queued jobs. It keeps every
+// row that is running, retrying, succeeded or failed.
 func dropFuture(ctx context.Context, tx *sql.Tx, name string, now time.Time) error {
 	cut := wallclock.Stamp(now)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kit_jobs WHERE state != 'running' AND idem_key IN
-		(SELECT name || '@' || due FROM sched_run WHERE name = ? AND due > ? AND due NOT LIKE '%~%')`, name, cut); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kit_jobs WHERE state = 'queued' AND idem_key IN
+		(SELECT name || '@' || due FROM sched_run WHERE name = ? AND due > ? AND status = 'queued' AND due NOT LIKE '%~%')`, name, cut); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM sched_run WHERE name = ? AND due > ?`, name, cut)
+	_, err := tx.ExecContext(ctx, `DELETE FROM sched_run WHERE name = ? AND due > ? AND status IN ('queued', 'skipped')
+		AND NOT EXISTS (SELECT 1 FROM kit_jobs j WHERE j.idem_key = sched_run.name || '@' || sched_run.due)`, name, cut)
 	return err
 }
 

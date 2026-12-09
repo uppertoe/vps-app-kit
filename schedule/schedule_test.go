@@ -368,10 +368,9 @@ func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 }
 
 // A step back of more than an hour cannot be told from a clock that jumped
-// forward and was corrected, so what was planned ahead of the clock is
-// planned again. The handler sees the same Key, which is what it must
-// already be safe to receive twice.
-func TestLargeClockStepBackwardsPlansAgainWithTheSameKey(t *testing.T) {
+// forward and was corrected, so the planner puts the watermark back. An
+// occurrence that already ran keeps its row, and is never run again.
+func TestLargeClockStepBackwardsRunsNothingTwice(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
 	r.now = r.now.Add(25 * time.Hour)
@@ -382,8 +381,8 @@ func TestLargeClockStepBackwardsPlansAgainWithTheSameKey(t *testing.T) {
 	r.now = r.now.Add(30 * time.Hour)
 	r.plan()
 	r.work(200 * time.Millisecond)
-	if len(r.ran) != 2 || r.ran[0].Key != r.ran[1].Key {
-		t.Fatalf("ran %d times, want twice with one Key: %+v", len(r.ran), r.ran)
+	if len(r.ran) != 1 {
+		t.Fatalf("ran %d times, want 1", len(r.ran))
 	}
 }
 
@@ -558,7 +557,7 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	start := r.now
 	r.now = start.Add(10 * 365 * 24 * time.Hour)
 	r.plan()
-	r.work(300 * time.Millisecond)
+	r.work(300 * time.Millisecond)    // and so does the one under the wrong clock
 	r.now = start.Add(24 * time.Hour) // corrected
 	r.plan()
 	r.work(300 * time.Millisecond)
@@ -569,25 +568,57 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	if w, _ := wallclock.ParseStamp(wm); w.After(r.now.Add(time.Hour)) {
 		t.Fatalf("the watermark is still ahead of the clock: %s", wm)
 	}
-	// What was planned under the future clock is not owed yet: no row and no
-	// job for it remains.
-	if n := r.count(`due > ?`, wallclock.Stamp(r.now)); n != 0 {
-		t.Fatalf("%d rows still due in the future", n)
+	if len(r.ran) != 3 {
+		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
 	}
-	var jobs int
-	if err := r.db.QueryRow(`SELECT count(*) FROM kit_jobs WHERE idem_key LIKE '%@2036-%'`).Scan(&jobs); err != nil || jobs != 0 {
-		t.Fatalf("%d jobs of the future occurrence remain (%v)", jobs, err)
+	// The occurrence that ran under the wrong clock counts as having run: its
+	// row stays, and the real date does not plan it again.
+	if n := r.count(`due > ? AND status = 'succeeded'`, wallclock.Stamp(r.now)); n != 1 {
+		t.Fatalf("%d finished rows ahead of the clock, want the one that ran", n)
 	}
-	// When the real time arrives, the occurrence is planned and runs.
 	r.now = start.Add(10*365*24*time.Hour + time.Hour)
 	r.plan()
 	r.work(300 * time.Millisecond)
-	if len(r.ran) != 4 {
-		t.Fatalf("ran %d times; the occurrence planned under the wrong clock was not run when its date came", len(r.ran))
-	}
-	r.ran = r.ran[:3]
 	if len(r.ran) != 3 {
-		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
+		t.Fatalf("ran %d times; an occurrence that ran under the wrong clock ran again", len(r.ran))
+	}
+}
+
+// An occurrence planned under the wrong clock that never started is owed
+// when its real time comes: its row and queued job are dropped when the
+// watermark is corrected, and it is planned again.
+func TestAnOccurrencePlannedUnderAFutureClockThatNeverRanIsPlannedAgain(t *testing.T) {
+	// No worker runs until the end, so every occurrence stays queued.
+	r := newRig(t, func(sp *Spec) { sp.Overlap = OverlapQueue })
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	start := r.now
+	r.now = start.Add(10 * 365 * 24 * time.Hour)
+	r.plan()
+	if n := r.count(`due > ? AND status = 'queued'`, wallclock.Stamp(start)); n != 1 {
+		t.Fatalf("%d occurrences queued under the wrong clock, want 1", n)
+	}
+	r.now = start.Add(24 * time.Hour) // corrected
+	r.plan()
+	if n := r.count(`due > ?`, wallclock.Stamp(r.now)); n != 0 {
+		t.Fatalf("%d rows still ahead of the clock", n)
+	}
+	var jobs int
+	if err := r.db.QueryRow(`SELECT count(*) FROM kit_jobs WHERE idem_key LIKE '%@2036-%'`).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("%d queued jobs of the future occurrence remain (%v)", jobs, err)
+	}
+	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.plan()
+	r.work(500 * time.Millisecond)
+	found := false
+	for _, run := range r.ran {
+		if strings.Contains(run.Key, "@2036-") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the occurrence that never ran was not planned when its date came: %+v", r.ran)
 	}
 }
 
