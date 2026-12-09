@@ -550,10 +550,6 @@ var (
 	// decoration a line may carry.
 	goTestStartRe = regexp.MustCompile(`^[\s@+-]*(?:-?\s*run:\s*)?go\s+test\b`)
 	cmdSplitRe    = regexp.MustCompile(`&&|\|\||;|\|`)
-	// go test with -o writes the test binary to a file, and with -exec hands
-	// it to another program, either of which can run a kittest binary as the
-	// app. They are refused on a go test command that carries the tag.
-	goTestBinaryRe = regexp.MustCompile(`\s--?(?:o|exec)(?:[=\s]|$)`)
 	// A linker flag that sets a variable of package testing, whatever way
 	// it is spelled: it can make testing.Testing report true in a program
 	// that is not a test.
@@ -611,12 +607,69 @@ func kittestFindings(file, rule, text string, strict bool) []finding {
 			if !strings.Contains(strings.ToLower(seg), "kittest") {
 				continue
 			}
-			if !goTestStartRe.MatchString(seg) || goTestBinaryRe.MatchString(seg) {
+			if !goTestStartRe.MatchString(seg) || keepsTestBinary(seg) {
 				return bad
 			}
 		}
 	}
 	return nil
+}
+
+// shellWords splits a command as a shell does for this purpose: white space
+// separates words outside quotes, a quoted part joins the word it is in, and
+// the quotes themselves are dropped, so "-o" bin, '-o=bin' and -o"bin" each
+// give a word that begins -o.
+func shellWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	in := false
+	var quote rune
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case r == ' ' || r == '\t':
+			if in {
+				words = append(words, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if in {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+// keepsTestBinary reports whether a go test command has -o, which writes the
+// test binary to a file, or -exec or -toolexec, which hand a program to
+// another, any of which can run a kittest binary as the app. The flag may
+// take one or two dashes, quotes, and = or a following word; a word that
+// merely begins with one of them is refused too, since the go command would
+// not accept it as another flag.
+func keepsTestBinary(cmd string) bool {
+	for _, w := range shellWords(cmd) {
+		f := strings.TrimLeft(w, "-")
+		if f == w || strings.HasPrefix(f, "overlay") || strings.HasPrefix(f, "outputdir") {
+			continue
+		}
+		for _, name := range []string{"o", "exec", "toolexec"} {
+			if strings.HasPrefix(f, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkGoVendor refuses a vendor directory at the module root. The lint walk

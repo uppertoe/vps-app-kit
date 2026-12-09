@@ -27,7 +27,8 @@
 // own, never in the payload. The worker runs the job with an identity that
 // names that team and nobody else (gateway.From in the handler), so the
 // job's ownership calls are confined to the team: it reads the team's
-// records whose read mode is public, and the shared baseline. The identity
+// records whose read mode is public, those flagged for sharing by a read
+// flag, and the shared baseline. The identity
 // names no person either: it holds no address and no role, whether Enqueue
 // or ownership's EnqueueEachTeam queued the job, so the private, managed and
 // role rules refuse inside a handler. A job that must read or change other

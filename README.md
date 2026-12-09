@@ -982,7 +982,8 @@ A job's handler runs with its team and with no person, whether `Enqueue` or
 `EnqueueEachTeam` queued it: the context names no address and holds no
 role. Every rule that names a person or a role, `private`, `managed:` and
 `role:`, therefore refuses inside the handler, and `Check` and `Visible` find
-only the records whose read mode is `public` and the team's shared baseline.
+only the records whose read mode is `public`, the records flagged for
+sharing by a read flag, and the team's shared baseline.
 Work that has to read or change other records for the team goes through an
 `Unrestricted` value, declared once at start-up with a reason that the records
 page publishes. Use `ScopeIn(job.Team)` to read or count the team's records,
