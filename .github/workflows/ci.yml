@@ -19,11 +19,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Formatting
         run: test -z "$(gofmt -l .)"
+      # A change may not name the private estate: its servers, organisations,
+      # domains or apps. The list is private, so it lives in the ESTATE_TERMS
+      # secret and in no repository. A fork's pull request cannot read the
+      # secret, so there the check says it did not run; everywhere else it is
+      # required, so a deleted or renamed secret fails. A push to main is
+      # compared with the commit before it. Only added lines and paths are
+      # read, no term is ever printed, and a line that must name one carries
+      # estate-ok. The script is copied unchanged from Machine's.
+      - name: No private estate names in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
+          REQUIRE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_estate_terms.py
+          req=""
+          if [ "$REQUIRE" = true ]; then req=--require; fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != 0000000000000000000000000000000000000000 ]; then
+            python3 scripts/check-estate-terms.py $req --base "$BASE_SHA"
+          else
+            python3 scripts/check-estate-terms.py $req --diff /dev/null
+          fi
       - run: go vet ./...
       - name: Vet the dev build
         run: go vet -tags dev ./...
