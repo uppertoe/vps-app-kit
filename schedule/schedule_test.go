@@ -349,9 +349,29 @@ func TestStopInTheMiddleOfARunIsResumedByTheNextProcess(t *testing.T) {
 	}
 }
 
-// A clock stepped backwards, or a time-zone database change, never makes an
-// occurrence run twice: the watermark only moves forward.
-func TestClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
+// A clock stepped back by less than an hour, or a time-zone database change,
+// never makes an occurrence run twice: the occurrence's row refuses a second.
+func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	r.work(200 * time.Millisecond)
+	r.now = r.now.Add(-30 * time.Minute)
+	r.plan()
+	r.now = r.now.Add(30 * time.Minute)
+	r.plan()
+	r.work(200 * time.Millisecond)
+	if len(r.ran) != 1 {
+		t.Fatalf("ran %d times, want 1", len(r.ran))
+	}
+}
+
+// A step back of more than an hour cannot be told from a clock that jumped
+// forward and was corrected, so what was planned ahead of the clock is
+// planned again. The handler sees the same Key, which is what it must
+// already be safe to receive twice.
+func TestLargeClockStepBackwardsPlansAgainWithTheSameKey(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
 	r.now = r.now.Add(25 * time.Hour)
@@ -362,8 +382,8 @@ func TestClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 	r.now = r.now.Add(30 * time.Hour)
 	r.plan()
 	r.work(200 * time.Millisecond)
-	if len(r.ran) != 1 {
-		t.Fatalf("ran %d times, want 1", len(r.ran))
+	if len(r.ran) != 2 || r.ran[0].Key != r.ran[1].Key {
+		t.Fatalf("ran %d times, want twice with one Key: %+v", len(r.ran), r.ran)
 	}
 }
 
@@ -549,6 +569,23 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	if w, _ := wallclock.ParseStamp(wm); w.After(r.now.Add(time.Hour)) {
 		t.Fatalf("the watermark is still ahead of the clock: %s", wm)
 	}
+	// What was planned under the future clock is not owed yet: no row and no
+	// job for it remains.
+	if n := r.count(`due > ?`, wallclock.Stamp(r.now)); n != 0 {
+		t.Fatalf("%d rows still due in the future", n)
+	}
+	var jobs int
+	if err := r.db.QueryRow(`SELECT count(*) FROM kit_jobs WHERE idem_key LIKE '%@2036-%'`).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("%d jobs of the future occurrence remain (%v)", jobs, err)
+	}
+	// When the real time arrives, the occurrence is planned and runs.
+	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.plan()
+	r.work(300 * time.Millisecond)
+	if len(r.ran) != 4 {
+		t.Fatalf("ran %d times; the occurrence planned under the wrong clock was not run when its date came", len(r.ran))
+	}
+	r.ran = r.ran[:3]
 	if len(r.ran) != 3 {
 		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
 	}
@@ -574,5 +611,30 @@ func TestDailyWithNoZoneIsAnErrorNotAPanic(t *testing.T) {
 	}
 	if !(Daily{}).Next(time.Now()).IsZero() {
 		t.Fatal("a Daily with no zone returned a time")
+	}
+}
+
+// Occurrences that are only skipped still move the watermark, so a later
+// pass counts new ones in a row of their own instead of leaving the first
+// summary's count frozen.
+func TestStaleOnlyPassAdvancesTheWatermark(t *testing.T) {
+	r := newRig(t, func(sp *Spec) { sp.Missed = Skip })
+	r.plan()
+	r.now = r.now.Add(64 * time.Hour) // 4 Dec 00:00 UTC: three due, none on time
+	r.plan()
+	var wm string
+	if err := r.db.QueryRow(`SELECT watermark FROM sched_state`).Scan(&wm); err != nil {
+		t.Fatal(err)
+	}
+	if wm != "2026-12-03T15:30:00Z" {
+		t.Fatalf("watermark = %s, want the last missed occurrence", wm)
+	}
+	r.now = r.now.Add(40 * time.Hour) // 5 Dec 16:00 UTC: one more is missed
+	r.plan()
+	if n := r.sum(`reason = 'missed'`); n != 4 {
+		t.Fatalf("%d missed in all, want 4", n)
+	}
+	if n := r.count(`reason = 'missed'`); n != 2 {
+		t.Fatalf("%d rows, want the first summary and one for the new occurrence", n)
 	}
 }

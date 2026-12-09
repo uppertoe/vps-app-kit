@@ -449,8 +449,8 @@ package creates them itself.
 | The handler returns an error | The job retries with a growing delay up to `Attempts` (3 by default), then is `failed`, with the first 300 characters of the error kept. Never put a secret in an error. |
 | A stop or deploy in the middle of a run | The run goes back to the queue without using an attempt, and the next process runs it as attempt 1. |
 | Restore from an older backup | Occurrences after the backup are owed again and the missed rule applies, so a three-day-old backup runs the newest one once. |
-| The clock steps backwards | Nothing runs twice, because each occurrence has one row that refuses a second. |
-| The clock jumps forward and is corrected | The jump counts as downtime, so the missed rule applies. When the watermark is more than an hour ahead of the clock, the planner moves it back to the last occurrence recorded at or before now and logs an error, so the schedule does not go quiet until the real time catches up. Occurrences that fell due while the clock was wrong are owed again under the missed rule. |
+| The clock steps back by less than an hour | Nothing runs twice, because each occurrence has one row that refuses a second. |
+| The clock jumps forward and is corrected | The jump counts as downtime, so the missed rule applies. When the watermark is more than an hour ahead of the clock, the planner moves it back to the last occurrence recorded at or before now and logs an error, so the schedule does not go quiet until the real time catches up. Occurrences that fell due while the clock was wrong are owed again under the missed rule, and the rows and jobs planned ahead of the clock are dropped, so each is planned again when its real time comes. A step back of more than an hour looks the same, so an occurrence that ran in the hours ahead of the clock runs again with the same `Run.Key`. |
 | The queue ends a job without calling the handler (a permanent failure, or a worker killed during the final attempt) | The planner reconciles the occurrence with its job in `kit_jobs` on every pass, so it is recorded as failed and later occurrences are not skipped as overlaps. |
 
 A handler may run twice after a crash, and a restore can repeat work done
@@ -461,6 +461,8 @@ reports each schedule's watermark, next due instant and recent occurrences
 from the database alone, so another process can print it.
 
 `Every` must be at least a minute, `MaxCatchUp` at most 14 days, and a `Daily` needs a zone (use `NewDaily`); `Add` refuses the rest. Finished occurrences are kept 90 days, but always the newest ten.
+
+`Missed: schedule.All` with an occurrence every minute, after the longest `MaxCatchUp` of 14 days, enqueues about 20,000 jobs in one transaction. Keep `All` for rules that fall due a few times a day, or shorten `MaxCatchUp`.
 
 A schedule is code, not configuration, so it is not part of `app.yaml` and the
 declaration does not list it.
