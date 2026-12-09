@@ -301,7 +301,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 		return ErrJobCreate
 	}
 	if team, ok := verified.Team(ctx); ok {
-		if st, err := os.Lstat(filepath.Join(s.dir, team, fileName)); err != nil && errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(s.dir, team, fileName)); errors.Is(err, fs.ErrNotExist) {
 			// A file is about to be made: count the files, and make this one
 			// under the same lock, so that two new teams cannot both pass.
 			s.createMu.Lock()
@@ -310,8 +310,6 @@ func (s *Store) Ensure(ctx context.Context) error {
 				s.o.Log.Error("a new team's file was refused because the limit is reached", "team", team, "limit", s.o.MaxTeams, "files", len(teams))
 				return ErrTooManyTeams
 			}
-		} else if err == nil && !st.Mode().IsRegular() {
-			// acquire reports it
 		}
 	}
 	_, release, err := s.acquire(ctx, true)
