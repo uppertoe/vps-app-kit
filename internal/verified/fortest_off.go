@@ -13,8 +13,8 @@ import "context"
 // make testing.Testing true (an -X linker flag on testing.testBinary, or a
 // test binary built with go test -c and run as the app). A tag is fixed when
 // the program is compiled, and nothing in a running program can set it.
-func MarkForTest(ctx context.Context, tenant, email string, roles []string) context.Context {
-	if tenant == "" && email == "" && len(roles) == 0 {
+func MarkForTest(ctx context.Context, team, email string, roles []string) context.Context {
+	if team == "" && email == "" && len(roles) == 0 {
 		return ctx
 	}
 	panic("testkit marks a verified team and person only in a test built with the kittest tag: run go test -tags kittest ./...")

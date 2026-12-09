@@ -16,7 +16,7 @@ import (
 )
 
 // kit_jobs has the columns of the base and C5, and no more: C6 stores the
-// tenant in C1's column and adds nothing.
+// team in C1's tenant column and adds nothing.
 func TestJobsTableUnchanged(t *testing.T) {
 	db := fixture.OpenDB(t)
 	fixture.NewQueue(t, db, 1)
@@ -43,7 +43,7 @@ func TestJobsTableUnchanged(t *testing.T) {
 func TestManifestsWithoutEventsUnchanged(t *testing.T) {
 	for _, body := range []string{
 		fixture.Head + fixture.RecordsPlain,
-		fixture.Head + fixture.Tenancy + fixture.Records,
+		fixture.Head + fixture.Teams + fixture.Records,
 		fixture.Head,
 	} {
 		m, err := fixture.ParseYAML(body)
@@ -61,13 +61,13 @@ func TestManifestsWithoutEventsUnchanged(t *testing.T) {
 // options) registers no job kind, reads nothing, and Emit enqueues and
 // sends nothing.
 func TestNoEventsMeansNoKindAndNoRequest(t *testing.T) {
-	for _, tenanted := range []bool{true, false} {
+	for _, teamScoped := range []bool{true, false} {
 		ep := fixture.NewEndpoint(t, fixture.Behaviour{})
 		db := fixture.OpenDB(t)
 		q, _ := fixture.NewQueue(t, db, 1)
 		body := fixture.Head + fixture.RecordsPlain
-		if tenanted {
-			body = fixture.Head + fixture.Tenancy + fixture.Records
+		if teamScoped {
+			body = fixture.Head + fixture.Teams + fixture.Records
 		}
 		m, err := fixture.ParseYAML(body)
 		if err != nil {
@@ -75,12 +75,12 @@ func TestNoEventsMeansNoKindAndNoRequest(t *testing.T) {
 		}
 		e, err := fixture.New(q, m, fixture.Options(ep.URL, fixture.Token))
 		if err != nil {
-			t.Logf("tenanted=%v: events.New refused an app with no events: %v (acceptable only if documented)", tenanted, err)
+			t.Logf("teamScoped=%v: events.New refused an app with no events: %v (acceptable only if documented)", teamScoped, err)
 		}
 		func() {
 			defer func() {
 				if p := recover(); p != nil {
-					t.Errorf("tenanted=%v: kit.event is registered in an app with no events: %v", tenanted, p)
+					t.Errorf("teamScoped=%v: kit.event is registered in an app with no events: %v", teamScoped, p)
 				}
 			}()
 			q.Handle(fixture.Kind, func(context.Context, jobs.Job) error { return nil })
@@ -89,16 +89,16 @@ func TestNoEventsMeansNoKindAndNoRequest(t *testing.T) {
 		if e != nil {
 			for wire, n := range fixture.Vocabulary() {
 				if err := fixture.Emit(fixture.Member("alpha"), e, n); err == nil {
-					t.Errorf("tenanted=%v: Emit(%s) accepted in an app with no events", tenanted, wire)
+					t.Errorf("teamScoped=%v: Emit(%s) accepted in an app with no events", teamScoped, wire)
 				}
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
 		if n := len(fixture.Rows(t, db, "")); n != 0 {
-			t.Errorf("tenanted=%v: %d jobs", tenanted, n)
+			t.Errorf("teamScoped=%v: %d jobs", teamScoped, n)
 		}
 		if n := ep.Conns(); n != 0 {
-			t.Errorf("tenanted=%v: %d connections to the endpoint", tenanted, n)
+			t.Errorf("teamScoped=%v: %d connections to the endpoint", teamScoped, n)
 		}
 	}
 }

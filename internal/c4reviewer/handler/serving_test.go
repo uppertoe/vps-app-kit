@@ -39,7 +39,7 @@ func appRouter(t *testing.T) *router.Router {
 	rt := router.New(router.Options{PublicOrigin: origin, App: "lifedemo", Assertion: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	rt.HandleFunc("/", access.Public("catch-all page"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"tenant":"app-router","tables":{},"total":0}`)
+		io.WriteString(w, `{"team":"app-router","tables":{},"total":0}`)
 	})
 	return rt
 }
@@ -145,12 +145,12 @@ func TestInternalListenerOnlyOnItsOwnPort(t *testing.T) {
 	srv := start(t, e.h, addr)
 	waitListening(t, addr)
 
-	if code, body := httpPost(t, addr, usagePath, "tenant="+fixture.Target); code != 200 || !strings.Contains(body, `"total"`) {
+	if code, body := httpPost(t, addr, usagePath, "team="+fixture.Target); code != 200 || !strings.Contains(body, `"total"`) {
 		t.Errorf("internal usage: %d %q", code, body)
 	}
 	before := fixture.Rows(t, e.db)
-	for _, path := range []string{usagePath, expirePath, "/_kit/", "/_kit/tenant/"} {
-		code, body := httpPost(t, srv.main, path, "tenant="+fixture.Target)
+	for _, path := range []string{usagePath, expirePath, "/_kit/", "/_kit/team/"} {
+		code, body := httpPost(t, srv.main, path, "team="+fixture.Target)
 		if code != http.StatusNotFound {
 			t.Errorf("main port %s: %d %q, want 404 whatever routes the app registers", path, code, body)
 		}
@@ -171,8 +171,8 @@ func TestInternalListenerOnlyOnItsOwnPort(t *testing.T) {
 	}
 }
 
-// With KIT_TENANT_TOKEN unset there is no listener at all, and the log of
-// an app that declares tenancy says that lifecycle is off.
+// With KIT_TEAM_TOKEN unset there is no listener at all, and the log of
+// an app that declares teams says that lifecycle is off.
 func TestNoTokenMeansNoListener(t *testing.T) {
 	p, _ := fixture.Setup(t)
 	t.Setenv(fixture.TokenEnv, "")
@@ -182,10 +182,10 @@ func TestNoTokenMeansNoListener(t *testing.T) {
 	srv := start(t, h, addr)
 	time.Sleep(300 * time.Millisecond)
 	if listening(addr) {
-		t.Error("the internal listener is up although KIT_TENANT_TOKEN is empty")
+		t.Error("the internal listener is up although KIT_TEAM_TOKEN is empty")
 	}
 	logs := hlog.String() + srv.log.String()
-	if !strings.Contains(logs, "KIT_TENANT_TOKEN") && !strings.Contains(strings.ToLower(logs), "lifecycle") {
+	if !strings.Contains(logs, "KIT_TEAM_TOKEN") && !strings.Contains(strings.ToLower(logs), "lifecycle") {
 		t.Errorf("no log line says that lifecycle is off: %q", logs)
 	}
 }
@@ -202,7 +202,7 @@ func TestAShortConfiguredTokenIsNeverAccepted(t *testing.T) {
 			continue
 		}
 		before := fixture.Rows(t, db)
-		r := post(expirePath, "tenant="+fixture.Target)
+		r := post(expirePath, "team="+fixture.Target)
 		r.Header.Set("Authorization", "Bearer "+short)
 		w := httptestDo(h, r)
 		if w.Code == http.StatusOK {
@@ -219,7 +219,7 @@ func TestInternalAddrDefaultsFromTheEnvironment(t *testing.T) {
 	t.Setenv(fixture.InternalAddrEnv, addr)
 	start(t, e.h, "")
 	waitListening(t, addr)
-	if code, _ := httpPost(t, addr, usagePath, "tenant=ws-b"); code != 200 {
+	if code, _ := httpPost(t, addr, usagePath, "team=ws-b"); code != 200 {
 		t.Errorf("status %d on KIT_INTERNAL_ADDR", code)
 	}
 }

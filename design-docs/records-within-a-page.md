@@ -112,66 +112,66 @@ that lists comments without asking the kit is caught. The mutation run
 switches off the link between a comment and its request on its own, to prove
 that the matrix would notice it missing.
 
-## Records kept apart for each tenant
+## Records kept apart for each team
 
 Some apps serve several groups of people who must never see one another's
-records, such as the workspaces of a public demonstration or the teams of a
-shared service. An app declares this once in its manifest, under `tenancy`,
-with a plain word for one tenant, and every table under `records` then names
-the column that holds its tenant.
+records, such as the teams of a public demonstration or the teams of a
+shared service. An app declares this once in its manifest, under `teams`,
+with a plain word for one team, and every table under `records` then names
+the column that holds its team.
 
 ```yaml
-tenancy:
-  label: Workspace
+teams:
+  label: Team
 records:
   - table: requests
     label: Requests
     owner: author_email
-    tenant: workspace
+    team: team
     read: managed:admin
     change: managed:admin
 ```
 
-The tenant is a second condition beside the owner. Every check, list, count
+The team is a second condition beside the owner. Every check, list, count
 and export that the `ownership` package builds is confined to the person's
-tenant before the owner and role rules apply, so an administrator reaches
-every record in their own tenant and none in another. A record of another
-tenant answers 404, exactly as a missing record does. Adding a record gives a
-grant that carries the person's tenant, and the store saves that tenant with
-the owner. Only `Unrestricted` reaches across tenants, and its reason is
+team before the owner and role rules apply, so an administrator reaches
+every record in their own team and none in another. A record of another
+team answers 404, exactly as a missing record does. Adding a record gives a
+grant that carries the person's team, and the store saves that team with
+the owner. Only `Unrestricted` reaches across teams, and its reason is
 published on the records page.
 
-The tenant comes only from the sign-in gateway, as the `tenant` claim in the
+The team comes only from the sign-in gateway, as the `team` claim in the
 signed identity assertion, which the app verifies with the gateway's
 published key. It never comes from a header, a form, a query or a cookie the
 app sets: the router deletes any `Remote-Tenant` header on every route, and
 reads the claim only once the kit has loaded a manifest that declares
-tenancy, so the app has nothing to set by hand and every other app is
-unaffected by it. A person whose assertion carries no tenant reaches no
-tenant's records, and a claim that is not a tenant identifier is refused.
-An app that declares tenancy refuses to start until the server confirms,
+teams, so the app has nothing to set by hand and every other app is
+unaffected by it. A person whose assertion carries no team reaches no
+team's records, and a claim that is not a team identifier is refused.
+An app that declares teams refuses to start until the server confirms,
 with the setting `GATEWAY_SENDS_TENANT=true`, that its gateway signs a
-tenant claim for this app, and until it enforces the signed assertion with
+team claim for this app, and until it enforces the signed assertion with
 `GATEWAY_ASSERTION=enforce`.
 
-A child table keeps a tenant column of its own, and its records are added
-in the tenant of the parent they belong to. A record added by a webhook or a
-job takes its tenant from the app's own data through `Unrestricted`'s
-`CreateForTenant`, and a job enqueued from a request runs in the tenant of
+A child table keeps a team column of its own, and its records are added
+in the team of the parent they belong to. A record added by a webhook or a
+job takes its team from the app's own data through `Unrestricted`'s
+`CreateForTeam`, and a job enqueued from a request runs in the team of
 the person who made the request.
 
-A tenant identifier begins with a letter, and the tenant column must be
+A team identifier begins with a letter, and the team column must be
 declared `TEXT`. With numeric affinity, SQLite would store `100`, `0100` and
-`1e2` as one number, and three tenants would share their records, so the kit
+`1e2` as one number, and three teams would share their records, so the kit
 refuses to start with any other column type.
 
-A table may also declare `baseline: true`. Its rows with no tenant are then a
-shared baseline that every tenant reads under the table's read rule and none
+A table may also declare `baseline: true`. Its rows with no team are then a
+shared baseline that every team reads under the table's read rule and none
 can change, such as the resources a booking app starts with. A scope for a
 list includes the baseline, so it is for reading only, and a change is always
 built from one record's grant. Keys for a cache
 or any other store outside the database are built with the identity's
-`TenantKey`, so one tenant's cached answer is never served to another.
+`TeamKey`, so one team's cached answer is never served to another.
 
 ## The access matrix
 
@@ -181,8 +181,8 @@ read and approve it. Each row is an action in plain words, such as "Delete a
 draft", and each column is one of six kinds of reader: the record's owner,
 another person with the same role, an administrator, a visitor who is not
 signed in, a device on the organisation's network, and a break-glass card.
-An app that declares tenancy adds a seventh column for an administrator in
-another tenant, every cell of which reads `no`.
+An app that declares teams adds a seventh column for an administrator in
+another team, every cell of which reads `no`.
 Each cell reads `yes`, `no` or `own`. `own` means that the action is allowed on
 the reader's own record and refused on anyone else's.
 
@@ -199,13 +199,13 @@ attacker would try, without the author writing them:
   owner must still be the person signed in;
 - the same requests as htmx fragments, which are often built by different
   code;
-- form fields that name another tenant, after which the stored tenant must
+- form fields that name another team, after which the stored team must
   still be the person's own;
 - a shared baseline row in every baseline table, which no request may change;
-- records stored under tenants that look like numbers, which must come back
+- records stored under teams that look like numbers, which must come back
   exactly as written and appear to nobody;
 - and a search of every response for a marker from any record its reader may
-  not see, including every record of another tenant.
+  not see, including every record of another team.
 
 A response below 400 counts as allowed, and a refusal must be 401, 403 or 404.
 A `yes` cell passes when the action is allowed on the reader's own record and
@@ -227,7 +227,7 @@ table, so it runs the tests once for each table, and each app therefore runs
 it weekly and on each release rather than on every push. Asked to, it also
 switches off one operation at a time: showing one record, a list or an
 export, a change or a deletion, adding a record, the role a mode names, and
-the tenant condition.
+the team condition.
 A deletion is a change to package ownership, and an export is a list, so
 each of those shares a run. A child table's link to its parent is switched off in a
 run of its own.

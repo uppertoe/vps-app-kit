@@ -1,5 +1,5 @@
 // Package parentexample is a small app whose requests carry comments and
-// internal notes, kept apart for each workspace, and whose request page
+// internal notes, kept apart for each team, and whose request page
 // lists them through ownership.VisibleUnder, under the request its grant
 // names. Its comments and notes have no page of their own that lists or
 // opens them. It proves that kitmutate reports a child's check that the
@@ -50,9 +50,9 @@ func get(path string) *http.Request {
 }
 
 const schema = `
-CREATE TABLE requests (id INTEGER PRIMARY KEY, requester_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), workspace TEXT, body TEXT NOT NULL);
+CREATE TABLE requests (id INTEGER PRIMARY KEY, requester_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), team TEXT, body TEXT NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id), team TEXT, body TEXT NOT NULL);
 `
 
 type app struct {
@@ -159,12 +159,12 @@ func (a *app) add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, _ := g.Owner("requests")
-	tenant, err := g.Tenant("requests")
+	team, err := g.Team("requests")
 	if err != nil {
 		a.failed(w, err)
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO requests(requester_email, workspace, body) VALUES (?, ?, ?)`, owner, tenant, r.FormValue("body")); err != nil {
+	if _, err := a.db.ExecContext(r.Context(), `INSERT INTO requests(requester_email, team, body) VALUES (?, ?, ?)`, owner, team, r.FormValue("body")); err != nil {
 		a.failed(w, err)
 		return
 	}
@@ -184,13 +184,13 @@ func (a *app) addUnder(table string) http.HandlerFunc {
 			a.failed(w, err)
 			return
 		}
-		tenant, err := g.Tenant(table)
+		team, err := g.Team(table)
 		if err != nil {
 			a.failed(w, err)
 			return
 		}
-		err = ownership.Changed(a.db.ExecContext(ctx, `INSERT INTO `+table+`(request_id, workspace, body) SELECT requests.id, ?, ? FROM requests WHERE `+under,
-			append([]any{tenant, r.FormValue("body")}, args...)...))
+		err = ownership.Changed(a.db.ExecContext(ctx, `INSERT INTO `+table+`(request_id, team, body) SELECT requests.id, ?, ? FROM requests WHERE `+under,
+			append([]any{team, r.FormValue("body")}, args...)...))
 		if err != nil {
 			a.failed(w, err)
 			return
@@ -236,7 +236,7 @@ func TestParentApp(t *testing.T) {
 		Manifest: m,
 		DB:       db,
 		Seed: func(t *testing.T, table string, owner testkit.Identity, marker string) string {
-			res, err := db.Exec(`INSERT INTO requests(requester_email, workspace, body) VALUES (?, ?, ?)`, owner.Email, owner.Tenant, "Request "+marker)
+			res, err := db.Exec(`INSERT INTO requests(requester_email, team, body) VALUES (?, ?, ?)`, owner.Email, owner.Team, "Request "+marker)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +244,7 @@ func TestParentApp(t *testing.T) {
 			return fmt.Sprint(id)
 		},
 		SeedUnder: func(t *testing.T, table, parentKey string, owner testkit.Identity, marker string) string {
-			res, err := db.Exec(`INSERT INTO `+table+`(request_id, workspace, body) VALUES (?, ?, ?)`, parentKey, owner.Tenant, table+" "+marker)
+			res, err := db.Exec(`INSERT INTO `+table+`(request_id, team, body) VALUES (?, ?, ?)`, parentKey, owner.Team, table+" "+marker)
 			if err != nil {
 				t.Fatal(err)
 			}

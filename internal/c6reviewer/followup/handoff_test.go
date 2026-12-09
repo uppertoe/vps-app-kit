@@ -3,8 +3,8 @@
 // Follow-up on PR #84. The kit.event job now hands its event to one sender
 // goroutine and finishes at once. These tests check what the hand-off
 // must still keep: an event handed over but not yet sent belongs to its
-// tenant, so expiring the tenant must stop it (design: "expiring the
-// tenant deletes its unsent events"), and emitters do not leave work
+// team, so expiring the team must stop it (design: "expiring the
+// team deletes its unsent events"), and emitters do not leave work
 // running for ever.
 package followup_test
 
@@ -31,7 +31,7 @@ func TestExpiryStopsHandedOverEvents(t *testing.T) {
 	}
 	fixture.Start(t, r.Q)
 	fixture.Eventually(t, 5*time.Second, "the first request", func() bool { return len(r.EP.Requests()) == 1 })
-	if _, err := r.Q.ExpireTenant(context.Background(), "alpha"); err != nil {
+	if _, err := r.Q.ExpireTeam(context.Background(), "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	expired := time.Now()
@@ -40,7 +40,7 @@ func TestExpiryStopsHandedOverEvents(t *testing.T) {
 		if q.At.After(expired) {
 			var b map[string]string
 			_ = json.Unmarshal(q.Body, &b)
-			t.Errorf("an event of the expired tenant was sent %v after expiry: %v", q.At.Sub(expired).Round(time.Millisecond), b)
+			t.Errorf("an event of the expired team was sent %v after expiry: %v", q.At.Sub(expired).Round(time.Millisecond), b)
 		}
 	}
 }
@@ -53,7 +53,7 @@ func TestEmittersDoNotLeakSenders(t *testing.T) {
 		db := fixture.OpenDB(t)
 		q, _ := fixture.NewQueue(t, db, 1)
 		ep := fixture.NewEndpoint(t, fixture.Behaviour{})
-		if _, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"), fixture.Options(ep.URL, fixture.Token)); err != nil {
+		if _, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"), fixture.Options(ep.URL, fixture.Token)); err != nil {
 			t.Fatal(err)
 		}
 	}

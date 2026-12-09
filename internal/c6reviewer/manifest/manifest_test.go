@@ -1,7 +1,7 @@
 // target: internal/c6reviewer/manifest (package manifest_test)
 //
 // "manifest.Parse refuses a name outside the vocabulary, a repeat, or
-// events in an app that declares no tenancy" (design, "Declared in
+// events in an app that declares no teams" (design, "Declared in
 // app.yaml"), and events.New must not trust a manifest Parse never saw.
 package manifest_test
 
@@ -13,19 +13,19 @@ import (
 	"github.com/uppertoe/vps-app-kit/internal/c6reviewer/fixture"
 )
 
-func parseTenanted(eventsYAML string) error {
-	_, err := fixture.ParseYAML(fixture.Head + fixture.Tenancy + fixture.Records + eventsYAML)
+func parseTeamScoped(eventsYAML string) error {
+	_, err := fixture.ParseYAML(fixture.Head + fixture.Teams + fixture.Records + eventsYAML)
 	return err
 }
 
 func TestEachVocabularyNameAccepted(t *testing.T) {
 	for wire := range fixture.Vocabulary() {
-		m := fixture.TenantedWith(t, "events: ["+wire+"]\n")
+		m := fixture.TeamScopedWith(t, "events: ["+wire+"]\n")
 		if got := fixture.Declared(m); !reflect.DeepEqual(got, []string{wire}) {
 			t.Errorf("declared %v, want [%s]", got, wire)
 		}
 	}
-	m := fixture.TenantedWith(t, fixture.AllEvents)
+	m := fixture.TeamScopedWith(t, fixture.AllEvents)
 	if got := len(fixture.Declared(m)); got != 5 {
 		t.Errorf("all five declared, %d kept", got)
 	}
@@ -74,7 +74,7 @@ func TestUnknownNamesRefused(t *testing.T) {
 		"events: {booking.made: true}",
 		"events: [booking.made, free text here]",
 	} {
-		if err := parseTenanted(line + "\n"); err == nil {
+		if err := parseTeamScoped(line + "\n"); err == nil {
 			t.Errorf("Parse accepted %s", line)
 		}
 	}
@@ -87,15 +87,15 @@ func TestRepeatsRefused(t *testing.T) {
 		"events: [booking.made, Booking.made]",
 		"events:\n  - access.refused\n  - access.refused",
 	} {
-		if err := parseTenanted(line + "\n"); err == nil {
+		if err := parseTeamScoped(line + "\n"); err == nil {
 			t.Errorf("Parse accepted a repeat: %q", line)
 		}
 	}
 }
 
-// Every event belongs to a tenant, so events without tenancy are refused,
+// Every event belongs to a team, so events without teams are refused,
 // whatever else the app declares.
-func TestEventsWithoutTenancyRefused(t *testing.T) {
+func TestEventsWithoutTeamsRefused(t *testing.T) {
 	for _, body := range []string{
 		fixture.Head + fixture.RecordsPlain + "events: [booking.made]\n",
 		fixture.Head + "events: [booking.made]\n",
@@ -103,9 +103,9 @@ func TestEventsWithoutTenancyRefused(t *testing.T) {
 	} {
 		_, err := fixture.ParseYAML(body)
 		if err == nil {
-			t.Errorf("Parse accepted events with no tenancy:\n%s", body)
-		} else if !strings.Contains(strings.ToLower(err.Error()), "tenan") {
-			t.Logf("refused, but the message does not mention tenancy: %v", err)
+			t.Errorf("Parse accepted events with no teams:\n%s", body)
+		} else if !strings.Contains(strings.ToLower(err.Error()), "team") {
+			t.Logf("refused, but the message does not mention teams: %v", err)
 		}
 	}
 }
@@ -116,7 +116,7 @@ func TestEventsWithoutTenancyRefused(t *testing.T) {
 // dropped (finding: YAML nulls).
 func TestNullItemsRefused(t *testing.T) {
 	for _, line := range []string{"events: [~]", "events: [null]", "events: [booking.made, ~]", "events:\n  - booking.made\n  -"} {
-		if err := parseTenanted(line + "\n"); err == nil {
+		if err := parseTeamScoped(line + "\n"); err == nil {
 			t.Errorf("Parse accepted %q, dropping the null item", line)
 		}
 	}
@@ -128,7 +128,7 @@ func TestEmptyListMeansNoEvents(t *testing.T) {
 	for _, line := range []string{"events: []\n", "events:\n", ""} {
 		m, err := fixture.ParseYAML(fixture.Head + fixture.RecordsPlain + line)
 		if err != nil {
-			t.Errorf("Parse refused %q in an app without tenancy: %v", line, err)
+			t.Errorf("Parse refused %q in an app without teams: %v", line, err)
 			continue
 		}
 		if len(fixture.Declared(m)) != 0 {
@@ -151,11 +151,11 @@ func TestNewDoesNotTrustAnUncheckedManifest(t *testing.T) {
 		{"free text", []string{"Alice booked the red dinghy"}, false},
 		{"a case variant", []string{"Booking.made"}, false},
 		{"a repeat", []string{"booking.made", "booking.made"}, false},
-		{"no tenancy", []string{"booking.made"}, true},
+		{"no teams", []string{"booking.made"}, true},
 	} {
-		var m = fixture.TenantedWith(t, "events: [booking.made]\n")
+		var m = fixture.TeamScopedWith(t, "events: [booking.made]\n")
 		if tc.plain {
-			m.Tenancy = nil
+			m.Teams = nil
 		}
 		fixture.SetDeclared(m, tc.names)
 		q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)

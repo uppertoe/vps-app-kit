@@ -32,7 +32,7 @@ func TestEphemeralWipesOnDoneAndOnFailure(t *testing.T) {
 				return err
 			})
 			payload := []byte(`{"to":"` + persona + `","text":"` + text + `"}`)
-			if _, _, err := q.Enqueue(fixture.InTenant("ws-a"), "secretive", payload, fixture.Ephemeral()); err != nil {
+			if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "secretive", payload, fixture.Ephemeral()); err != nil {
 				t.Fatal(err)
 			}
 			fixture.Start(t, q)
@@ -103,7 +103,7 @@ func TestEphemeralLeavesNothingInAnyColumn(t *testing.T) {
 	db := fixture.OpenDB(t)
 	q, _ := fixture.NewQueue(t, db, 2)
 	q.Handle("secretive", func(ctx context.Context, j jobs.Job) error { return nil })
-	if _, _, err := q.Enqueue(fixture.InTenant("ws-a"), "secretive", []byte(text), fixture.Ephemeral()); err != nil {
+	if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "secretive", []byte(text), fixture.Ephemeral()); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)

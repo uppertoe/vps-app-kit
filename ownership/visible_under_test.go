@@ -30,9 +30,9 @@ func scopeKeys(t *testing.T, db *sql.DB, sc Scope, table string) string {
 // VisibleUnder narrows Visible's scope to the records under the parent the
 // Grant names, inside the scope's own condition.
 func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
-	p, db := tenantChildSetup(t)
-	if _, err := db.Exec(`INSERT INTO requests(id, author_email, workspace, body) VALUES (3, 'owner@example.org', 'ws-a', 'a2');
-		INSERT INTO comments(id, request_id, workspace, body) VALUES (4, 3, 'ws-a', 'c-a2')`); err != nil {
+	p, db := teamChildSetup(t)
+	if _, err := db.Exec(`INSERT INTO requests(id, author_email, team, body) VALUES (3, 'owner@example.org', 'ws-a', 'a2');
+		INSERT INTO comments(id, request_id, team, body) VALUES (4, 3, 'ws-a', 'c-a2')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []Action{Read, Edit} {
@@ -45,7 +45,7 @@ func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := scopeKeys(t, db, sc, "comments"); got != "1" {
-			t.Errorf("%v: comments under request 1 are %q, want 1 (not 4, under request 3, nor 3, in another tenant)", a, got)
+			t.Errorf("%v: comments under request 1 are %q, want 1 (not 4, under request 3, nor 3, in another team)", a, got)
 		}
 		cond, _, _ := sc.Where("comments")
 		if !strings.Contains(cond, `"comments"."request_id" = ?`) {
@@ -60,7 +60,7 @@ func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 // VisibleUnder takes only a Grant from Check on the child's own parent.
 func TestVisibleUnderRefusesEveryOtherGrant(t *testing.T) {
 	resetRegistry(t)
-	p, _ := tenantChildSetup(t)
+	p, _ := teamChildSetup(t)
 	ctx := as(adminA)
 	checked, err := p.Check(ctx, "requests", 1, Read)
 	if err != nil {

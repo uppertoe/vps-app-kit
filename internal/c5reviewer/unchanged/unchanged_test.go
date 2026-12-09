@@ -131,10 +131,10 @@ func TestOrdinaryJobsKeepPayloadAndError(t *testing.T) {
 	q, _ := fixture.NewQueue(t, db, 2)
 	q.Handle("ok", func(context.Context, jobs.Job) error { return nil })
 	q.Handle("bad", func(context.Context, jobs.Job) error { return errors.New("record 42 is missing") })
-	if _, _, err := q.Enqueue(fixture.InTenant("ws-a"), "ok", []byte(`{"id":7}`)); err != nil {
+	if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "ok", []byte(`{"id":7}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.Enqueue(fixture.InTenant("ws-a"), "bad", []byte(`{"id":8}`)); err != nil {
+	if _, _, err := q.Enqueue(fixture.InTeam("ws-a"), "bad", []byte(`{"id":8}`)); err != nil {
 		t.Fatal(err)
 	}
 	fixture.Start(t, q)
@@ -182,7 +182,7 @@ func TestBaseSchemaStillWorks(t *testing.T) {
 	state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
 	attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, run_at INTEGER NOT NULL,
 	locked_by TEXT, locked_until INTEGER, last_error TEXT, created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL, tenant TEXT);
+	updated_at INTEGER NOT NULL, team TEXT);
 CREATE INDEX kit_jobs_due ON kit_jobs (state, run_at);
 INSERT INTO kit_jobs (kind, payload, state, max_attempts, run_at, created_at, updated_at)
 	VALUES ('old', X'7B7D', 'queued', 5, 0, 0, 0);`

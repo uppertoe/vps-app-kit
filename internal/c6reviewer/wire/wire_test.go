@@ -1,9 +1,9 @@
 // target: internal/c6reviewer/wire (package wire_test)
 //
 // The exact request and the exact job (design, "Emitting"): one POST, a
-// JSON body of exactly event, tenant and minute, the bearer token, and
-// nothing else; a payload of exactly event and minute; the tenant only
-// from the identity in the context, in the job's tenant column. Every byte
+// JSON body of exactly event, team and minute, the bearer token, and
+// nothing else; a payload of exactly event and minute; the team only
+// from the identity in the context, in the job's team column. Every byte
 // each connection sends is recorded and searched.
 package wire_test
 
@@ -118,9 +118,9 @@ func TestTheExactRequest(t *testing.T) {
 	}
 	b := body(t, q.Body)
 	if len(b) != 3 {
-		t.Errorf("body keys %v, want exactly event, tenant and minute", b)
+		t.Errorf("body keys %v, want exactly event, team and minute", b)
 	}
-	if b["event"] != "booking.made" || b["tenant"] != "alpha" {
+	if b["event"] != "booking.made" || b["team"] != "alpha" {
 		t.Errorf("body %v", b)
 	}
 	if !minuteRe.MatchString(b["minute"]) || (b["minute"] != minuteOf(before) && b["minute"] != minuteOf(after)) {
@@ -139,15 +139,15 @@ func TestTheExactRequest(t *testing.T) {
 		}
 	}
 	if n := bytes.Count(raw, []byte("alpha")); n != 1 {
-		t.Errorf("the tenant appears %d times on the wire, want once (in the body)", n)
+		t.Errorf("the team appears %d times on the wire, want once (in the body)", n)
 	}
 	if r.EP.Conns() != 1 {
 		t.Errorf("%d connections for one event", r.EP.Conns())
 	}
 }
 
-// The stored payload is exactly {"event":...,"minute":...}; the tenant is
-// in the tenant column; nothing about the person is stored anywhere in
+// The stored payload is exactly {"event":...,"minute":...}; the team is
+// in the team column; nothing about the person is stored anywhere in
 // kit_jobs; the job is Ephemeral, so the payload is emptied once done.
 func TestTheExactJob(t *testing.T) {
 	r := fixture.NewRig(t, "events: [request.submitted]\n", fixture.Behaviour{}, 1)
@@ -166,8 +166,8 @@ func TestTheExactJob(t *testing.T) {
 	if got != want1 && got != want2 {
 		t.Errorf("payload %s, want exactly %s", got, want1)
 	}
-	if !rows[0].Tenant.Valid || rows[0].Tenant.String != "alpha" {
-		t.Errorf("tenant column %v, want alpha", rows[0].Tenant)
+	if !rows[0].Team.Valid || rows[0].Team.String != "alpha" {
+		t.Errorf("team column %v, want alpha", rows[0].Team)
 	}
 	dump := fixture.RawDump(t, r.DB)
 	for _, leak := range fixture.Leaks {
@@ -213,25 +213,25 @@ func TestMinuteIsUTCWhateverTheLocalZone(t *testing.T) {
 	}
 }
 
-// With no identity, no tenant, or a value that is not a tenant identifier,
-// Emit returns nil and nothing is enqueued or sent. A tenant placed in the
+// With no identity, no team, or a value that is not a team identifier,
+// Emit returns nil and nothing is enqueued or sent. A team placed in the
 // context any way other than gateway.WithIdentity is never read.
-func TestNoValidTenantSendsNothing(t *testing.T) {
+func TestNoValidTeamSendsNothing(t *testing.T) {
 	type ctxKey struct{}
-	type tenantKey string
+	type teamKey string
 	ctxs := map[string]context.Context{
 		"no identity": context.Background(),
-		"no tenant":   gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}}),
+		"no team":     gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}}),
 		//lint:ignore SA1029 the test forges context keys on purpose
-		"a string key": context.WithValue(context.Background(), "tenant", "alpha"), //nolint:staticcheck // deliberate
+		"a string key": context.WithValue(context.Background(), "team", "alpha"), //nolint:staticcheck // deliberate
 		//lint:ignore SA1029 the test forges context keys on purpose
 		"the header's name": context.WithValue(context.Background(), gateway.HeaderTenant, "alpha"), //nolint:staticcheck
-		"a look-alike key":  context.WithValue(context.Background(), ctxKey{}, gateway.Identity{Tenant: "alpha"}),
-		"a typed key":       context.WithValue(context.Background(), tenantKey("tenant"), "alpha"),
-		"a *Identity":       context.WithValue(context.Background(), ctxKey{}, &gateway.Identity{Tenant: "alpha"}),
+		"a look-alike key":  context.WithValue(context.Background(), ctxKey{}, gateway.Identity{Team: "alpha"}),
+		"a typed key":       context.WithValue(context.Background(), teamKey("team"), "alpha"),
+		"a *Identity":       context.WithValue(context.Background(), ctxKey{}, &gateway.Identity{Team: "alpha"}),
 	}
 	for _, bad := range []string{"Alpha", "ALPHA", "1abc", "inf", "nan", "infinity", "a b", "a/b", "a.b", "alpha\n", " alpha", "-alpha", strings.Repeat("a", 65), "alph\u0430", "alpha\x1f"} {
-		ctxs[fmt.Sprintf("tenant %q", bad)] = fixture.Member(bad)
+		ctxs[fmt.Sprintf("team %q", bad)] = fixture.Member(bad)
 	}
 	r := fixture.NewRig(t, "events: [booking.made]\n", fixture.Behaviour{}, 1)
 	fixture.Start(t, r.Q)
@@ -242,24 +242,24 @@ func TestNoValidTenantSendsNothing(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	if rows := fixture.Rows(t, r.DB, fixture.Kind); len(rows) != 0 {
-		t.Errorf("%d jobs enqueued without a valid tenant", len(rows))
+		t.Errorf("%d jobs enqueued without a valid team", len(rows))
 	}
 	if n := len(r.EP.Requests()); n != 0 {
-		t.Errorf("%d requests sent without a valid tenant", n)
+		t.Errorf("%d requests sent without a valid team", n)
 	}
 }
 
-// Many tenants at once, on four workers: each request names the tenant
-// whose request emitted it, and each tenant's count is exact.
-func TestNoCrossTenant(t *testing.T) {
+// Many teams at once, on four workers: each request names the team
+// whose request emitted it, and each team's count is exact.
+func TestNoCrossTeam(t *testing.T) {
 	r := fixture.NewRig(t, fixture.AllEvents, fixture.Behaviour{}, 4)
 	fixture.Start(t, r.Q)
 	want := map[string]int{}
 	names := []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused}
 	for i := range 60 {
-		tenant := fmt.Sprintf("ws-%02d", i%12)
-		want[tenant+"/"+fmt.Sprint(i%5)]++
-		if err := fixture.Emit(fixture.Member(tenant), r.E, names[i%5]); err != nil {
+		team := fmt.Sprintf("ws-%02d", i%12)
+		want[team+"/"+fmt.Sprint(i%5)]++
+		if err := fixture.Emit(fixture.Member(team), r.E, names[i%5]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -269,7 +269,7 @@ func TestNoCrossTenant(t *testing.T) {
 	got := map[string]int{}
 	for _, q := range r.EP.Requests() {
 		b := body(t, q.Body)
-		got[b["tenant"]+"/"+fmt.Sprint(wire[b["event"]])]++
+		got[b["team"]+"/"+fmt.Sprint(wire[b["event"]])]++
 	}
 	for k, n := range want {
 		if got[k] != n {
@@ -285,8 +285,8 @@ func TestNoCrossTenant(t *testing.T) {
 func TestNoCookies(t *testing.T) {
 	r := fixture.NewRig(t, "events: [booking.made]\n", fixture.Behaviour{SetCookie: "sid=front-desk-cookie; Path=/"}, 1)
 	fixture.Start(t, r.Q)
-	// Three tenants: one event of each name is queued for a tenant in a
-	// minute (TestOneTenantCannotFloodTheQueue).
+	// Three teams: one event of each name is queued for a team in a
+	// minute (TestOneTeamCannotFloodTheQueue).
 	for _, tn := range []string{"alpha", "beta", "gamma"} {
 		_ = fixture.Emit(fixture.Member(tn), r.E, events.BookingMade)
 		r.Settled(t)
@@ -304,14 +304,14 @@ func TestNoCookies(t *testing.T) {
 
 // The app shares its queue with the kit, so app code can enqueue a
 // kit.event job itself with any payload. Whatever it enqueues, a request
-// sent carries only a declared wire name, the job's own tenant and a
+// sent carries only a declared wire name, the job's own team and a
 // minute of the right shape, and nothing else.
 func TestForgedJobsCannotCarryText(t *testing.T) {
 	r := fixture.NewRig(t, "events: [booking.made]\n", fixture.Behaviour{}, 1)
 	now := minuteOf(time.Now())
 	forged := []string{
 		`{"event":"booking.made","minute":"` + now + `","note":"Alice booked the red dinghy"}`,
-		`{"event":"booking.made","minute":"` + now + `","tenant":"beta"}`,
+		`{"event":"booking.made","minute":"` + now + `","team":"beta"}`,
 		`{"event":"Alice booked the red dinghy","minute":"` + now + `"}`,
 		`{"event":"access.refused","minute":"` + now + `"}`,
 		`{"event":"visit.started","minute":"` + now + `"}`,
@@ -333,7 +333,7 @@ func TestForgedJobsCannotCarryText(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// And a well-formed one with no tenant at all.
+	// And a well-formed one with no team at all.
 	if _, _, err := r.Q.Enqueue(context.Background(), fixture.Kind, []byte(`{"event":"booking.made","minute":"`+now+`"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestForgedJobsCannotCarryText(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	for _, q := range r.EP.Requests() {
 		b := body(t, q.Body)
-		if len(b) != 3 || b["event"] != "booking.made" || b["tenant"] != "alpha" || !minuteRe.MatchString(b["minute"]) {
+		if len(b) != 3 || b["event"] != "booking.made" || b["team"] != "alpha" || !minuteRe.MatchString(b["minute"]) {
 			t.Errorf("a forged job sent %s", q.Body)
 		}
 		if bytes.Contains(q.Body, []byte("Alice")) || bytes.Contains(q.Body, []byte("beta")) {
@@ -376,11 +376,11 @@ func TestForgedMinuteIsBounded(t *testing.T) {
 }
 
 // Emitting inside a job handler: the queue's identity names only the
-// tenant (no person, no Reader). The design takes the tenant "only from
-// gateway.From(ctx)", so the event is sent with the job's tenant. If the
+// team (no person, no Reader). The design takes the team "only from
+// gateway.From(ctx)", so the event is sent with the job's team. If the
 // builder decides instead to require a verified Reader, this test records
 // the change (finding: emitting from a job).
-func TestEmitFromAJobUsesTheJobTenant(t *testing.T) {
+func TestEmitFromAJobUsesTheJobTeam(t *testing.T) {
 	r := fixture.NewRig(t, "events: [request.resolved]\n", fixture.Behaviour{}, 2)
 	r.Q.Handle("app.resolve", func(ctx context.Context, _ jobsJob) error {
 		return fixture.Emit(ctx, r.E, events.RequestResolved)
@@ -390,7 +390,7 @@ func TestEmitFromAJobUsesTheJobTenant(t *testing.T) {
 	}
 	fixture.Start(t, r.Q)
 	fixture.Eventually(t, 10*time.Second, "the event from the job", func() bool { return len(r.EP.Requests()) == 1 })
-	if b := body(t, r.EP.Requests()[0].Body); b["tenant"] != "gamma" {
-		t.Errorf("tenant %q, want gamma", b["tenant"])
+	if b := body(t, r.EP.Requests()[0].Body); b["team"] != "gamma" {
+		t.Errorf("team %q, want gamma", b["team"])
 	}
 }

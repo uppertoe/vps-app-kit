@@ -7,35 +7,35 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/ownership"
-	"github.com/uppertoe/vps-app-kit/tenancy"
+	"github.com/uppertoe/vps-app-kit/teams"
 )
 
-// Lifecycle checks that the app's tenancy can be expired cleanly. It seeds a
+// Lifecycle checks that the app's teams can be expired cleanly. It seeds a
 // record of every declared table, with a record of each child table under
-// it, for a person in TenantA and for the administrator in TenantB, and one
+// it, for a person in TeamA and for the administrator in TeamB, and one
 // shared baseline row in every baseline table, through the app's own Seed
-// and SeedUnder. It then expires TenantA with p.Expire and fails when any
-// TenantA row remains in a declared table, or when any TenantB or baseline
+// and SeedUnder. It then expires TeamA with p.Expire and fails when any
+// TeamA row remains in a declared table, or when any TeamB or baseline
 // row has gone. It expires through the coordinator's handler (package
-// tenancy), as the coordinator does. It also fails when a table that
-// app.yaml does not declare has a column named like a declared tenant
+// teams), as the coordinator does. It also fails when a table that
+// app.yaml does not declare has a column named like a declared team
 // column, since Expire would leave that table's rows behind, or has a
-// foreign key into a tenanted table that cascades or sets NULL or a
+// foreign key into a teamScoped table that cascades or sets NULL or a
 // default, since Expire then refuses.
 //
 // Call it from the app's tests with the same Options as Run, after
 // SignedIdentity.
 func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 	t.Helper()
-	if o.Manifest == nil || !o.Manifest.Tenanted() || o.DB == nil || o.Seed == nil {
-		t.Fatal("lifecycle: Options needs Manifest (with tenancy), DB and Seed")
+	if o.Manifest == nil || !o.Manifest.TeamScoped() || o.DB == nil || o.Seed == nil {
+		t.Fatal("lifecycle: Options needs Manifest (with teams), DB and Seed")
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{},
 		parents: map[string]string{}, info: map[string]*markerInfo{}, foreign: map[string]string{}}
 	r.ids[Outsider] = outsider(o)
 	for k, id := range r.ids {
 		if id.Named() && k != Outsider {
-			id.Tenant = TenantA
+			id.Team, id.Tenant = TeamA, TeamA
 			r.ids[k] = id
 		}
 	}
@@ -51,50 +51,50 @@ func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 		out := map[string]int64{}
 		for _, rec := range o.Manifest.Records {
 			var n int64
-			if err := o.DB.QueryRow(`SELECT count(*) FROM "`+rec.Table+`" WHERE `+strings.ReplaceAll(where, "TENANT", `"`+rec.Tenant+`"`), args...).Scan(&n); err != nil {
+			if err := o.DB.QueryRow(`SELECT count(*) FROM "`+rec.Table+`" WHERE `+strings.ReplaceAll(where, "TEAM", `"`+rec.Team+`"`), args...).Scan(&n); err != nil {
 				t.Fatalf("lifecycle: counting %s: %v", rec.Table, err)
 			}
 			out[rec.Table] = n
 		}
 		return out
 	}
-	otherBefore, baseBefore := count("TENANT = ?", TenantB), count("TENANT IS NULL")
+	otherBefore, baseBefore := count("TEAM = ?", TeamB), count("TEAM IS NULL")
 	// Expire through the coordinator's handler, as the Front desk does.
-	token := strings.Repeat("t", tenancy.MinToken)
-	h, err := tenancy.Handler(p, tenancy.Options{Token: token})
+	token := strings.Repeat("t", teams.MinToken)
+	h, err := teams.Handler(p, teams.Options{Token: token})
 	if err != nil {
 		t.Fatalf("lifecycle: building the handler: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, tenancy.PathExpire, strings.NewReader("tenant="+TenantA))
+	req := httptest.NewRequest(http.MethodPost, teams.PathExpire, strings.NewReader("team="+TeamA))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("lifecycle: expiring %s answered %d: %s", TenantA, w.Code, w.Body.String())
+		t.Fatalf("lifecycle: expiring %s answered %d: %s", TeamA, w.Code, w.Body.String())
 	}
-	for table, n := range count("TENANT = ?", TenantA) {
+	for table, n := range count("TEAM = ?", TeamA) {
 		if n != 0 {
-			t.Errorf("lifecycle: %d of %s's records remain in %s after Expire", n, TenantA, table)
+			t.Errorf("lifecycle: %d of %s's records remain in %s after Expire", n, TeamA, table)
 		}
 	}
-	otherAfter, baseAfter := count("TENANT = ?", TenantB), count("TENANT IS NULL")
+	otherAfter, baseAfter := count("TEAM = ?", TeamB), count("TEAM IS NULL")
 	for table := range otherBefore {
 		if otherAfter[table] != otherBefore[table] {
-			t.Errorf("lifecycle: expiring %s removed %d of %s's records from %s", TenantA, otherBefore[table]-otherAfter[table], TenantB, table)
+			t.Errorf("lifecycle: expiring %s removed %d of %s's records from %s", TeamA, otherBefore[table]-otherAfter[table], TeamB, table)
 		}
 		if baseAfter[table] != baseBefore[table] {
-			t.Errorf("lifecycle: expiring %s removed %d baseline records from %s", TenantA, baseBefore[table]-baseAfter[table], table)
+			t.Errorf("lifecycle: expiring %s removed %d baseline records from %s", TeamA, baseBefore[table]-baseAfter[table], table)
 		}
 	}
 	declared, cols := map[string]bool{}, map[string]bool{}
 	for _, rec := range o.Manifest.Records {
 		declared[rec.Table] = true
-		cols[rec.Tenant] = true
+		cols[rec.Team] = true
 	}
-	tenanted := map[string]bool{}
+	teamScoped := map[string]bool{}
 	for _, rec := range o.Manifest.Records {
-		tenanted[rec.Table] = true
+		teamScoped[rec.Table] = true
 	}
 	fks, err := o.DB.Query(`SELECT m.name, f."table", upper(f.on_delete) FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'`)
 	if err != nil {
@@ -105,8 +105,8 @@ func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 		if err := fks.Scan(&table, &target, &onDelete); err != nil {
 			t.Fatal(err)
 		}
-		if !declared[table] && tenanted[target] && (onDelete == "CASCADE" || onDelete == "SET NULL" || onDelete == "SET DEFAULT") {
-			t.Errorf("lifecycle: %s refers to %s with ON DELETE %s, but app.yaml does not declare it, so its rows carry no tenant and Expire refuses whenever one refers to the tenant's records; declare it under records with a tenant column", table, target, onDelete)
+		if !declared[table] && teamScoped[target] && (onDelete == "CASCADE" || onDelete == "SET NULL" || onDelete == "SET DEFAULT") {
+			t.Errorf("lifecycle: %s refers to %s with ON DELETE %s, but app.yaml does not declare it, so its rows carry no team and Expire refuses whenever one refers to the team's records; declare it under records with a team column", table, target, onDelete)
 		}
 	}
 	fks.Close()
@@ -121,7 +121,7 @@ func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 			t.Fatal(err)
 		}
 		if !declared[table] && cols[col] {
-			t.Errorf("lifecycle: %s has a column %s, as the declared tenant columns do, but app.yaml does not declare it, so Expire leaves its rows behind; declare it under records", table, col)
+			t.Errorf("lifecycle: %s has a column %s, as the declared team columns do, but app.yaml does not declare it, so Expire leaves its rows behind; declare it under records", table, col)
 		}
 	}
 }

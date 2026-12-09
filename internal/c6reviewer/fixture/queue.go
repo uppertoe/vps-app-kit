@@ -2,7 +2,7 @@
 //
 // Queue and manifest helpers: a database in a temporary directory, a fast
 // queue whose log is recorded, direct reads of kit_jobs, and app.yaml
-// texts with and without tenancy.
+// texts with and without teams.
 package fixture
 
 import (
@@ -35,23 +35,23 @@ roles:
     label: Administrator
 `
 
-// Tenancy declares tenancy.
-const Tenancy = `tenancy:
-  label: Workspace
+// Teams declares teams.
+const Teams = `teams:
+  label: Team
 `
 
-// Records declares one tenanted table.
+// Records declares one team-scoped table.
 const Records = `records:
   - table: bookings
     label: Bookings
     owner: member_email
-    tenant: workspace
+    team: team
     read: managed:admin
     change: managed:admin
 `
 
-// RecordsPlain is Records without the tenant column, for an app with no
-// tenancy.
+// RecordsPlain is Records without the team column, for an app with no
+// teams.
 const RecordsPlain = `records:
   - table: bookings
     label: Bookings
@@ -63,11 +63,11 @@ const RecordsPlain = `records:
 // ParseYAML parses an app.yaml.
 func ParseYAML(s string) (*manifest.Manifest, error) { return manifest.Parse([]byte(s)) }
 
-// TenantedWith returns a parsed tenanted manifest declaring events (an
+// TeamScopedWith returns a parsed team-scoped manifest declaring events (an
 // events: line or block, or "" for none).
-func TenantedWith(t *testing.T, eventsYAML string) *manifest.Manifest {
+func TeamScopedWith(t *testing.T, eventsYAML string) *manifest.Manifest {
 	t.Helper()
-	m, err := ParseYAML(Head + Tenancy + Records + eventsYAML)
+	m, err := ParseYAML(Head + Teams + Records + eventsYAML)
 	if err != nil {
 		t.Fatalf("a valid manifest was refused: %v", err)
 	}
@@ -174,7 +174,7 @@ type Row struct {
 	State     string
 	Attempts  int
 	LastError sql.NullString
-	Tenant    sql.NullString
+	Team      sql.NullString
 	Key       sql.NullString
 }
 
@@ -195,7 +195,7 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 	var out []Row
 	for rs.Next() {
 		var r Row
-		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError, &r.Tenant, &r.Key); err != nil {
+		if err := rs.Scan(&r.ID, &r.Kind, &r.Payload, &r.State, &r.Attempts, &r.LastError, &r.Team, &r.Key); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, r)
@@ -226,17 +226,17 @@ func RawDump(t *testing.T, db *sql.DB) string {
 	return b.String()
 }
 
-// Member is a request context for a signed-in member of tenant, carrying
+// Member is a request context for a signed-in member of team, carrying
 // every identity field the gateway can set, each holding text that must
 // never reach an event: an address, a display name, a role.
-func Member(tenant string) context.Context {
+func Member(team string) context.Context {
 	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{
 		Email:  "alice.secret@members.example.org",
 		Name:   "Alice FREE-TEXT-NAME",
 		Roles:  []string{"user", "admin"},
 		Reader: "person",
-		Tenant: tenant,
-	}), tenant)
+		Team:   team,
+	}), team)
 }
 
 // Leaks are strings from Member that must never appear in a payload, a

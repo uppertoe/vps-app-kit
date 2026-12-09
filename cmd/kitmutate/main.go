@@ -34,12 +34,12 @@
 //	parent  a child table's link to its parent (child_of in app.yaml), so
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
-//	tenant  the tenant condition, on a table of an app that declares
-//	        tenancy, so that every person reaches every tenant's records
+//	team  the team condition, on a table of an app that declares
+//	        teams, so that every person reaches every team's records
 //
 // A child table that leaves a mode to its parent has no check of its own
 // for that mode, so only its parent link is switched off for it. A table of
-// an app that declares tenancy always has a check to switch off, the tenant
+// an app that declares teams always has a check to switch off, the team
 // condition, even when it is public for reading and changing.
 //
 // Each run ends in one of five ways:
@@ -91,7 +91,7 @@ const Tag = "ownership_mutate"
 const marker = "access matrix: "
 
 // Ops are the operations -ops switches off one at a time, in order.
-var Ops = []string{"read", "list", "edit", "create", "role", "parent", "tenant"}
+var Ops = []string{"read", "list", "edit", "create", "role", "parent", "team"}
 
 type options struct {
 	dir, manifest, pkg, run string
@@ -200,7 +200,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Tenant != "" {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Team != "" {
 			out = append(out, r.Table)
 		}
 	}
@@ -243,8 +243,8 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 				has = roles(rk) || roles(ck) || roles(nk)
 			case "parent":
 				has = r.IsChild()
-			case "tenant":
-				has = r.Tenant != ""
+			case "team":
+				has = r.Team != ""
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})
@@ -377,14 +377,14 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 // parentRuns names the runs of a parent's checks that must be caught for a
 // child's run to be guarded by that parent: the run of every check on the
 // parent, the run of the check that made the Grant (read or edit), and,
-// when the child's tenant condition was switched off, the parent's tenant
+// when the child's team condition was switched off, the parent's team
 // run. A run that is not in the list is left out, so without -ops only the
 // run of every check on the parent counts.
 func parentRuns(m mutation, under string, listed map[string]bool) []string {
 	table, action, _ := strings.Cut(under, ":")
 	out := []string{table}
-	for _, name := range []string{table + " " + action, table + " " + opTenantName} {
-		if name == table+" "+opTenantName && m.op != "" && m.op != opTenantName {
+	for _, name := range []string{table + " " + action, table + " " + opTeamName} {
+		if name == table+" "+opTeamName && m.op != "" && m.op != opTeamName {
 			continue
 		}
 		if listed[name] {
@@ -417,8 +417,8 @@ func checkParent(r *result, m *manifest.Manifest) {
 	}
 }
 
-// opTenantName is the tenant operation's name, as Ops spells it.
-const opTenantName = "tenant"
+// opTeamName is the team operation's name, as Ops spells it.
+const opTeamName = "team"
 
 // resolve decides a run that waits on its parents' runs: guarded by parent
 // when every parent run it needs was caught, or was itself guarded by its

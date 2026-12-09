@@ -18,9 +18,9 @@
 //	               signed-in person then counts as holding
 //	notes:parent   a child table's link to its parent, so that a child
 //	               record is reached under its own rule alone
-//	drafts:tenant  the tenant condition, on every operation and every
+//	drafts:team  the team condition, on every operation and every
 //	               parent up the chain, so that a person reaches every
-//	               tenant's records as though they were their own tenant's
+//	               team's records as though they were their own team's
 //
 // While a check is switched off, package ownership appends a line to the
 // file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
@@ -52,7 +52,7 @@ const (
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )
 
-var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opTenant: true}
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opTeam: true}
 
 // mutationBuild is true only in the mutation build.
 const mutationBuild = true
@@ -61,6 +61,9 @@ const mutationBuild = true
 // is read afresh each time, so a test can change it with t.Setenv.
 func target() (table, op string) {
 	table, op, _ = strings.Cut(os.Getenv(envDisable), ":")
+	if op == "tenant" {
+		op = opTeam // the operation's name before the rename
+	}
 	return table, op
 }
 
@@ -147,6 +150,6 @@ func guardMutation() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
 	}
 	if _, op := target(); !mutationOps[op] {
-		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent or tenant", envDisable, op))
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent or team", envDisable, op))
 	}
 }

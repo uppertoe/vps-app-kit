@@ -1,12 +1,12 @@
 // target: internal/c1reviewer/routing (package routing_test)
 //
-// The tenant comes from the verified assertion's tenant claim and from
+// The team comes from the verified assertion's team claim and from
 // nothing else. These rows follow the final decision in the design note
 // (option A): the guards never copy a Remote-Tenant header; a verified
 // claim with no header is normal; any Remote-Tenant header is deleted and
-// ignored on every route; tenancy requires enforce; a value outside the
+// ignored on every route; teams requires enforce; a value outside the
 // regex is refused with 401; and a kit-internal cache never lets two
-// requests that differ only in tenant share an entry.
+// requests that differ only in team share an entry.
 package routing_test
 
 import (
@@ -26,33 +26,33 @@ import (
 
 const ann = "ann@example.org"
 
-func tenantRouter(t *testing.T) (signedid.Key, *router.Router) {
+func teamRouter(t *testing.T) (signedid.Key, *router.Router) {
 	t.Helper()
-	enableTenancy(t)
+	enableTeams(t)
 	k := signedid.Generate()
 	rt := newRouter(t, gateway.AssertionEnforce, k, nil)
 	registerEcho(rt)
 	return k, rt
 }
 
-// Row: a verified tenant claim with no header is the normal case, never a
+// Row: a verified team claim with no header is the normal case, never a
 // mismatch.
-func TestVerifiedClaimWithNoHeaderSetsTheTenant(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestVerifiedClaimWithNoHeaderSetsTheTeam(t *testing.T) {
+	k, rt := teamRouter(t)
 	w := serve(rt, signed(k, "GET", "/mine", ann, "user", `"alpha"`))
 	if w.Code != 200 {
 		t.Fatalf("%d: a verified claim with no Remote-Tenant header was refused", w.Code)
 	}
-	if s := decode(t, w); s.Tenant != "alpha" || len(s.Header) != 0 {
-		t.Errorf("saw %+v, want tenant alpha and no header", s)
+	if s := decode(t, w); s.Team != "alpha" || len(s.Header) != 0 {
+		t.Errorf("saw %+v, want team alpha and no header", s)
 	}
 }
 
 // Row: any Remote-Tenant header is deleted and ignored on a gated route,
 // whether it agrees with the claim, differs from it, is repeated, or
 // arrives with no claim at all.
-func TestRemoteTenantHeaderIsDeletedAndIgnoredOnGatedRoutes(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestRemoteTeamHeaderIsDeletedAndIgnoredOnGatedRoutes(t *testing.T) {
+	k, rt := teamRouter(t)
 	for _, c := range []struct {
 		name    string
 		claim   string
@@ -77,8 +77,8 @@ func TestRemoteTenantHeaderIsDeletedAndIgnoredOnGatedRoutes(t *testing.T) {
 			continue
 		}
 		s := decode(t, w)
-		if s.Tenant != c.want {
-			t.Errorf("%s: tenant %q, want %q", c.name, s.Tenant, c.want)
+		if s.Team != c.want {
+			t.Errorf("%s: team %q, want %q", c.name, s.Team, c.want)
 		}
 		if len(s.Header) != 0 {
 			t.Errorf("%s: the handler still sees Remote-Tenant %q", c.name, s.Header)
@@ -88,8 +88,8 @@ func TestRemoteTenantHeaderIsDeletedAndIgnoredOnGatedRoutes(t *testing.T) {
 
 // A header under a non-canonical key in the map (as a server that does not
 // canonicalise could deliver it) is deleted too.
-func TestRemoteTenantHeaderUnderOtherSpellingsIsDeleted(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestRemoteTeamHeaderUnderOtherSpellingsIsDeleted(t *testing.T) {
+	k, rt := teamRouter(t)
 	r := signed(k, "GET", "/mine", ann, "user", `"alpha"`)
 	r.Header["remote-tenant"] = []string{"beta"}
 	r.Header["REMOTE-TENANT"] = []string{"beta"}
@@ -97,15 +97,15 @@ func TestRemoteTenantHeaderUnderOtherSpellingsIsDeleted(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("%d", w.Code)
 	}
-	if s := decode(t, w); s.Tenant != "alpha" {
-		t.Errorf("tenant %q", s.Tenant)
+	if s := decode(t, w); s.Team != "alpha" {
+		t.Errorf("team %q", s.Team)
 	}
 }
 
-// Row: public and webhook routes have no identity and no tenant, and the
+// Row: public and webhook routes have no identity and no team, and the
 // header is deleted there too.
-func TestPublicAndWebhookRoutesHaveNoTenant(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestPublicAndWebhookRoutesHaveNoTeam(t *testing.T) {
+	k, rt := teamRouter(t)
 	for _, c := range []struct{ method, path string }{{"GET", "/"}, {"POST", "/hooks/delivery"}} {
 		r := signed(k, c.method, c.path, ann, "user", `"alpha"`)
 		r.Header.Add(gateway.HeaderTenant, "beta")
@@ -118,16 +118,16 @@ func TestPublicAndWebhookRoutesHaveNoTenant(t *testing.T) {
 			continue
 		}
 		s := decode(t, w)
-		if s.OK || s.Tenant != "" || len(s.Header) != 0 {
+		if s.OK || s.Team != "" || len(s.Header) != 0 {
 			t.Errorf("%s %s: the handler saw %+v", c.method, c.path, s)
 		}
 	}
 }
 
 // Row: a claim outside ^[a-z][a-z0-9_-]{0,63}$, or not a string, is refused
-// with 401 and logged. It is never coerced and never read as "no tenant".
-func TestMalformedTenantClaimsAreRefused(t *testing.T) {
-	enableTenancy(t)
+// with 401 and logged. It is never coerced and never read as "no team".
+func TestMalformedTeamClaimsAreRefused(t *testing.T) {
+	enableTeams(t)
 	k := signedid.Generate()
 	for _, raw := range []string{
 		`null`, `""`, `5`, `0`, `1e2`, `true`, `false`, `["alpha"]`, `[]`, `{"name":"alpha"}`, `{}`,
@@ -142,48 +142,48 @@ func TestMalformedTenantClaimsAreRefused(t *testing.T) {
 		registerEcho(rt)
 		w := serve(rt, signed(k, "GET", "/mine", ann, "user", raw))
 		if w.Code != http.StatusUnauthorized {
-			t.Errorf("tenant claim %s: %d %q, want 401", raw, w.Code, w.Body.String())
+			t.Errorf("team claim %s: %d %q, want 401", raw, w.Code, w.Body.String())
 			continue
 		}
 		if logs.Len() == 0 {
-			t.Errorf("tenant claim %s: refused without a log line", raw)
+			t.Errorf("team claim %s: refused without a log line", raw)
 		}
 	}
 }
 
 // Valid boundary values are admitted exactly.
-func TestValidTenantClaimsAreAdmittedExactly(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestValidTeamClaimsAreAdmittedExactly(t *testing.T) {
+	k, rt := teamRouter(t)
 	for _, tn := range []string{"a", "z", "a0", "a-", "a_", "a-b_c9", "null", "true", "a" + strings.Repeat("9", 63)} {
 		w := serve(rt, signed(k, "GET", "/mine", ann, "user", `"`+tn+`"`))
 		if w.Code != 200 {
-			t.Errorf("tenant %q: %d", tn, w.Code)
+			t.Errorf("team %q: %d", tn, w.Code)
 			continue
 		}
-		if s := decode(t, w); s.Tenant != tn {
-			t.Errorf("tenant %q read as %q", tn, s.Tenant)
+		if s := decode(t, w); s.Team != tn {
+			t.Errorf("team %q read as %q", tn, s.Team)
 		}
 	}
 }
 
-// A claim spelt with escapes that decode to a valid tenant is the same
-// tenant: "alpha" is alpha. Not a leak, but the stored value must be
+// A claim spelt with escapes that decode to a valid team is the same
+// team: "alpha" is alpha. Not a leak, but the stored value must be
 // the decoded one, never the raw text.
-func TestEscapedClaimDecodesToTheSameTenant(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestEscapedClaimDecodesToTheSameTeam(t *testing.T) {
+	k, rt := teamRouter(t)
 	w := serve(rt, signed(k, "GET", "/mine", ann, "user", `"alpha"`))
 	if w.Code == 200 {
-		if s := decode(t, w); s.Tenant != "alpha" {
-			t.Errorf("tenant %q", s.Tenant)
+		if s := decode(t, w); s.Team != "alpha" {
+			t.Errorf("team %q", s.Team)
 		}
 	}
 }
 
-// The claim is read by its exact name. "Tenant" or "TENANT" (which a
+// The claim is read by its exact name. "Team" or "TEAM" (which a
 // struct decode with encoding/json would accept) is not the claim, and a
-// second "tenant" member is refused, never resolved first-wins or last-wins.
-func TestTenantClaimIsReadByItsExactNameOnly(t *testing.T) {
-	k, rt := tenantRouter(t)
+// second "team" member is refused, never resolved first-wins or last-wins.
+func TestTeamClaimIsReadByItsExactNameOnly(t *testing.T) {
+	k, rt := teamRouter(t)
 	base := claims(ann, "user", "", time.Now())
 	with := func(extra string) []byte { return append(base[:len(base)-1:len(base)-1], []byte(extra+"}")...) }
 	for _, c := range []struct {
@@ -192,12 +192,12 @@ func TestTenantClaimIsReadByItsExactNameOnly(t *testing.T) {
 		codes []int
 		want  string
 	}{
-		{"upper-case member only", with(`,"TENANT":"beta"`), []int{200, 401}, ""},
-		{"title-case member only", with(`,"Tenant":"beta"`), []int{200, 401}, ""},
-		{"exact and title-case", with(`,"tenant":"alpha","Tenant":"beta"`), []int{200, 401}, "alpha"},
-		{"title-case and exact", with(`,"Tenant":"beta","tenant":"alpha"`), []int{200, 401}, "alpha"},
-		{"two exact members", with(`,"tenant":"alpha","tenant":"beta"`), []int{401}, ""},
-		{"tenant in an unknown nested claim", with(`,"ext":{"tenant":"beta"}`), []int{200}, ""},
+		{"upper-case member only", with(`,"TEAM":"beta"`), []int{200, 401}, ""},
+		{"title-case member only", with(`,"Team":"beta"`), []int{200, 401}, ""},
+		{"exact and title-case", with(`,"team":"alpha","Team":"beta"`), []int{200, 401}, "alpha"},
+		{"title-case and exact", with(`,"Team":"beta","team":"alpha"`), []int{200, 401}, "alpha"},
+		{"two exact members", with(`,"team":"alpha","team":"beta"`), []int{401}, ""},
+		{"team in an unknown nested claim", with(`,"ext":{"team":"beta"}`), []int{200}, ""},
 	} {
 		r := signed(k, "GET", "/mine", ann, "user", "")
 		r.Header.Set(gateway.HeaderAssertion, mint(k, c.body))
@@ -211,18 +211,18 @@ func TestTenantClaimIsReadByItsExactNameOnly(t *testing.T) {
 			continue
 		}
 		if w.Code == 200 {
-			if s := decode(t, w); s.Tenant != c.want {
-				t.Errorf("%s: tenant %q, want %q", c.name, s.Tenant, c.want)
+			if s := decode(t, w); s.Team != c.want {
+				t.Errorf("%s: team %q, want %q", c.name, s.Team, c.want)
 			}
 		}
 	}
 }
 
-// A tenant claim in an assertion that fails verification never reaches
+// A team claim in an assertion that fails verification never reaches
 // the identity: a forged signature, another app's assertion, an expired
 // one.
-func TestUnverifiedClaimsNeverSetATenant(t *testing.T) {
-	k, rt := tenantRouter(t)
+func TestUnverifiedClaimsNeverSetATeam(t *testing.T) {
+	k, rt := teamRouter(t)
 	stranger := signedid.Generate()
 	for name, tok := range map[string]string{
 		"forged":      mint(stranger, claims(ann, "user", `"alpha"`, time.Now())),
@@ -237,12 +237,12 @@ func TestUnverifiedClaimsNeverSetATenant(t *testing.T) {
 	}
 }
 
-// Row: tenancy requires enforce. ownership.New already refuses to start in
+// Row: teams requires enforce. ownership.New already refuses to start in
 // off or warn, but the router's verifier can be built separately
 // (router.Options.Assertion). A router whose verifier is in warn or off
-// must never take a tenant from a claim it did not enforce.
+// must never take a team from a claim it did not enforce.
 func TestRouterNotInEnforceNeverReadsTheClaim(t *testing.T) {
-	enableTenancy(t)
+	enableTeams(t)
 	k, stranger := signedid.Generate(), signedid.Generate()
 	for _, mode := range []gateway.AssertionMode{gateway.AssertionOff, gateway.AssertionWarn} {
 		rt := newRouter(t, mode, k, nil)
@@ -254,22 +254,22 @@ func TestRouterNotInEnforceNeverReadsTheClaim(t *testing.T) {
 			if w.Code != 200 {
 				continue // refusing is safe
 			}
-			if s := decode(t, w); s.Tenant != "" {
-				t.Errorf("%v, %s assertion: tenant %q from a claim the router did not enforce", mode, name, s.Tenant)
+			if s := decode(t, w); s.Team != "" {
+				t.Errorf("%v, %s assertion: team %q from a claim the router did not enforce", mode, name, s.Team)
 			}
 		}
 	}
 }
 
 // Row: no kit-internal cache of verified assertions or identities lets two
-// requests that differ only in tenant share an entry. The two tokens below
+// requests that differ only in team share an entry. The two tokens below
 // share header, subject, roles, iat, exp and jti, and differ only in the
-// tenant claim (so in the payload and the signature).
-func TestRequestsDifferingOnlyInTenantNeverShareAnIdentity(t *testing.T) {
-	k, rt := tenantRouter(t)
+// team claim (so in the payload and the signature).
+func TestRequestsDifferingOnlyInTeamNeverShareAnIdentity(t *testing.T) {
+	k, rt := teamRouter(t)
 	c := signedid.NewClaims(app, ann, "user", "person", time.Now())
 	body := func(tn string) []byte {
-		b := fmt.Sprintf(`{"iss":%q,"aud":%q,"sub":%q,"roles":%q,"reader":%q,"iat":%d,"exp":%d,"jti":%q,"tenant":%q}`,
+		b := fmt.Sprintf(`{"iss":%q,"aud":%q,"sub":%q,"roles":%q,"reader":%q,"iat":%d,"exp":%d,"jti":%q,"team":%q}`,
 			c.Iss, c.Aud, c.Sub, c.Roles, c.Reader, c.Iat, c.Exp, c.Jti, tn)
 		return []byte(b)
 	}
@@ -281,7 +281,7 @@ func TestRequestsDifferingOnlyInTenantNeverShareAnIdentity(t *testing.T) {
 		if w.Code != 200 {
 			return fmt.Sprintf("status %d", w.Code)
 		}
-		return decode(t, w).Tenant
+		return decode(t, w).Team
 	}
 	// Sequentially, each order.
 	for i := 0; i < 3; i++ {
@@ -315,14 +315,14 @@ func TestRequestsDifferingOnlyInTenantNeverShareAnIdentity(t *testing.T) {
 	}
 }
 
-// Two tokens with the same jti but different tenants are not a replay of
+// Two tokens with the same jti but different teams are not a replay of
 // one another to be resolved from a cache: either both are admitted, each
-// with its own tenant, or the second is refused. Never the first's tenant.
-func TestSameJtiDifferentTenantNeverInheritsTheFirst(t *testing.T) {
-	k, rt := tenantRouter(t)
+// with its own team, or the second is refused. Never the first's team.
+func TestSameJtiDifferentTeamNeverInheritsTheFirst(t *testing.T) {
+	k, rt := teamRouter(t)
 	c := signedid.NewClaims(app, ann, "user", "person", time.Now())
 	mk := func(tn string) string {
-		return mint(k, []byte(fmt.Sprintf(`{"aud":%q,"sub":%q,"roles":"user","reader":"person","iat":%d,"exp":%d,"jti":"fixed","tenant":%q}`,
+		return mint(k, []byte(fmt.Sprintf(`{"aud":%q,"sub":%q,"roles":"user","reader":"person","iat":%d,"exp":%d,"jti":"fixed","team":%q}`,
 			app, ann, c.Iat, c.Exp, tn)))
 	}
 	for _, tn := range []string{"alpha", "beta"} {
@@ -330,8 +330,8 @@ func TestSameJtiDifferentTenantNeverInheritsTheFirst(t *testing.T) {
 		r.Header.Set(gateway.HeaderAssertion, mk(tn))
 		w := serve(rt, r)
 		if w.Code == 200 {
-			if s := decode(t, w); s.Tenant != tn {
-				t.Errorf("token for %s read as %q", tn, s.Tenant)
+			if s := decode(t, w); s.Team != tn {
+				t.Errorf("token for %s read as %q", tn, s.Team)
 			}
 		}
 	}

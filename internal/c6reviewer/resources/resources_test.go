@@ -81,7 +81,7 @@ func newRig(t *testing.T) *fixture.Rig {
 
 // The manifest keeps the map exactly as declared.
 func TestResourcesParsed(t *testing.T) {
-	m := fixture.TenantedWith(t, resYAML)
+	m := fixture.TeamScopedWith(t, resYAML)
 	want := map[string]string{"dinghy": "a dinghy", "clubroom": "the clubroom", "boat_shed": "the WORD-ONLY shed"}
 	got := fixture.Resources(m)
 	if len(got) != len(want) {
@@ -116,8 +116,8 @@ func TestDeclaredKeySentAsKeyNeverWord(t *testing.T) {
 	r.Settled(t)
 	fixture.Eventually(t, 5*time.Second, "the request", func() bool { return len(r.EP.Requests()) == 1 })
 	b := strictBody(t, r.EP.Requests()[0].Body)
-	if len(b) != 4 || b["resource"] != "boat_shed" || b["tenant"] != "alpha" || b["event"] != "booking.made" {
-		t.Errorf("body %v, want event, tenant, minute and resource=boat_shed", b)
+	if len(b) != 4 || b["resource"] != "boat_shed" || b["team"] != "alpha" || b["event"] != "booking.made" {
+		t.Errorf("body %v, want event, team, minute and resource=boat_shed", b)
 	}
 	if bytes.Contains(r.EP.Raw(), []byte("WORD-ONLY")) {
 		t.Error("the word reached the wire")
@@ -137,8 +137,8 @@ func TestVisitorTextDroppedToNoResource(t *testing.T) {
 		}
 	}
 	// Every text drops to no resource, and one event of each name and
-	// resource is queued for a tenant in a minute
-	// (TestOneTenantCannotFloodTheQueue), so the emits make one job.
+	// resource is queued for a team in a minute
+	// (TestOneTeamCannotFloodTheQueue), so the emits make one job.
 	rows := fixture.Rows(t, r.DB, fixture.Kind)
 	if len(rows) != 1 {
 		t.Errorf("%d jobs for %d emits: the event must still be sent, once", len(rows), len(visitorText))
@@ -194,8 +194,8 @@ func TestNoResourcesDeclaredDropsEveryKey(t *testing.T) {
 }
 
 // The addendum's other refusals still hold with a key: an undeclared Name
-// is refused, and no valid tenant sends nothing.
-func TestKeyDoesNotBypassNameOrTenant(t *testing.T) {
+// is refused, and no valid team sends nothing.
+func TestKeyDoesNotBypassNameOrTeam(t *testing.T) {
 	r := newRig(t)
 	if err := fixture.EmitFor(fixture.Member("alpha"), r.E, events.AccessRefused, "dinghy"); err == nil {
 		t.Error("EmitFor accepted an undeclared Name because the key was declared")
@@ -204,7 +204,7 @@ func TestKeyDoesNotBypassNameOrTenant(t *testing.T) {
 		t.Error("EmitFor accepted the zero Name")
 	}
 	_ = fixture.EmitFor(context.Background(), r.E, events.BookingMade, "dinghy")
-	_ = fixture.EmitFor(fixture.Member("Bad Tenant"), r.E, events.BookingMade, "dinghy")
+	_ = fixture.EmitFor(fixture.Member("Bad Team"), r.E, events.BookingMade, "dinghy")
 	if n := len(fixture.Rows(t, r.DB, fixture.Kind)); n != 0 {
 		t.Errorf("%d jobs", n)
 	}
@@ -244,8 +244,8 @@ func TestEmitForTx(t *testing.T) {
 	if p := strictBody(t, rows[1].Payload); len(p) != 2 {
 		t.Errorf("second payload %s, want the visitor's text dropped", rows[1].Payload)
 	}
-	if rows[0].Tenant.String != "alpha" {
-		t.Errorf("tenant %v", rows[0].Tenant)
+	if rows[0].Team.String != "alpha" {
+		t.Errorf("team %v", rows[0].Team)
 	}
 }
 
@@ -301,7 +301,7 @@ func TestForgedResourceKeysDropped(t *testing.T) {
 // --- The manifest's rules for resources. ---
 
 func parse(res string) error {
-	_, err := fixture.ParseYAML(fixture.Head + fixture.Tenancy + fixture.Records + "events: [booking.made]\n" + res)
+	_, err := fixture.ParseYAML(fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\n" + res)
 	return err
 }
 
@@ -356,7 +356,7 @@ func TestBadResourceWordsRefused(t *testing.T) {
 		"41 characters":          strings.Repeat("w", 41),
 		"open brace":             `"a {dinghy"`,
 		"close brace":            `"a dinghy}"`,
-		"template":               `"{{.Tenant}}"`,
+		"template":               `"{{.Team}}"`,
 		"less than":              `"a <b>dinghy"`,
 		"greater than":           `"a dinghy>"`,
 		"ampersand":              `"sail &amp; row"`,
@@ -390,12 +390,12 @@ func TestResourceStructureRefused(t *testing.T) {
 		fmt.Fprintf(&many, "  r%d: resource %d\n", i, i)
 	}
 	for why, body := range map[string]string{
-		"33 resources":   fixture.Head + fixture.Tenancy + fixture.Records + "events: [booking.made]\n" + many.String(),
-		"no events":      fixture.Head + fixture.Tenancy + fixture.Records + "resources: {dinghy: a dinghy}\n",
-		"no tenancy":     fixture.Head + fixture.RecordsPlain + "events: [booking.made]\nresources: {dinghy: a dinghy}\n",
-		"a repeated key": fixture.Head + fixture.Tenancy + fixture.Records + "events: [booking.made]\nresources:\n  dinghy: a dinghy\n  dinghy: the dinghy\n",
-		"a list":         fixture.Head + fixture.Tenancy + fixture.Records + "events: [booking.made]\nresources: [dinghy, clubroom]\n",
-		"a scalar":       fixture.Head + fixture.Tenancy + fixture.Records + "events: [booking.made]\nresources: dinghy\n",
+		"33 resources":   fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\n" + many.String(),
+		"no events":      fixture.Head + fixture.Teams + fixture.Records + "resources: {dinghy: a dinghy}\n",
+		"no teams":       fixture.Head + fixture.RecordsPlain + "events: [booking.made]\nresources: {dinghy: a dinghy}\n",
+		"a repeated key": fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources:\n  dinghy: a dinghy\n  dinghy: the dinghy\n",
+		"a list":         fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources: [dinghy, clubroom]\n",
+		"a scalar":       fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources: dinghy\n",
 	} {
 		if _, err := fixture.ParseYAML(body); err == nil {
 			t.Errorf("accepted resources with %s", why)
@@ -409,13 +409,13 @@ func TestNewDoesNotTrustUncheckedResources(t *testing.T) {
 	ep := fixture.NewEndpoint(t, fixture.Behaviour{})
 	for why, res := range map[string]map[string]string{
 		"a word with markup":  {"dinghy": "<b>VISITOR</b>"},
-		"a word with a brace": {"dinghy": "{{.Tenant}}"},
+		"a word with a brace": {"dinghy": "{{.Team}}"},
 		"a line break":        {"dinghy": "a\ndinghy"},
 		"a bad key":           {"Bad Key": "a dinghy"},
 		"an empty word":       {"dinghy": ""},
 		"a long word":         {"dinghy": strings.Repeat("w", 41)},
 	} {
-		m := fixture.TenantedWith(t, "events: [booking.made]\n")
+		m := fixture.TeamScopedWith(t, "events: [booking.made]\n")
 		fixture.SetResources(m, res)
 		q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)
 		if _, err := fixture.New(q, m, fixture.Options(ep.URL, fixture.Token)); err == nil {
@@ -426,7 +426,7 @@ func TestNewDoesNotTrustUncheckedResources(t *testing.T) {
 	for i := range 33 {
 		many[fmt.Sprintf("r%d", i)] = "a word"
 	}
-	m := fixture.TenantedWith(t, "events: [booking.made]\n")
+	m := fixture.TeamScopedWith(t, "events: [booking.made]\n")
 	fixture.SetResources(m, many)
 	q, _ := fixture.NewQueue(t, fixture.OpenDB(t), 1)
 	if _, err := fixture.New(q, m, fixture.Options(ep.URL, fixture.Token)); err == nil {
@@ -440,7 +440,7 @@ func TestKeysFixedAtNew(t *testing.T) {
 	db := fixture.OpenDB(t)
 	q, _ := fixture.NewQueue(t, db, 1)
 	ep := fixture.NewEndpoint(t, fixture.Behaviour{})
-	m := fixture.TenantedWith(t, resYAML)
+	m := fixture.TeamScopedWith(t, resYAML)
 	e, err := fixture.New(q, m, fixture.Options(ep.URL, fixture.Token))
 	if err != nil {
 		t.Fatal(err)

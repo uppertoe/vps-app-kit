@@ -26,7 +26,7 @@ type Checker interface {
 }
 
 // ContextChecker is a Checker whose rules also depend on the request, such
-// as the sending tenant. Mailer.Send prefers it to Check.
+// as the sending team. Mailer.Send prefers it to Check.
 type ContextChecker interface {
 	CheckContext(ctx context.Context, m Message) error
 }
@@ -50,9 +50,9 @@ func NewQueue(q *jobs.Queue, s Sender) *Mailer {
 // Send checks and renders the message now, so that a bad message fails in
 // the request, and enqueues it as an Ephemeral kit.mail job: once sent or
 // failed, the job keeps neither the addresses nor the text, and its
-// recorded errors are only their class. The job keeps the request's tenant
-// (package jobs), so expiring the tenant deletes its unsent mail, and the
-// message is sent as that tenant.
+// recorded errors are only their class. The job keeps the request's team
+// (package jobs), so expiring the team deletes its unsent mail, and the
+// message is sent as that team.
 func (m *Mailer) Send(ctx context.Context, msg Message) error {
 	return m.SendTx(ctx, nil, msg)
 }

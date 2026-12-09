@@ -1,7 +1,7 @@
 // target: internal/c5reviewer/followup (package followup_test)
 //
 // Reviewer follow-up for PR #83: the persona rule, the request-time
-// tenancy refusal, and ASCII-only settings. Each refusal must happen before
+// teams refusal, and ASCII-only settings. Each refusal must happen before
 // any connection, and in Mailer.Send before anything is enqueued.
 package followup_test
 
@@ -58,18 +58,18 @@ func TestPersonaReachesTheWireInLowerCase(t *testing.T) {
 	}
 }
 
-// In an app that declares tenancy, Mailer.Send with no tenant is refused in
+// In an app that declares teams, Mailer.Send with no team is refused in
 // the request, and nothing (no address) is written to kit_jobs.
-// gateway.RequireTenancy is process-wide, so this test lives in its own package.
-func TestNoTenantIsRefusedInTheRequest(t *testing.T) {
-	gateway.RequireTenancy()
+// gateway.RequireTeams is process-wide, so this test lives in its own package.
+func TestNoTeamIsRefusedInTheRequest(t *testing.T) {
+	gateway.RequireTeams()
 	db := fixture.OpenDB(t)
 	q, _ := fixture.NewQueue(t, db, 3)
 	srv := fixture.NewServer(t)
 	s, _ := fixture.NewCapture(srv.Addr(), D)
 	m := fixture.NewMailer(q, s)
 	if err := m.Send(context.Background(), msg("ann.lee.abcdef@"+D)); err == nil {
-		t.Errorf("Mailer.Send with no tenant was accepted in a tenancy app")
+		t.Errorf("Mailer.Send with no team was accepted in a teams app")
 	}
 	if r := fixture.Rows(t, db, ""); len(r) != 0 {
 		t.Errorf("%d job(s) enqueued; the address is now in kit_jobs", len(r))

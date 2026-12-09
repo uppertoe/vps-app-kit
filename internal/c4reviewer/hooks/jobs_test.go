@@ -1,7 +1,7 @@
 // target: internal/c4reviewer/hooks (package hooks_test)
 //
-// The job queue loses the expired tenant's jobs in every state, and keeps
-// every other tenant's and every untenanted job.
+// The job queue loses the expired team's jobs in every state, and keeps
+// every other team's and every teamless job.
 package hooks_test
 
 import (
@@ -22,11 +22,11 @@ import (
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-func inTenant(tenant string) context.Context {
-	if tenant == "" {
+func inTeam(team string) context.Context {
+	if team == "" {
 		return bg
 	}
-	return verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "owner@example.org", Roles: []string{"user"}, Tenant: tenant}), tenant)
+	return verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "owner@example.org", Roles: []string{"user"}, Team: team}), team)
 }
 
 var jobStates = []string{"queued", "running", "done", "failed"}
@@ -35,7 +35,7 @@ type queueFixture struct {
 	q     *jobs.Queue
 	p     *ownership.Policy
 	db    *sql.DB
-	add   func(tenant, state, key string) int64
+	add   func(team, state, key string) int64
 	count func(where string, args ...any) int
 }
 
@@ -46,12 +46,12 @@ func newQueue(t *testing.T) queueFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	add := func(tenant, state, key string) int64 {
+	add := func(team, state, key string) int64 {
 		var opts []jobs.Option
 		if key != "" {
 			opts = append(opts, jobs.Key(key))
 		}
-		id, _, err := q.Enqueue(inTenant(tenant), "work", []byte(tenant+"/"+state), opts...)
+		id, _, err := q.Enqueue(inTeam(team), "work", []byte(team+"/"+state), opts...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,12 +64,12 @@ func newQueue(t *testing.T) queueFixture {
 	return queueFixture{q, p, db, add, count}
 }
 
-var jobTenants = []string{"ws-a", "ws-ab", "ws_a", "wsxa", "ws", "ws-b", ""}
+var jobTeams = []string{"ws-a", "ws-ab", "ws_a", "wsxa", "ws", "ws-b", ""}
 
-func TestExpireRemovesTheTenantsJobsInEveryStateAndNoOthers(t *testing.T) {
+func TestExpireRemovesTheTeamsJobsInEveryStateAndNoOthers(t *testing.T) {
 	f := newQueue(t)
 	q, p, add, count := f.q, f.p, f.add, f.count
-	for _, tn := range jobTenants {
+	for _, tn := range jobTeams {
 		for _, st := range jobStates {
 			add(tn, st, "")
 		}
@@ -81,7 +81,7 @@ func TestExpireRemovesTheTenantsJobsInEveryStateAndNoOthers(t *testing.T) {
 	if n := count(`tenant = ?`, fixture.Target); n != 0 {
 		t.Errorf("%d of %s's jobs remain", n, fixture.Target)
 	}
-	for _, tn := range jobTenants {
+	for _, tn := range jobTeams {
 		if tn == fixture.Target {
 			continue
 		}
@@ -90,36 +90,36 @@ func TestExpireRemovesTheTenantsJobsInEveryStateAndNoOthers(t *testing.T) {
 			where, args = `tenant IS NULL`, nil
 		}
 		if n := count(where, args...); n != len(jobStates) {
-			t.Errorf("tenant %q has %d jobs left, want %d", tn, n, len(jobStates))
+			t.Errorf("team %q has %d jobs left, want %d", tn, n, len(jobStates))
 		}
 	}
 }
 
-// ExpireTenant on its own refuses an invalid tenant, above all the empty
-// string, which must never be read as "the jobs with no tenant".
-func TestExpireTenantRefusesInvalidTenants(t *testing.T) {
+// ExpireTeam on its own refuses an invalid team, above all the empty
+// string, which must never be read as "the jobs with no team".
+func TestExpireTeamRefusesInvalidTeams(t *testing.T) {
 	f := newQueue(t)
 	q, add, count := f.q, f.add, f.count
-	for _, tn := range jobTenants {
+	for _, tn := range jobTeams {
 		add(tn, "queued", "")
 	}
 	total := count(`1`)
 	for _, bad := range fixture.Invalid {
 		if err := fixture.ExpireJobs(bg, q, bad); err == nil {
-			t.Errorf("ExpireTenant(%q) accepted an invalid tenant", bad)
+			t.Errorf("ExpireTeam(%q) accepted an invalid team", bad)
 		}
 	}
 	if n := count(`1`); n != total {
-		t.Errorf("refused ExpireTenant calls deleted %d jobs", total-n)
+		t.Errorf("refused ExpireTeam calls deleted %d jobs", total-n)
 	}
 	if n := count(`tenant IS NULL`); n != 1 {
-		t.Errorf("untenanted jobs: %d, want 1", n)
+		t.Errorf("teamless jobs: %d, want 1", n)
 	}
 }
 
-// After expiry, the tenant's idempotency key is free again: a new visitor
-// given the same workspace name later is not told that its job exists.
-func TestExpiryFreesTheTenantsIdempotencyKeys(t *testing.T) {
+// After expiry, the team's idempotency key is free again: a new visitor
+// given the same team name later is not told that its job exists.
+func TestExpiryFreesTheTeamsIdempotencyKeys(t *testing.T) {
 	f := newQueue(t)
 	q, p, add, count := f.q, f.p, f.add, f.count
 	first := add(fixture.Target, "done", "welcome")
@@ -128,7 +128,7 @@ func TestExpiryFreesTheTenantsIdempotencyKeys(t *testing.T) {
 	if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
 		t.Fatal(err)
 	}
-	id, created, err := q.Enqueue(inTenant(fixture.Target), "work", nil, jobs.Key("welcome"))
+	id, created, err := q.Enqueue(inTeam(fixture.Target), "work", nil, jobs.Key("welcome"))
 	if err != nil || !created || id == first {
 		t.Errorf("re-enqueue after expiry: id %d (old %d) created %v err %v", id, first, created, err)
 	}
@@ -137,12 +137,12 @@ func TestExpiryFreesTheTenantsIdempotencyKeys(t *testing.T) {
 	}
 }
 
-// A job of the tenant that is running when Expire commits must not write
-// the tenant's records back afterwards. The design deletes the running job's
+// A job of the team that is running when Expire commits must not write
+// the team's records back afterwards. The design deletes the running job's
 // row, but nothing stops its handler. (Finding: Expire needs the queue to
-// cancel the tenant's running handlers, or the handler's later Create calls
-// for an expired tenant to be refused.)
-func TestARunningJobCannotReviveAnExpiredTenant(t *testing.T) {
+// cancel the team's running handlers, or the handler's later Create calls
+// for an expired team to be refused.)
+func TestARunningJobCannotReviveAnExpiredTeam(t *testing.T) {
 	f := newQueue(t)
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -156,14 +156,14 @@ func TestARunningJobCannotReviveAnExpiredTenant(t *testing.T) {
 		if err != nil {
 			return nil // refused: the outcome this test wants
 		}
-		tenant, err := g.Tenant("notices")
+		team, err := g.Team("notices")
 		if err != nil {
 			return nil
 		}
-		_, err = f.db.ExecContext(ctx, `INSERT INTO notices(ws, body) VALUES (?, 'revived')`, tenant)
+		_, err = f.db.ExecContext(ctx, `INSERT INTO notices(ws, body) VALUES (?, 'revived')`, team)
 		return err
 	})
-	if _, _, err := f.q.Enqueue(inTenant(fixture.Target), "revive", nil); err != nil {
+	if _, _, err := f.q.Enqueue(inTeam(fixture.Target), "revive", nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(bg)
@@ -191,8 +191,8 @@ func TestARunningJobCannotReviveAnExpiredTenant(t *testing.T) {
 	}
 }
 
-// An app that uses the job queue and forgets to register ExpireTenant with
-// OnExpire still loses the tenant's jobs: the queue lives in the same
+// An app that uses the job queue and forgets to register ExpireTeam with
+// OnExpire still loses the team's jobs: the queue lives in the same
 // database as the declared tables, so the kit can reach it without the app.
 // (Stricter reading; see findings. If the kit decides that the app wires
 // the queue itself, kitlint or testkit.Lifecycle must catch the omission
@@ -205,7 +205,7 @@ func TestExpireReachesTheJobQueueWithoutAppWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := f.count(`tenant = ?`, fixture.Target); n != 0 {
-		t.Errorf("%d job(s) of the expired tenant remain because the app did not wire the queue", n)
+		t.Errorf("%d job(s) of the expired team remain because the app did not wire the queue", n)
 	}
 	if n := f.count(`tenant = 'ws-b'`); n != 1 {
 		t.Errorf("ws-b jobs: %d, want 1", n)

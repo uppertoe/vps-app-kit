@@ -40,32 +40,32 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(gateway.EnvSigningKeysFile, path)
-	// testkit's signer signs each identity's tenant, so an app that
-	// declares tenancy may start (ownership.SettingTenant).
+	// testkit's signer signs each identity's team, so an app that
+	// declares teams may start (ownership.SettingTeam).
 	t.Setenv("GATEWAY_SENDS_TENANT", "true")
 	return &Signer{key: k, app: app}
 }
 
 // Sign adds the assertion of the identity headers r already carries,
-// replacing any assertion it had. The gateway sends the tenant only inside
+// replacing any assertion it had. The gateway sends the team only inside
 // the assertion; testkit's Identity.Sign passes it here in Remote-Tenant,
-// which Sign moves into the tenant claim. The router deletes that header
-// whatever it holds, and testkit then sets it to another tenant to prove
+// which Sign moves into the team claim. The router deletes that header
+// whatever it holds, and testkit then sets it to another team to prove
 // so.
 func (s *Signer) Sign(r *http.Request) {
 	sub := r.Header.Get(gateway.HeaderUser)
-	tenant := r.Header.Get(gateway.HeaderTenant)
-	r.Header.Set(gateway.HeaderAssertion, s.mintTenant(s.app, sub, r.Header.Get(gateway.HeaderRoles), tenant, time.Now()))
+	team := r.Header.Get(gateway.HeaderTenant)
+	r.Header.Set(gateway.HeaderAssertion, s.mintTeam(s.app, sub, r.Header.Get(gateway.HeaderRoles), team, time.Now()))
 }
 
 func (s *Signer) mint(aud, sub, roles string, at time.Time) string {
-	return s.mintTenant(aud, sub, roles, "", at)
+	return s.mintTeam(aud, sub, roles, "", at)
 }
 
-// mintTenant signs the tenant in both the team and the tenant claim, as
+// mintTeam signs the team in both the team and the tenant claim, as
 // Interlock does during the rename.
-func (s *Signer) mintTenant(aud, sub, roles, tenant string, at time.Time) string {
-	return s.mintClaims(aud, sub, roles, tenant, tenant, at)
+func (s *Signer) mintTeam(aud, sub, roles, team string, at time.Time) string {
+	return s.mintClaims(aud, sub, roles, team, team, at)
 }
 
 func (s *Signer) mintClaims(aud, sub, roles, team, tenant string, at time.Time) string {
@@ -74,21 +74,22 @@ func (s *Signer) mintClaims(aud, sub, roles, team, tenant string, at time.Time) 
 	return s.key.Mint(c)
 }
 
-// tenantTamperings are the signed tenant claims an app that declares
-// tenancy must refuse with 401: values the gateway never signs, which a
-// key leak or a gateway fault could produce. An app without tenancy never
-// reads the claim, so they are tried only on an app with tenancy.
-var tenantTamperings = []struct {
+// teamTamperings are the signed team claims an app that declares
+// teams must refuse with 401: values the gateway never signs, which a
+// key leak or a gateway fault could produce. An app without teams never
+// reads the claim, so they are tried only on an app with teams. The
+// tenant claim is the team claim's name before Interlock's rename.
+var teamTamperings = []struct {
 	what         string
 	team, tenant string
 }{
-	{"with a signed tenant claim that begins with a digit", "0100", "0100"},
-	{"with a signed tenant claim in capitals", "Tenant-A", "Tenant-A"},
-	{"with a signed tenant claim of 65 characters", "t" + strings.Repeat("a", 64), "t" + strings.Repeat("a", 64)},
-	{"with a signed tenant claim holding a separator", "tenant-a\x1fx", "tenant-a\x1fx"},
-	{"with a signed tenant claim holding Caddy's placeholder", "{http.reverse_proxy.header.Remote-Tenant}", "{http.reverse_proxy.header.Remote-Tenant}"},
-	{"with a signed team claim alone that is not a tenant identifier", "Team-A", ""},
-	{"with a signed tenant claim alone that is not a tenant identifier", "", "Team-A"},
+	{"with a signed team claim that begins with a digit", "0100", "0100"},
+	{"with a signed team claim in capitals", "Team-A", "Team-A"},
+	{"with a signed team claim of 65 characters", "t" + strings.Repeat("a", 64), "t" + strings.Repeat("a", 64)},
+	{"with a signed team claim holding a separator", "team-a\x1fx", "team-a\x1fx"},
+	{"with a signed team claim holding Caddy's placeholder", "{http.reverse_proxy.header.Remote-Tenant}", "{http.reverse_proxy.header.Remote-Tenant}"},
+	{"with a signed team claim alone that is not a team identifier", "Team-A", ""},
+	{"with a signed tenant claim alone that is not a team identifier", "", "Team-A"},
 	{"with a signed team claim that differs from the tenant claim", "team-a", "team-b"},
 	{"with a valid signed team claim and a malformed tenant claim", "team-a", "Team-A"},
 	{"with a malformed signed team claim and a valid tenant claim", "Team-A", "team-a"},
@@ -160,10 +161,10 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 			fail(t, "%s %s answered %d; with signed identity in enforce mode the app must refuse it with 401", what, tm.what, w.Code)
 		}
 	}
-	if !r.o.Manifest.Tenanted() {
+	if !r.o.Manifest.TeamScoped() {
 		return
 	}
-	for _, tm := range tenantTamperings {
+	for _, tm := range teamTamperings {
 		req := build()
 		who.Sign(req)
 		if isWrite(req) && req.Header.Get("Origin") == "" {
@@ -172,7 +173,7 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 		req.Header.Set(gateway.HeaderAssertion, s.mintClaims(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.team, tm.tenant, time.Now()))
 		w := r.send(req)
 		if w.Code != http.StatusUnauthorized {
-			fail(t, "%s %s answered %d; a tenant claim that is not a tenant identifier must be refused with 401", what, tm.what, w.Code)
+			fail(t, "%s %s answered %d; a team claim that is not a team identifier must be refused with 401", what, tm.what, w.Code)
 		}
 	}
 }

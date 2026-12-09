@@ -1,7 +1,7 @@
 // target: internal/c6reviewer/expire (package expire_test)
 //
-// "the tenant travels in the job's tenant column (C1), so expiring the
-// tenant deletes its unsent events" (design, "Emitting").
+// "the team travels in the job's team column (C1), so expiring the
+// team deletes its unsent events" (design, "Emitting").
 package expire_test
 
 import (
@@ -16,24 +16,24 @@ import (
 
 func TestExpireDeletesQueuedEvents(t *testing.T) {
 	r := fixture.NewRig(t, fixture.AllEvents, fixture.Behaviour{}, 1)
-	// Distinct names: one event of each name is queued for a tenant in a
-	// minute (TestOneTenantCannotFloodTheQueue).
+	// Distinct names: one event of each name is queued for a team in a
+	// minute (TestOneTeamCannotFloodTheQueue).
 	for _, n := range []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted} {
 		_ = fixture.Emit(fixture.Member("alpha"), r.E, n)
 	}
 	for _, n := range []events.Name{events.BookingCancelled, events.RequestResolved} {
 		_ = fixture.Emit(fixture.Member("beta"), r.E, n)
 	}
-	n, err := r.Q.ExpireTenant(context.Background(), "alpha")
+	n, err := r.Q.ExpireTeam(context.Background(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 3 {
-		t.Errorf("ExpireTenant deleted %d jobs, want alpha's 3", n)
+		t.Errorf("ExpireTeam deleted %d jobs, want alpha's 3", n)
 	}
 	for _, x := range fixture.Rows(t, r.DB, fixture.Kind) {
-		if x.Tenant.String != "beta" {
-			t.Errorf("a %s event job survived alpha's expiry", x.Tenant.String)
+		if x.Team.String != "beta" {
+			t.Errorf("a %s event job survived alpha's expiry", x.Team.String)
 		}
 	}
 	fixture.Start(t, r.Q)
@@ -46,20 +46,20 @@ func TestExpireDeletesQueuedEvents(t *testing.T) {
 	for _, q := range reqs {
 		var b map[string]string
 		_ = json.Unmarshal(q.Body, &b)
-		if b["tenant"] != "beta" {
-			t.Errorf("an expired tenant's event was sent: %s", q.Body)
+		if b["team"] != "beta" {
+			t.Errorf("an expired team's event was sent: %s", q.Body)
 		}
 	}
 }
 
-// An event being sent when its tenant expires is stopped: its job row is
+// An event being sent when its team expires is stopped: its job row is
 // gone, it is not retried, and the queue records no failure.
 func TestExpireDuringSend(t *testing.T) {
 	r := fixture.NewRig(t, "events: [booking.made]\n", fixture.Behaviour{Hang: true}, 1)
 	fixture.Start(t, r.Q)
 	_ = fixture.Emit(fixture.Member("alpha"), r.E, events.BookingMade)
 	fixture.Eventually(t, 5*time.Second, "the request to arrive", func() bool { return len(r.EP.Requests()) == 1 })
-	if _, err := r.Q.ExpireTenant(context.Background(), "alpha"); err != nil {
+	if _, err := r.Q.ExpireTeam(context.Background(), "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Second)
@@ -71,12 +71,12 @@ func TestExpireDuringSend(t *testing.T) {
 	}
 }
 
-// Expiring one tenant leaves another's queued events, and expiring a
-// tenant with none is not an error.
-func TestExpireOtherTenantUntouched(t *testing.T) {
+// Expiring one team leaves another's queued events, and expiring a
+// team with none is not an error.
+func TestExpireOtherTeamUntouched(t *testing.T) {
 	r := fixture.NewRig(t, "events: [booking.made]\n", fixture.Behaviour{}, 1)
 	_ = fixture.Emit(fixture.Member("beta"), r.E, events.BookingMade)
-	if _, err := r.Q.ExpireTenant(context.Background(), "gamma"); err != nil {
+	if _, err := r.Q.ExpireTeam(context.Background(), "gamma"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(fixture.Rows(t, r.DB, fixture.Kind)); n != 1 {

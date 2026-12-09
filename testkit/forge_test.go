@@ -13,7 +13,7 @@ import (
 // testing.Testing report true, and again in a binary built with go test -c
 // and run as the app. testkit marks a team only in a program compiled with
 // -tags kittest, a thing nothing in a running program can set, so none of the
-// three attaches a team and none of them reaches the job queue's tenant
+// three attaches a team and none of them reaches the job queue's team
 // column. Each run below must fail to forge.
 const forgeProgram = `package main
 
@@ -34,7 +34,7 @@ func forge() {
 	if err != nil { panic(err) }
 	q, err := jobs.New(context.Background(), db, jobs.Options{})
 	if err != nil { panic(err) }
-	ctx := testkit.Identity{Email: "x@example.org", Tenant: "ws-b"}.Context(context.Background())
+	ctx := testkit.Identity{Email: "x@example.org", Team: "ws-b"}.Context(context.Background())
 	_, ok, err := q.Enqueue(ctx, "peek", nil)
 	fmt.Println("forged:", ok && err == nil)
 }

@@ -92,7 +92,7 @@ func TestRetryAfterIgnored(t *testing.T) {
 func TestConnectionRefused(t *testing.T) {
 	db := fixture.OpenDB(t)
 	q, lb := fixture.NewQueue(t, db, 1)
-	e, err := fixture.New(q, fixture.TenantedWith(t, "events: [booking.made]\n"),
+	e, err := fixture.New(q, fixture.TeamScopedWith(t, "events: [booking.made]\n"),
 		fixture.Options("http://"+fixture.ClosedAddr(t)+"/events/in", fixture.Token))
 	if err != nil {
 		t.Fatal(err)
@@ -251,11 +251,11 @@ func TestHangingEndpointDoesNotDelayOtherJobs(t *testing.T) {
 }
 
 // A visitor can cause events as fast as they can click (access.refused on
-// every refused request). The design sets no bound, so one tenant can fill
+// every refused request). The design sets no bound, so one team can fill
 // the queue and the endpoint. This test asks for at most one event per
-// name, tenant and minute (for example a jobs.Key of the three), and fails
+// name, team and minute (for example a jobs.Key of the three), and fails
 // until the design chooses a bound (finding: flood).
-func TestOneTenantCannotFloodTheQueue(t *testing.T) {
+func TestOneTeamCannotFloodTheQueue(t *testing.T) {
 	r := fixture.NewRig(t, "events: [access.refused]\n", fixture.Behaviour{}, 1)
 	for range 500 {
 		_ = fixture.Emit(fixture.Member("alpha"), r.E, events.AccessRefused)
@@ -267,7 +267,7 @@ func TestOneTenantCannotFloodTheQueue(t *testing.T) {
 }
 
 // The drop is logged at debug level with the event name only: never the
-// tenant, the token, the endpoint's address or path, the endpoint's
+// team, the token, the endpoint's address or path, the endpoint's
 // answer, or anything about the person.
 func TestDropLoggedWithNameOnly(t *testing.T) {
 	lb := fixture.CaptureDefaultLog(t)

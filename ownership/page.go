@@ -106,11 +106,11 @@ func Page(m *manifest.Manifest) string {
 	}
 	w("")
 	w("A break-glass card and a device on the organisation's network name nobody, so they never reach records kept for one person.")
-	if m.Tenanted() {
+	if m.TeamScoped() {
 		// The wording was approved by the owner on 2026-12-07 (STRINGS.md),
-		// with the tenancy label in place of "workspace" and the app's
+		// with the teams label in place of "team" and the app's
 		// record names in place of "Resources".
-		label := strings.ToLower(cell(m.Tenancy.Label))
+		label := strings.ToLower(cell(m.Teams.Label))
 		w("")
 		w("## Records kept apart for each " + label)
 		w("")

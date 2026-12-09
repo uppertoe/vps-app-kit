@@ -186,7 +186,7 @@ func TestHeaderInjectionIsRefusedOrInert(t *testing.T) {
 					}
 					for k := range msg.Header {
 						if !slices.Contains([]string{"From", "To", "Reply-To", "Subject", "Date", "Message-Id",
-							"Mime-Version", "Content-Type", "Content-Transfer-Encoding", fixture.TenantHeader}, k) {
+							"Mime-Version", "Content-Type", "Content-Transfer-Encoding", fixture.TeamHeader}, k) {
 							t.Errorf("unexpected header %q", k)
 						}
 					}
@@ -399,15 +399,15 @@ func TestConcurrentMessagesNeverMix(t *testing.T) {
 
 // Finding F1. The capture listener must deliver only to "live personas"
 // and "never let one visitor read another's mail" (spec 5.7, 9), but SMTP
-// carries no workspace, and the domain rule admits every persona of every
-// workspace. The transport should state the sending workspace, taken from
+// carries no team, and the domain rule admits every persona of every
+// team. The transport should state the sending team, taken from
 // the job's identity (gateway.From), never from the message, so the
 // listener can refuse a recipient outside it. This test fails against the
 // design as written.
-func TestTheSendingWorkspaceIsStatedFromTheIdentity(t *testing.T) {
+func TestTheSendingTeamIsStatedFromTheIdentity(t *testing.T) {
 	srv := fixture.NewServer(t)
 	c, _ := fixture.NewCapture(srv.Addr(), D)
-	ctx := verified.Mark(gateway.WithIdentity(fixture.Bg(t), gateway.Identity{Tenant: "ws-a"}), "ws-a")
+	ctx := verified.Mark(gateway.WithIdentity(fixture.Bg(t), gateway.Identity{Team: "ws-a"}), "ws-a")
 	m := good()
 	m.Subject = "hello"
 	if err := c.Send(ctx, m); err != nil {
@@ -427,12 +427,12 @@ func TestTheSendingWorkspaceIsStatedFromTheIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := msg.Header[fixture.TenantHeader]
+		got := msg.Header[fixture.TeamHeader]
 		switch {
 		case want == "" && len(got) != 0:
-			t.Errorf("a message sent with no identity names a workspace: %q", got)
+			t.Errorf("a message sent with no identity names a team: %q", got)
 		case want != "" && (len(got) != 1 || got[0] != want):
-			t.Errorf("%s = %q, want exactly [%q]", fixture.TenantHeader, got, want)
+			t.Errorf("%s = %q, want exactly [%q]", fixture.TeamHeader, got, want)
 		}
 	}
 }

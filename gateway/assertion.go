@@ -166,30 +166,30 @@ type Assertion struct {
 	Expires  time.Time
 	ID       string
 	KeyID    string
-	// tenant is the team claim (the tenant claim during the rename's
-	// transition), and tenantBad records a claim that is present but not a
-	// tenant identifier. Read both through Tenant.
-	tenant     string
-	tenantBad  bool
+	// team is the team claim (the tenant claim during the rename's
+	// transition), and teamBad records a claim that is present but not a
+	// team identifier. Read both through Team.
+	team       string
+	teamBad    bool
 	teamDiffer bool
 }
 
-// Tenant returns the tenant the gateway signed in the assertion's tenant
+// Team returns the team the gateway signed in the assertion's team
 // claim, or "" when the claim is absent, which means the person acts in no
-// tenant. A claim that is present but is not a string matching TenantRe,
-// including null and "", answers ErrBadTenant: it is never read as no
-// tenant. While Interlock signs both a team and a tenant claim, two valid
-// claims that differ answer ErrTeamClaimsDiffer, which is an ErrBadTenant.
-// The router reads it only for an app that declares tenancy, so a
-// malformed claim cannot refuse a request to an app without tenancy.
-func (a Assertion) Tenant() (string, error) {
+// team. A claim that is present but is not a string matching TeamRe,
+// including null and "", answers ErrBadTeam: it is never read as no
+// team. While Interlock signs both a team and a tenant claim, two valid
+// claims that differ answer ErrTeamClaimsDiffer, which is an ErrBadTeam.
+// The router reads it only for an app that declares teams, so a
+// malformed claim cannot refuse a request to an app without teams.
+func (a Assertion) Team() (string, error) {
 	if a.teamDiffer {
 		return "", ErrTeamClaimsDiffer
 	}
-	if a.tenantBad {
-		return "", ErrBadTenant
+	if a.teamBad {
+		return "", ErrBadTeam
 	}
-	return a.tenant, nil
+	return a.team, nil
 }
 
 // claimBindings pairs each identity claim with the header that must carry
@@ -201,7 +201,7 @@ func (a Assertion) Tenant() (string, error) {
 // The team and tenant claims have no row. The gateway sends them only in the
 // assertion, never as headers, and the router deletes any Remote-Tenant or Remote-Team a
 // request carries on every route before anything reads it (see
-// Assertion.Tenant).
+// Assertion.Team).
 var claimBindings = []struct{ claim, header string }{
 	{"sub", HeaderUser},
 	{"sub", HeaderEmail},
@@ -706,7 +706,7 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 	a.Issuer, _ = claimString(claims, "iss")
 	a.Reader, _ = claimString(claims, "reader")
 	a.ID, _ = claimString(claims, "jti")
-	a.tenant, a.tenantBad, a.teamDiffer = readTeam(claims)
+	a.team, a.teamBad, a.teamDiffer = readTeam(claims)
 	a.IssuedAt, a.Expires, a.KeyID = time.Unix(iat, 0), time.Unix(exp, 0), kid
 	return a, claims, nil
 }
@@ -716,12 +716,12 @@ func (v *Verifier) parse(tok string) (Assertion, map[string]json.RawMessage, err
 // period, after which the tenant claim goes. Until then the team claim is
 // read first and the tenant claim is the fallback.
 //
-// Each claim, when present, must be a tenant identifier, as before. When
+// Each claim, when present, must be a team identifier, as before. When
 // both are present and equal, that value is the team. When both are present
 // and malformed, the result is bad, as for one malformed claim. When both
 // are present and differ in any other way, the result is differ: one claim
 // is stale or forged, neither is trusted over the other, and the person is
-// refused rather than read as in no team. Tenant reports each as an error,
+// refused rather than read as in no team. Team reports each as an error,
 // and the router reports that through Verifier.Report, which is limited to
 // one line a minute for each reason.
 func readTeam(claims map[string]json.RawMessage) (team string, bad, differ bool) {
@@ -730,7 +730,7 @@ func readTeam(claims map[string]json.RawMessage) (team string, bad, differ bool)
 			return "", false, false
 		}
 		s, ok := claimString(claims, name)
-		if ok && ValidTenant(s) {
+		if ok && ValidTeam(s) {
 			return s, true, false
 		}
 		return "", true, true

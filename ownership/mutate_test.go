@@ -168,3 +168,15 @@ func TestMutationCreateMode(t *testing.T) {
 		t.Errorf("a public create mode counted a visitor as let through: %q", b)
 	}
 }
+
+// The operation's old name, tenant, still names the team operation in the
+// mutation build, as the new name does.
+func TestTheTenantOperationIsTheTeamOperation(t *testing.T) {
+	t.Setenv("KIT_OWNERSHIP_DISABLE", "drafts:tenant")
+	if !switchedOff("drafts", opTeam) {
+		t.Error("drafts:tenant did not switch off the team condition")
+	}
+	if switchedOff("drafts", "read") {
+		t.Error("drafts:tenant switched off the read check")
+	}
+}

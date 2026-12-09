@@ -134,18 +134,18 @@ jobs:
           fi
       - name: Run it locked down and probe it
         run: |
-          # An app that declares tenancy starts only with the gateway's
-          # tenant setting, in enforce, and with a key set to load: the
+          # An app that declares teams starts only with the gateway's
+          # team setting, in enforce, and with a key set to load: the
           # development key set, whose private half was never kept, so
           # nothing can sign for it.
-          tenancy=()
-          if grep -q '^tenancy:' app.yaml; then
+          teams=()
+          if grep -q '^teams:' app.yaml; then
             keys=testdata/dev-signing-keys.pub
             if [ ! -f "$keys" ]; then
-              echo "app.yaml declares tenancy, so the app starts only with a key set, and $keys is missing. Restore it from the template (uppertoe/vps-app-template, testdata/dev-signing-keys.pub)." >&2
+              echo "app.yaml declares teams, so the app starts only with a key set, and $keys is missing. Restore it from the template (uppertoe/vps-app-template, testdata/dev-signing-keys.pub)." >&2
               exit 1
             fi
-            tenancy=(-e GATEWAY_SENDS_TENANT=true -e GATEWAY_ASSERTION=enforce
+            teams=(-e GATEWAY_SENDS_TENANT=true -e GATEWAY_ASSERTION=enforce
               -e GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
               -v "$PWD/$keys:/etc/vps-auth/signing-keys.pub:ro")
           fi
@@ -153,7 +153,7 @@ jobs:
           docker run -d --name app-ci --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
             -v app-ci-data:/data -e PUBLIC_URL=https://app.example.org \
-            ${tenancy[@]+"${tenancy[@]}"} \
+            ${teams[@]+"${teams[@]}"} \
             -p 127.0.0.1:18080:8080 app:ci
           for _ in $(seq 1 30); do docker exec app-ci /app -healthcheck && break; sleep 1; done
           docker exec app-ci /app -healthcheck

@@ -23,25 +23,25 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-tenancy:
-  label: Workspace
+teams:
+  label: Team
 records:
   - table: requests
     label: Requests
     owner: author_email
-    tenant: workspace
+    team: team
     read: managed:admin
     change: managed:admin
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    tenant: workspace
+    team: team
   - table: notes
     label: Internal notes
     child_of: requests
     parent: request_id
-    tenant: workspace
+    team: team
     read: role:admin
     change: role:admin
   - table: replies
@@ -49,13 +49,13 @@ records:
     owner: author_email
     child_of: comments
     parent: comment_id
-    tenant: workspace
+    team: team
     read: private
     change: private
   - table: resources
     label: Resources
     owner: author_email
-    tenant: workspace
+    team: team
     read: private
     change: private
 `
@@ -65,21 +65,21 @@ records:
 // requests 1 and 2. Replies 1 and 2 sit under comment 1, the owner's and
 // the peer's. Resource 1 is the owner's in ws-a.
 const underSchema = `
-CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL);
-CREATE TABLE resources (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, workspace TEXT, body TEXT NOT NULL);
-INSERT INTO requests(id, author_email, workspace, body) VALUES (1, 'owner@example.org', 'ws-a', 'r1'), (2, 'peer@example.org', 'ws-a', 'r2'), (3, 'owner@example.org', 'ws-b', 'r3');
-INSERT INTO comments(id, request_id, workspace, body) VALUES (1, 1, 'ws-a', 'c1'), (2, 2, 'ws-a', 'c2'), (3, 3, 'ws-b', 'c3');
-INSERT INTO notes(id, request_id, workspace, body) VALUES (1, 1, 'ws-a', 'n1'), (2, 2, 'ws-a', 'n2');
-INSERT INTO replies(id, comment_id, author_email, workspace, body) VALUES (1, 1, 'owner@example.org', 'ws-a', 'x1'), (2, 1, 'peer@example.org', 'ws-a', 'x2');
-INSERT INTO resources(id, author_email, workspace, body) VALUES (1, 'owner@example.org', 'ws-a', 'res1');
+CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, team TEXT, body TEXT NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, team TEXT, body TEXT NOT NULL);
+CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
+CREATE TABLE resources (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);
+INSERT INTO requests(id, author_email, team, body) VALUES (1, 'owner@example.org', 'ws-a', 'r1'), (2, 'peer@example.org', 'ws-a', 'r2'), (3, 'owner@example.org', 'ws-b', 'r3');
+INSERT INTO comments(id, request_id, team, body) VALUES (1, 1, 'ws-a', 'c1'), (2, 2, 'ws-a', 'c2'), (3, 3, 'ws-b', 'c3');
+INSERT INTO notes(id, request_id, team, body) VALUES (1, 1, 'ws-a', 'n1'), (2, 2, 'ws-a', 'n2');
+INSERT INTO replies(id, comment_id, author_email, team, body) VALUES (1, 1, 'owner@example.org', 'ws-a', 'x1'), (2, 1, 'peer@example.org', 'ws-a', 'x2');
+INSERT INTO resources(id, author_email, team, body) VALUES (1, 'owner@example.org', 'ws-a', 'res1');
 `
 
 func underSetup(t *testing.T) (*Policy, *sql.DB) {
 	t.Helper()
-	tenancyEnv(t)
+	teamsEnv(t)
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -190,10 +190,10 @@ func TestVisibleUnderReplayedGrant(t *testing.T) {
 		ctx  context.Context
 		g    Grant
 	}{
-		{"a peer in the same tenant with the owner's grant", as(peerA), gOwner},
-		{"the same address in another tenant", as(ownerB), gOwner},
-		{"an administrator in another tenant", as(adminB), gAdmin},
-		{"a person with no tenant", as(noTenant), gAdmin},
+		{"a peer in the same team with the owner's grant", as(peerA), gOwner},
+		{"the same address in another team", as(ownerB), gOwner},
+		{"an administrator in another team", as(adminB), gAdmin},
+		{"a person with no team", as(noTeam), gAdmin},
 		{"nobody signed in", context.Background(), gOwner},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -236,7 +236,7 @@ func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
 	}{
 		{"the zero Grant", "comments", Grant{}},
 		{"an Unrestricted grant", "comments", every.Grant(1, Read)},
-		{"an Unrestricted grant in a tenant", "comments", every.GrantIn(1, Read, "ws-a")},
+		{"an Unrestricted grant in a team", "comments", every.GrantIn(1, Read, "ws-a")},
 		{"a Create grant", "comments", create},
 		{"a CreateUnder grant", "replies", under},
 		{"a grant on another table", "comments", mustCheck(t, p, as(ownerA), "resources", 1, Read)},
@@ -287,11 +287,11 @@ func TestVisibleUnderScopeIsForTheChild(t *testing.T) {
 	}
 }
 
-// A child row whose tenant differs from its parent's stays out of reach
+// A child row whose team differs from its parent's stays out of reach
 // under the parent, as it does under Visible.
-func TestVisibleUnderOddTenantChild(t *testing.T) {
+func TestVisibleUnderOddTeamChild(t *testing.T) {
 	p, db := underSetup(t)
-	if _, err := db.Exec(`INSERT INTO comments(id, request_id, workspace, body) VALUES (9, 1, 'ws-b', 'odd')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO comments(id, request_id, team, body) VALUES (9, 1, 'ws-b', 'odd')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, ctx := range []context.Context{as(ownerA), as(adminA)} {

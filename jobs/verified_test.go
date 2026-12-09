@@ -22,11 +22,11 @@ func TestAJobCannotBeLaunderedIntoAnotherTeam(t *testing.T) {
 		}
 		return n
 	}
-	verifiedA := verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{Tenant: "ws-a"}), "ws-a")
+	verifiedA := verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{Team: "ws-a"}), "ws-a")
 	for name, ctx := range map[string]context.Context{
-		"identity swapped after verification": gateway.WithIdentity(verifiedA, gateway.Identity{Tenant: "ws-b"}),
-		"an identity nobody verified":         gateway.WithIdentity(context.Background(), gateway.Identity{Tenant: "ws-b"}),
-		"verified absence, identity naming":   gateway.WithIdentity(verified.Mark(context.Background(), ""), gateway.Identity{Tenant: "ws-b"}),
+		"identity swapped after verification": gateway.WithIdentity(verifiedA, gateway.Identity{Team: "ws-b"}),
+		"an identity nobody verified":         gateway.WithIdentity(context.Background(), gateway.Identity{Team: "ws-b"}),
+		"verified absence, identity naming":   gateway.WithIdentity(verified.Mark(context.Background(), ""), gateway.Identity{Team: "ws-b"}),
 	} {
 		if _, _, err := q.Enqueue(ctx, "peek", nil); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s: %v", name, err)

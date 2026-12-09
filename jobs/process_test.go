@@ -268,7 +268,7 @@ func TestTwoProcessesShareOneQueue(t *testing.T) {
 // When a job's lock lapses, the other process runs the job again. The
 // holder may have died, or it may be alive but stalled, as a process is on
 // a starved host; a stalled holder that resumes finds its lock gone and
-// stops the job. A job whose row is deleted, as tenant expiry deletes it,
+// stops the job. A job whose row is deleted, as team expiry deletes it,
 // stops in the other process at its next renewal.
 func TestTwoProcessesTakeOverALapsedLock(t *testing.T) {
 	if testing.Short() {

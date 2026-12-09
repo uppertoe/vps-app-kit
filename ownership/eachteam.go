@@ -33,15 +33,15 @@ var ErrTeamContext = errors.New("ownership: EnqueueEachTeam fans out across team
 // the context passed in is used only for cancellation, and its identity,
 // verified or not, is not carried into any job.
 func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind string, payload []byte, opts ...jobs.Option) (int, error) {
-	if !p.Tenanted() {
-		return 0, ErrNotTenanted
+	if !p.TeamScoped() {
+		return 0, ErrNotTeamScoped
 	}
 	if team, _ := verified.Team(ctx); team != "" {
 		return 0, ErrTeamContext
 	}
 	seen := map[string]bool{}
-	for _, t := range p.tenantTables() {
-		rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT `+q(t.tenant)+` FROM `+q(t.name)+` WHERE `+q(t.tenant)+` IS NOT NULL`)
+	for _, t := range p.teamTables() {
+		rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT `+q(t.team)+` FROM `+q(t.name)+` WHERE `+q(t.team)+` IS NOT NULL`)
 		if err != nil {
 			return 0, err
 		}
@@ -51,7 +51,7 @@ func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind st
 				rows.Close()
 				return 0, err
 			}
-			if gateway.ValidTenant(team) {
+			if gateway.ValidTeam(team) {
 				seen[team] = true
 			}
 		}
@@ -68,7 +68,7 @@ func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind st
 	sort.Strings(teams)
 	n := 0
 	for _, team := range teams {
-		tctx := verified.Mark(gateway.WithIdentity(context.WithoutCancel(ctx), gateway.Identity{Tenant: team}), team)
+		tctx := verified.Mark(gateway.WithIdentity(context.WithoutCancel(ctx), gateway.Identity{Team: team}), team)
 		_, queued, err := queue.Enqueue(tctx, kind, payload, opts...)
 		if err != nil {
 			return n, err
