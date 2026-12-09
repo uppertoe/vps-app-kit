@@ -112,6 +112,9 @@ type Options struct {
 	Log *slog.Logger
 }
 
+// DataDir is the data directory the store was made with.
+func (s *Store) DataDir() string { return s.o.DataDir }
+
 // Store opens, caches and closes the team files in one folder.
 type Store struct {
 	createMu sync.Mutex
@@ -122,6 +125,8 @@ type Store struct {
 	handles map[string]*handle
 	opening map[string]*opening
 	broken  map[string]broken
+	// dead holds the tombstoned teams.
+	dead    map[string]bool
 	changed chan struct{}
 	closed  bool
 	// inCall holds the token of each request or job that holds a handle.
@@ -301,6 +306,12 @@ func (s *Store) Ensure(ctx context.Context) error {
 		return ErrJobCreate
 	}
 	if team, ok := verified.Team(ctx); ok {
+		s.mu.Lock()
+		dead := s.dead[team]
+		s.mu.Unlock()
+		if dead {
+			return ErrTombstoned
+		}
 		if _, err := os.Lstat(filepath.Join(s.dir, team, fileName)); errors.Is(err, fs.ErrNotExist) {
 			// A file is about to be made: count the files, and make this one
 			// under the same lock, so that two new teams cannot both pass.
@@ -402,6 +413,10 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 		if _, nested := s.inCall[token]; nested {
 			s.mu.Unlock()
 			return nil, nil, ErrNested
+		}
+		if s.dead[team] {
+			s.mu.Unlock()
+			return nil, nil, ErrTombstoned
 		}
 		if b, bad := s.broken[team]; bad {
 			if time.Now().Before(b.until) {

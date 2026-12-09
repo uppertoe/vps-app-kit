@@ -35,7 +35,10 @@
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
 //	team  the team condition, on a table of an app that declares
-//	        teams, so that every person reaches every team's records
+//	        teams, so that every person reaches every team's records;
+//	        for an app whose teams keep their records in files, the
+//	        file the lookup opens, which becomes the first team's whatever
+//	        team asks
 //
 // A child table that leaves a mode to its parent has no check of its own
 // for that mode, so only its parent link is switched off for it. A table of
@@ -200,7 +203,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Team != "" {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Team != "" || (m.TeamFiles() && !r.AppScope()) {
 			out = append(out, r.Table)
 		}
 	}
@@ -244,7 +247,9 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 			case "parent":
 				has = r.IsChild()
 			case "team":
-				has = r.Team != ""
+				// With teams in files there is no team column: the arm is the
+				// file the lookup is handed.
+				has = r.Team != "" || (m.TeamFiles() && !r.AppScope())
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})

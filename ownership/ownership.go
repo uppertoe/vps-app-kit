@@ -275,6 +275,10 @@ func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manif
 		// two without its team's file created and its writes bound.
 		teamfiles.Set(store)
 		gateway.RequireTeams()
+		if err := pol.startTombstones(ctx); err != nil {
+			teamfiles.Clear()
+			return nil, err
+		}
 		for team, err := range store.MigrateAll(ctx) {
 			slog.Error("a team's file could not be migrated, so the team is refused until it can be", "team", team, "err", err)
 		}
@@ -1529,6 +1533,7 @@ func (p *Policy) scan(ctx context.Context, t table, query string, args []any, de
 	if p.store == nil || t.appScope {
 		return p.db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}
+	ctx = p.mutateFile(ctx, t)
 	return p.store.Read(ctx, func(r teamstore.Reader) error {
 		return r.QueryRowContext(ctx, query, args...).Scan(dest...)
 	})

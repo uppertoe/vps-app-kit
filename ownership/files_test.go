@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
+	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 	"github.com/uppertoe/vps-app-kit/teamstore"
@@ -277,18 +281,149 @@ func TestNewWithStoreRefusals(t *testing.T) {
 	}
 }
 
-func TestFilesUsageExpireAndFanOutAreLater(t *testing.T) {
-	p, _, _ := filesSetup(t, "ws-a")
-	if !p.TeamScoped() {
-		t.Error("a files policy is not team scoped")
+func TestFilesUsageExpireClear(t *testing.T) {
+	p, st, db := filesSetup(t, "ws-a", "ws-b")
+	dir := st.DataDir()
+	addRequest(t, st, ownerA, "r1", "a1")
+	addRequest(t, st, peerA, "r2", "a2")
+	addRequest(t, st, ownerB, "r3", "b1")
+	bg := context.Background()
+	u, err := p.Usage(bg, "ws-a")
+	if err != nil || u.Total != 2 || u.Tables["requests"] != 2 || u.Tables["comments"] != 0 {
+		t.Fatalf("Usage: %+v, %v", u, err)
 	}
-	if _, err := p.Usage(context.Background(), "ws-a"); !errors.Is(err, ErrTeamFilesLater) {
-		t.Errorf("Usage: %v", err)
+	if _, ok := u.Tables["categories"]; ok {
+		t.Error("an app-scope table was counted")
 	}
-	if _, err := p.Expire(context.Background(), "ws-a"); !errors.Is(err, ErrTeamFilesLater) {
+	if u, err := p.Usage(bg, "ws-none"); err != nil || u.Total != 0 {
+		t.Errorf("Usage of a team with no file: %+v, %v", u, err)
+	}
+	if _, err := p.Usage(bg, "Bad Team"); !errors.Is(err, ErrNoTeam) {
+		t.Errorf("Usage of a bad team: %v", err)
+	}
+	u, err = p.Expire(bg, "ws-a")
+	if err != nil || u.Total != 2 {
+		t.Fatalf("Expire: %+v, %v", u, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "teams", "ws-a")); !os.IsNotExist(err) {
+		t.Errorf("the team's folder remains: %v", err)
+	}
+	// The other team is untouched, and the deleted team stays deleted.
+	if u, _ := p.Usage(bg, "ws-b"); u.Total != 1 {
+		t.Errorf("ws-b after: %+v", u)
+	}
+	if err := st.Ensure(as(ownerA)); !errors.Is(err, teamstore.ErrTombstoned) {
+		t.Errorf("a claim after expiry: %v", err)
+	}
+	if _, err := p.Check(as(ownerA), "requests", "r1", Read); !errors.Is(err, teamstore.ErrTombstoned) {
+		t.Errorf("a read after expiry: %v", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM kit_team_tombstone WHERE team = 'ws-a'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("tombstone rows %d, %v", n, err)
+	}
+	// Idempotent.
+	if u, err := p.Expire(bg, "ws-a"); err != nil || u.Total != 0 {
+		t.Errorf("second Expire: %+v, %v", u, err)
+	}
+	// Only Clear brings the team back, with an empty file.
+	if _, err := p.Clear(bg, "ws-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Ensure(as(ownerA)); err != nil {
+		t.Fatalf("a claim after Clear: %v", err)
+	}
+	if u, _ := p.Usage(bg, "ws-a"); u.Total != 0 {
+		t.Errorf("a cleared team holds %+v", u)
+	}
+}
+
+func TestFilesExpireStopsJobsAndRunsHooks(t *testing.T) {
+	p, _, db := filesSetup(t, "ws-a")
+	q, err := jobs.New(context.Background(), db, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := verified.Mark(context.Background(), "ws-a")
+	if _, _, err := q.Enqueue(ctx, "k", nil); err != nil {
+		t.Fatal(err)
+	}
+	var hooked string
+	p.OnExpire(func(_ context.Context, team string) error { hooked = team; return nil })
+	if _, err := p.Expire(context.Background(), "ws-a"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM kit_jobs`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("jobs left: %d, %v", n, err)
+	}
+	if hooked != "ws-a" {
+		t.Errorf("hook ran for %q", hooked)
+	}
+}
+
+func TestFilesExpireWaitsForARequest(t *testing.T) {
+	p, st, _ := filesSetup(t, "ws-a")
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- st.Read(as(ownerA), func(r teamstore.Reader) error {
+			close(started)
+			<-release
+			var n int
+			return r.QueryRowContext(context.Background(), `SELECT count(*) FROM requests`).Scan(&n)
+		})
+	}()
+	<-started
+	expired := make(chan error, 1)
+	go func() { _, err := p.Expire(context.Background(), "ws-a"); expired <- err }()
+	select {
+	case err := <-expired:
+		t.Fatalf("Expire finished while a request held the file: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("the running request: %v", err)
+	}
+	if err := <-expired; err != nil {
 		t.Errorf("Expire: %v", err)
 	}
-	if _, err := p.EnqueueEachTeam(context.Background(), nil, "k", nil); !errors.Is(err, ErrTeamFilesLater) {
-		t.Errorf("EnqueueEachTeam: %v", err)
+}
+
+func TestFilesStartUpSweepsATombstonedTeamsFolder(t *testing.T) {
+	p, st, db := filesSetup(t, "ws-a", "ws-b")
+	if _, err := db.Exec(`INSERT INTO kit_team_tombstone(team, at) VALUES ('ws-a', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := manifest.Parse([]byte(filesManifest))
+	if _, err := NewWithStore(context.Background(), db, st, m); err != nil {
+		t.Fatal(err)
+	}
+	_ = p
+	if teams, _ := st.Teams(); len(teams) != 1 || teams[0] != "ws-b" {
+		t.Errorf("teams after the sweep: %v", teams)
+	}
+}
+
+func TestFilesEnqueueEachTeamListsTheFolders(t *testing.T) {
+	p, _, db := filesSetup(t, "ws-a", "ws-b")
+	q, err := jobs.New(context.Background(), db, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither team holds a record: a team with a file still gets a job.
+	n, err := p.EnqueueEachTeam(context.Background(), q, "weekly", nil)
+	if err != nil || n != 2 {
+		t.Fatalf("queued %d, %v", n, err)
+	}
+	if _, err := p.EnqueueEachTeam(verified.Mark(context.Background(), "ws-a"), q, "weekly", nil); !errors.Is(err, ErrTeamContext) {
+		t.Errorf("from a team's context: %v", err)
+	}
+	if _, err := p.Expire(context.Background(), "ws-b"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := p.EnqueueEachTeam(context.Background(), q, "later", nil); n != 1 {
+		t.Errorf("after expiring ws-b: %d", n)
 	}
 }

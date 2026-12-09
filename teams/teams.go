@@ -58,6 +58,10 @@ const MinToken = 32
 const (
 	PathUsage  = "/_kit/team/usage"
 	PathExpire = "/_kit/team/expire"
+	// PathClear removes the tombstone that expiring a team leaves, for an app
+	// whose teams keep their records in files, so that the team can be created
+	// again. Expire writes the tombstone, and only this path clears it.
+	PathClear = "/_kit/team/clear"
 )
 
 // The paths the handler answered before the rename. It still answers them,
@@ -153,6 +157,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		op = h.p.Usage
 	case PathExpire, PathExpireTenant:
 		op = h.p.Expire
+	case PathClear:
+		op = h.p.Clear
 	default:
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -201,6 +207,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ownership.ErrNoTeam):
 			status = http.StatusBadRequest
+		case errors.Is(err, ownership.ErrNotTeamFiles):
+			status = http.StatusNotFound
 		case errors.Is(err, ownership.ErrChildElsewhere):
 			// Retrying will not help until the records are corrected.
 			status = http.StatusConflict

@@ -19,11 +19,9 @@ type Usage struct {
 	Total  int64            `json:"total"`
 }
 
-// ErrTeamFilesLater means Usage, Expire or EnqueueEachTeam was called on a
-// policy whose teams keep their records in files, which they do not serve yet:
-// a team's usage, deletion and fan-out are served from its file in a later
-// change.
-var ErrTeamFilesLater = errors.New("ownership: this app keeps each team's records in a file, and Usage, Expire and EnqueueEachTeam do not serve that yet")
+// ErrNotTeamFiles means Clear was called on a policy whose teams keep their
+// records in rows, which leave no tombstone.
+var ErrNotTeamFiles = errors.New("ownership: this app keeps its teams' records in rows, so no team has a tombstone to clear")
 
 // ErrNotTeamScoped means Usage or Expire was called in an app whose app.yaml
 // declares no teams.
@@ -89,7 +87,10 @@ func (p *Policy) checkTeam(team string) error {
 		return errors.New("ownership: the policy is nil; build it with ownership.New")
 	}
 	if p.store != nil {
-		return ErrTeamFilesLater
+		if !gateway.ValidTeam(team) {
+			return ErrNoTeam
+		}
+		return nil
 	}
 	if len(p.teamTables()) == 0 {
 		return ErrNotTeamScoped
@@ -112,6 +113,9 @@ func (p *Policy) Usage(ctx context.Context, team string) (Usage, error) {
 	}
 	p.expireMu.Lock()
 	defer p.expireMu.Unlock()
+	if p.store != nil {
+		return p.filesUsage(ctx, team)
+	}
 	u := Usage{Tables: map[string]int64{}}
 	for _, t := range p.teamTables() {
 		var n int64
@@ -137,6 +141,9 @@ func (p *Policy) Expire(ctx context.Context, team string) (Usage, error) {
 	}
 	p.expireMu.Lock()
 	defer p.expireMu.Unlock()
+	if p.store != nil {
+		return p.filesExpire(ctx, team)
+	}
 	// A running job of the team is stopped before and after the delete, so
 	// that it cannot write the team's records back.
 	jobs.CancelTeam(p.db, team)
@@ -190,6 +197,11 @@ func (p *Policy) Expire(ctx context.Context, team string) (Usage, error) {
 	if err := tx.Commit(); err != nil {
 		return Usage{}, err
 	}
+	return u, p.runHooks(ctx, team)
+}
+
+// runHooks runs the hooks registered with OnExpire, each for nobody.
+func (p *Policy) runHooks(ctx context.Context, team string) error {
 	p.hookMu.Lock()
 	hooks := append([]func(context.Context, string) error(nil), p.hooks...)
 	p.hookMu.Unlock()
@@ -204,7 +216,7 @@ func (p *Policy) Expire(ctx context.Context, team string) (Usage, error) {
 			errs = append(errs, err)
 		}
 	}
-	return u, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // querier is what foreignRows needs of a transaction.

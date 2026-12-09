@@ -169,6 +169,14 @@ func TestTeamFilesOnTheRouter(t *testing.T) {
 	if got := do("GET", "/page", "ws-a", "").Code; got != 200 {
 		t.Errorf("ws-a after ws-bad: %d", got)
 	}
+	// A removed team gets a plain 403, and no file is made for it.
+	st.SetDead(verified.LifecycleKey, []string{"ws-gone"})
+	if got := do("GET", "/page", "ws-gone", ""); got.Code != 403 || !strings.Contains(got.Body.String(), "removed") {
+		t.Errorf("a tombstoned team: %d %q", got.Code, got.Body.String())
+	}
+	if teams() != "ws-a" {
+		t.Errorf("a tombstoned team made a file: %q", teams())
+	}
 	// A person with no team has no file made.
 	if do("GET", "/page", "", ""); teams() != "ws-a" {
 		t.Errorf("a request with no team made a file: %q", teams())

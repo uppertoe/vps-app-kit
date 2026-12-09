@@ -38,6 +38,7 @@
 package ownership
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -45,6 +46,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 const (
@@ -152,4 +154,23 @@ func guardMutation() {
 	if _, op := target(); !mutationOps[op] {
 		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent or team", envDisable, op))
 	}
+}
+
+// mutateFile is the team arm for an app whose teams keep their records in
+// files. There is no team condition to switch off, so the run hands the
+// lookup the file of the first team that has one, whoever asks, as an app
+// that opened the wrong team's file would. It notes whether that was
+// another team's file than the caller's.
+func (p *Policy) mutateFile(ctx context.Context, t table) context.Context {
+	if p.store == nil || t.appScope || !switchedOff(t.name, opTeam) {
+		return ctx
+	}
+	teams, err := p.store.Teams()
+	if err != nil || len(teams) == 0 {
+		return ctx
+	}
+	own, _ := verified.Team(ctx)
+	who, _ := gateway.From(ctx)
+	noteMutation(t.name, opTeam, who, own != teams[0])
+	return verified.Mark(ctx, teams[0])
 }

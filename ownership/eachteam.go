@@ -40,9 +40,6 @@ var ErrTeamContext = errors.New("ownership: EnqueueEachTeam fans out across team
 // the context passed in is used only for cancellation, and its identity,
 // verified or not, is not carried into any job.
 func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind string, payload []byte, opts ...jobs.Option) (int, error) {
-	if p.store != nil {
-		return 0, ErrTeamFilesLater
-	}
 	if !p.TeamScoped() {
 		return 0, ErrNotTeamScoped
 	}
@@ -50,6 +47,17 @@ func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind st
 		return 0, ErrTeamContext
 	}
 	seen := map[string]bool{}
+	if p.store != nil {
+		// The teams are the folders of the store: a team with a file but no
+		// records gets a job, and no file is opened to find it.
+		teams, err := p.teamsWithFiles()
+		if err != nil {
+			return 0, err
+		}
+		for _, t := range teams {
+			seen[t] = true
+		}
+	}
 	for _, t := range p.teamTables() {
 		rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT `+q(t.team)+` FROM `+q(t.name)+` WHERE `+q(t.team)+` IS NOT NULL`)
 		if err != nil {

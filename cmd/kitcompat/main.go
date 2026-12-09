@@ -50,6 +50,7 @@ type result struct {
 func main() {
 	base := flag.String("base", "", "the git ref of the previous release, such as origin/main (required)")
 	migrations := flag.String("migrations", "internal/store/migrations", "the migrations folder, relative to the app's root")
+	teamMigrations := flag.String("team-migrations", "", "the folder of the migrations run on each team's file, for an app whose teams keep their records in files, relative to the app's root")
 	flag.Parse()
 	dir := "."
 	if flag.NArg() > 0 {
@@ -59,7 +60,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kitcompat: -base is required, such as -base origin/main")
 		os.Exit(2)
 	}
-	r, err := check(dir, *base, *migrations)
+	folders := []string{*migrations}
+	if *teamMigrations != "" {
+		folders = append(folders, *teamMigrations)
+	}
+	r, err := checkAll(dir, *base, folders...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kitcompat:", err)
 		os.Exit(2)
@@ -108,6 +113,15 @@ func declared(dir string) (string, error) {
 }
 
 func check(dir, base, migrations string) (result, error) {
+	return checkAll(dir, base, migrations)
+}
+
+// checkAll is check for an app with more than one folder of migrations: the
+// app's database, and, when its teams keep their records in files
+// (teams.storage: files), the migrations run on each team's file. The
+// previous release runs against each team's file as migrated by this
+// release's team migrations, as it runs against the app's database.
+func checkAll(dir, base string, folders ...string) (result, error) {
 	var r result
 	d, err := declared(dir)
 	if err != nil {
@@ -135,40 +149,54 @@ func check(dir, base, migrations string) (result, error) {
 		return r, err
 	}
 
-	now, err := readMigrations(filepath.Join(root, migrations))
-	if err != nil {
-		return r, err
+	type folder struct {
+		name      string
+		now, then map[string][]byte
 	}
-	then, err := readMigrations(filepath.Join(prev, migrations))
-	if err != nil {
-		return r, err
+	var fs []folder
+	anyNow, anyThen, changed := false, false, false
+	for _, name := range folders {
+		now, err := readMigrations(filepath.Join(root, name))
+		if err != nil {
+			return r, err
+		}
+		then, err := readMigrations(filepath.Join(prev, name))
+		if err != nil {
+			return r, err
+		}
+		fs = append(fs, folder{name, now, then})
+		anyNow = anyNow || len(now) > 0
+		anyThen = anyThen || then != nil
+		changed = changed || len(now) != len(then)
 	}
-	if len(now) > 0 && d == none {
+	if anyNow && d == none {
 		r.Problems = append(r.Problems, fmt.Sprintf("the app has migrations but declares %s: none, which is for an app that keeps no data; declare compatible or incompatible", labelName))
 		return r, nil
 	}
-	if then == nil {
-		fmt.Printf("kitcompat: %s has no %s; nothing to check\n", base, migrations)
+	if !anyThen {
+		fmt.Printf("kitcompat: %s has no %s; nothing to check\n", base, strings.Join(folders, " or "))
 		return r, nil
 	}
-	var names []string
-	for n := range then {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		b, ok := now[n]
-		switch {
-		case !ok:
-			r.Problems = append(r.Problems, fmt.Sprintf("the migration %s, which %s has, is gone; a merged migration is never removed", n, base))
-		case !bytes.Equal(b, then[n]):
-			r.Problems = append(r.Problems, fmt.Sprintf("the migration %s has changed since %s; a merged migration is never edited, so add a new numbered file instead", n, base))
+	for _, f := range fs {
+		var names []string
+		for n := range f.then {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			b, ok := f.now[n]
+			switch {
+			case !ok:
+				r.Problems = append(r.Problems, fmt.Sprintf("the migration %s/%s, which %s has, is gone; a merged migration is never removed", f.name, n, base))
+			case !bytes.Equal(b, f.then[n]):
+				r.Problems = append(r.Problems, fmt.Sprintf("the migration %s/%s has changed since %s; a merged migration is never edited, so add a new numbered file instead", f.name, n, base))
+			}
 		}
 	}
 	if len(r.Problems) > 0 {
 		return r, nil
 	}
-	if len(now) == len(then) {
+	if !changed {
 		fmt.Printf("kitcompat: no migration since %s; nothing to check\n", base)
 		return r, nil
 	}
@@ -178,10 +206,18 @@ func check(dir, base, migrations string) (result, error) {
 	}
 
 	// The previous release, built with this release's migrations.
-	dst := filepath.Join(prev, migrations)
-	for n, b := range now {
-		if err := os.WriteFile(filepath.Join(dst, n), b, 0o644); err != nil {
+	for _, f := range fs {
+		if len(f.now) == 0 {
+			continue
+		}
+		dst := filepath.Join(prev, f.name)
+		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return r, err
+		}
+		for n, b := range f.now {
+			if err := os.WriteFile(filepath.Join(dst, n), b, 0o644); err != nil {
+				return r, err
+			}
 		}
 	}
 	r.Checked = true
