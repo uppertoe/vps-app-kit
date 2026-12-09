@@ -1,9 +1,9 @@
 //lint:file-ignore SA1019 this package forwards to the names it replaces
 
-// Package tenancy is package teams under its old name.
+// Package tenancy is package teams under its old name. // retired-term-ok: deprecated alias, removed in v0.30.0
 //
 // Deprecated: use package teams. Removed in v0.30.0.
-package tenancy
+package tenancy // retired-term-ok: deprecated alias, removed in v0.30.0
 
 import (
 	"log/slog"
@@ -13,10 +13,10 @@ import (
 	"github.com/uppertoe/vps-app-kit/teams"
 )
 
-// EnvToken is teams.EnvTokenTenant, the setting's name before the rename.
+// EnvToken is teams.EnvTokenTenant, the setting's name before the rename. // retired-term-ok: deprecated alias, removed in v0.30.0
 //
 // Deprecated: use teams.EnvToken. Removed in v0.30.0.
-const EnvToken = teams.EnvTokenTenant
+const EnvToken = teams.EnvTokenTenant // retired-term-ok: deprecated alias, removed in v0.30.0
 
 // MinToken is teams.MinToken.
 //
@@ -27,8 +27,8 @@ const MinToken = teams.MinToken
 //
 // Deprecated: use teams.PathUsage and teams.PathExpire. Removed in v0.30.0.
 const (
-	PathUsage  = teams.PathUsageTenant
-	PathExpire = teams.PathExpireTenant
+	PathUsage  = teams.PathUsageTenant  // retired-term-ok: deprecated alias, removed in v0.30.0
+	PathExpire = teams.PathExpireTenant // retired-term-ok: deprecated alias, removed in v0.30.0
 )
 
 // Options is teams.Options.

@@ -45,11 +45,11 @@ import (
 // unset, the app serves no lifecycle handler at all.
 const EnvToken = "KIT_TEAM_TOKEN"
 
-// EnvTokenTenant is the setting's name before the rename, read when EnvToken
+// EnvTokenTenant is the setting's name before the rename, read when EnvToken // retired-term-ok: deprecated alias, removed in v0.30.0
 // is unset.
 //
 // Deprecated: use EnvToken. Removed in v0.30.0.
-const EnvTokenTenant = "KIT_TENANT_TOKEN"
+const EnvTokenTenant = "KIT_TENANT_TOKEN" // retired-term-ok: deprecated alias, removed in v0.30.0
 
 // MinToken is the shortest token accepted, in bytes.
 const MinToken = 32
@@ -65,8 +65,8 @@ const (
 //
 // Deprecated: use PathUsage and PathExpire. Removed in v0.30.0.
 const (
-	PathUsageTenant  = "/_kit/tenant/usage"
-	PathExpireTenant = "/_kit/tenant/expire"
+	PathUsageTenant  = "/_kit/tenant/usage"  // retired-term-ok: deprecated alias, removed in v0.30.0
+	PathExpireTenant = "/_kit/tenant/expire" // retired-term-ok: deprecated alias, removed in v0.30.0
 )
 
 // maxBody caps a request's body.
@@ -96,7 +96,7 @@ var ErrNoToken = errors.New("teams: " + EnvToken + " must hold at least 32 bytes
 func FromEnv(p *ownership.Policy, log *slog.Logger) (http.Handler, error) {
 	tok, ok := os.LookupEnv(EnvToken)
 	if !ok || tok == "" {
-		tok, ok = os.LookupEnv(EnvTokenTenant)
+		tok, ok = os.LookupEnv(EnvTokenTenant) // retired-term-ok: deprecated alias, removed in v0.30.0
 	}
 	if !ok || tok == "" {
 		if log != nil {
