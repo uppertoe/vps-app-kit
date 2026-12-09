@@ -8,6 +8,7 @@ package deprecated_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
@@ -16,6 +17,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/seed"
+	"github.com/uppertoe/vps-app-kit/sqlitex"
 	"github.com/uppertoe/vps-app-kit/teams"
 	"github.com/uppertoe/vps-app-kit/tenancy"
 	"github.com/uppertoe/vps-app-kit/testkit"
@@ -136,5 +138,34 @@ func TestTheOldManifestKeysAreRead(t *testing.T) {
 		if _, err := manifest.Parse([]byte(src)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A manifest built in Go with the old fields is team-scoped, so ownership.New
+// asks for the server's team setting and never accepts it as a manifest
+// without teams.
+func TestAManifestBuiltWithTheOldFieldsIsTeamScoped(t *testing.T) {
+	m := &manifest.Manifest{
+		Name: "demo", Tenancy: &manifest.Tenancy{Label: "Team"},
+		Records: []manifest.Record{{Table: "requests", Label: "Requests", Owner: "author_email", Tenant: "team", Read: "private", Change: "private"}},
+	}
+	if !m.TeamScoped() || !m.Tenanted() {
+		t.Fatal("a manifest with Tenancy is not team-scoped")
+	}
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	t.Setenv(ownership.SettingTeam, "")
+	if _, err := ownership.New(context.Background(), db, m); err == nil {
+		t.Fatal("ownership.New accepted a team-scoped manifest without the server's team setting")
+	}
+	if m.Teams == nil || m.Records[0].Team != "team" {
+		t.Errorf("New did not move the old fields: %+v", m)
+	}
+	m.Records[0].Tenant = "other"
+	if err := m.Resolve(); err == nil {
+		t.Error("Resolve accepted Team and Tenant that differ")
 	}
 }

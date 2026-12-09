@@ -265,7 +265,7 @@ func TestTeamMistakesAreCaught(t *testing.T) {
 	for name, want := range map[string]string{
 		"admin-lists-every-team": "`request.list` by admin answered 200 with a record of outsider's in requests",
 		"admin-reads-every-team": "`request.read` by outsider on owner's record was allowed",
-		"team-from-form":         "saved the record in the team \"team-a\" instead of \"team-b\"",
+		"team-from-form":         "saved the record in the team \"tenant-a\" instead of \"tenant-b\"",
 		"scope-changes-baseline": "changed a shared baseline record in resources",
 	} {
 		t.Run(name, func(t *testing.T) {

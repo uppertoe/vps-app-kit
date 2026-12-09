@@ -448,30 +448,54 @@ func Parse(b []byte) (*Manifest, error) {
 // Deprecated, and sets both names so that code written for either reads the
 // same value. A manifest that holds a key under both its names is refused.
 func (m *Manifest) moveRetiredKeys() error {
-	if m.Tenancy != nil {
-		if m.Teams != nil {
-			return errors.New("app.yaml: teams and tenancy are both declared; tenancy is the old name of teams, so keep teams only")
-		}
-		m.Teams = m.Tenancy
-		m.Deprecated = append(m.Deprecated, "tenancy")
+	if m.Tenancy != nil && m.Teams != nil {
+		return errors.New("app.yaml: teams and tenancy are both declared; tenancy is the old name of teams, so keep teams only")
 	}
-	m.Tenancy = m.Teams
-	old := false
+	for i, r := range m.Records {
+		if r.Tenant != "" && r.Team != "" {
+			return fmt.Errorf("app.yaml: records[%d]: team and tenant are both declared; tenant is the old name of team, so keep team only", i)
+		}
+	}
+	return m.Resolve()
+}
+
+// Resolve moves the retired keys, Tenancy and a record's Tenant, to Teams and
+// Team, as Parse does, and sets both names. It is safe to call again, and
+// ownership.New calls it, so a manifest built in Go with the old fields
+// behaves as one parsed from app.yaml. A manifest that holds a key under
+// both names is refused.
+func (m *Manifest) Resolve() error {
+	if m.Tenancy != nil && m.Teams != nil && m.Tenancy != m.Teams && *m.Tenancy != *m.Teams {
+		return errors.New("manifest: Teams and Tenancy differ; Tenancy is the old name of Teams, so set Teams only")
+	}
+	if m.Teams == nil && m.Tenancy != nil {
+		m.Teams = m.Tenancy
+		m.Deprecated = appendOnce(m.Deprecated, "tenancy")
+	}
+	if m.Teams != nil {
+		m.Tenancy = m.Teams
+	}
 	for i := range m.Records {
 		r := &m.Records[i]
-		if r.Tenant != "" {
-			if r.Team != "" {
-				return fmt.Errorf("app.yaml: records[%d]: team and tenant are both declared; tenant is the old name of team, so keep team only", i)
-			}
+		if r.Tenant != "" && r.Team != "" && r.Tenant != r.Team {
+			return fmt.Errorf("manifest: records[%d]: Team and Tenant differ; Tenant is the old name of Team, so set Team only", i)
+		}
+		if r.Team == "" && r.Tenant != "" {
 			r.Team = r.Tenant
-			old = true
+			m.Deprecated = appendOnce(m.Deprecated, "tenant")
 		}
 		r.Tenant = r.Team
 	}
-	if old {
-		m.Deprecated = append(m.Deprecated, "tenant")
-	}
 	return nil
+}
+
+func appendOnce(l []string, s string) []string {
+	for _, x := range l {
+		if x == s {
+			return l
+		}
+	}
+	return append(l, s)
 }
 
 func (m *Manifest) validate() error {
@@ -654,7 +678,9 @@ func IsKitTable(name string) bool {
 }
 
 // TeamScoped reports whether the app keeps its records apart for each team.
-func (m *Manifest) TeamScoped() bool { return m.Teams != nil }
+// It reads the deprecated Tenancy too, so a manifest built in Go with the old
+// field is still team-scoped and never fails open.
+func (m *Manifest) TeamScoped() bool { return m.Teams != nil || m.Tenancy != nil }
 
 func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bool, text func(string, string)) {
 	cardRole := map[string]bool{}

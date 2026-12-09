@@ -222,3 +222,18 @@ func TestProbeWithoutTeamsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// An app from before the rename still says tenancy in app.yaml, and the probe
+// must start it with the team settings, or the app refuses to start.
+func TestProbeStartsAnAppThatStillSaysTenancy(t *testing.T) {
+	r := runProbe(t, strings.Replace(teamsAppYAML, "teams:", "tenancy:", 1), true)
+	if !r.ok {
+		t.Fatalf("the probe failed on an app that declares tenancy:\n%s", r.out)
+	}
+	if v, _ := r.env("GATEWAY_SENDS_TENANT"); v != "true" {
+		t.Errorf("GATEWAY_SENDS_TENANT is %q, want true: %q", v, r.runArgs)
+	}
+	if v, _ := r.env("GATEWAY_ASSERTION"); v != "enforce" {
+		t.Errorf("GATEWAY_ASSERTION is %q, want enforce: %q", v, r.runArgs)
+	}
+}

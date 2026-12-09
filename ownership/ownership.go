@@ -180,6 +180,9 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	if db == nil || m == nil {
 		return nil, errors.New("ownership: New needs the database and the manifest")
 	}
+	if err := m.Resolve(); err != nil {
+		return nil, err
+	}
 	if m.TeamScoped() {
 		if err := teamsSettings(); err != nil {
 			return nil, err

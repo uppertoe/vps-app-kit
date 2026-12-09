@@ -302,7 +302,7 @@ func (id Identity) TeamKey(parts ...string) (string, error) {
 		return "", ErrNoTeamKey
 	}
 	var b strings.Builder
-	b.WriteString("team=")
+	b.WriteString("tenant=")
 	b.WriteString(id.Team)
 	b.WriteString("|")
 	for _, p := range parts {

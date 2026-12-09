@@ -55,8 +55,8 @@ const (
 // teams: every identity that is signed in acts in TeamA, except the
 // Outsider, who acts in TeamB.
 const (
-	TeamA = "team-a"
-	TeamB = "team-b"
+	TeamA = "tenant-a"
+	TeamB = "tenant-b"
 )
 
 // Keys lists the identities in the order the matrix's columns take.

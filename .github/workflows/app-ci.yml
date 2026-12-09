@@ -139,7 +139,7 @@ jobs:
           # development key set, whose private half was never kept, so
           # nothing can sign for it.
           teams=()
-          if grep -q '^teams:' app.yaml; then
+          if grep -qE '^(teams|tenancy):' app.yaml; then
             keys=testdata/dev-signing-keys.pub
             if [ ! -f "$keys" ]; then
               echo "app.yaml declares teams, so the app starts only with a key set, and $keys is missing. Restore it from the template (uppertoe/vps-app-template, testdata/dev-signing-keys.pub)." >&2
