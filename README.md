@@ -65,7 +65,7 @@ app should be built some other way.
 | `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
 | `manifest` | Reads and validates `app.yaml` (an app with no website says `site: false`), and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. |
+| `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit attach a verified team, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
 | `cmd/kitcompat` | Runs the previous release's tests with this release's migrations, the proof behind `vps-scaffold.deploy.migration: compatible`. |
@@ -1019,6 +1019,10 @@ different tenants could then compare as equal.
 A forgotten change on the server is therefore a refused start rather than an
 open one.
 
+#### What these checks protect against
+
+The checks in the kit and in kitlint (the verified team and person, the refusal of `kittest` outside a `go test` command, the refusal of a `vendor` directory) protect against an honest but mistaken app author, who is often an AI model. They cannot stop a hostile author, who controls their own binary and can change anything inside it. Hostile apps are contained by Machine: each app runs in its own container with its own data, and the deploy-time image policy decides what may run. The kit does not try to close that gap in-process.
+
 #### Counting and expiring a tenant
 
 The coordinator that admits and evicts tenants (in the demonstration, the
@@ -1566,6 +1570,25 @@ says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.28
+
+A request's team (called a tenant or a workspace in older text) is now the one
+the router verified, and the job queue takes a job's team only from it. A
+context built with `gateway.WithIdentity` that names a tenant the context has
+not verified is refused by `Enqueue` and `EnqueueTx` with `jobs.ErrInvalid`, so
+an identity swapped in after the router cannot send a job into another team.
+In an app's tests, build contexts with `testkit`'s `Identity.Context`, which
+marks the team; `testkit` marks nothing outside a test binary. Work that
+concerns every team runs through `Policy.EnqueueEachTeam(ctx, queue, kind,
+payload)`, which queues one job for each team that holds a row, each with that
+team verified, so the handler sees that team alone.
+
+kitlint fails an app that declares tenancy for importing `testkit` from code
+that ships, dot-importing `gateway` or `ownership`, calling
+`gateway.WithIdentity`, importing `reflect` or `unsafe`, or importing a
+package outside the standard library, the kit, the app's own module and a
+short allowlist (`gopkg.in/yaml.v3`, `golang.org/x/`, the brand packs). The
+checks go by name and import, so they are a backstop and not a proof.
+`manifest.KitTables` lists, exactly, the tables the kit creates.
 
 No change is needed in an app. Interlock is renaming tenant to team and signs
 both a `team` and a `tenant` claim, with the same value, for a transition

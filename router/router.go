@@ -28,6 +28,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
 
@@ -303,7 +304,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(gateway.WithIdentity(r.Context(), id)))
+		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Tenant), id.Email, id.Roles)))
 	})
 }
 

@@ -255,7 +255,7 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 }
 
 func goTest(o options, env []string, report string) (string, error) {
-	args := []string{"test", "-tags", Tag, "-count=1"}
+	args := []string{"test", "-tags", Tag + ",kittest", "-count=1"}
 	if o.run != "" {
 		args = append(args, "-run", o.run)
 	}

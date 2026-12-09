@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
@@ -129,6 +130,33 @@ func TestTenantCheck(t *testing.T) {
 				t.Fatalf("got %v, want ErrNotFound", err)
 			}
 		})
+	}
+}
+
+// gateway.WithIdentity is public, so an app can build an identity naming any
+// tenant. Only the team the kit verified counts: an identity that names a
+// tenant nobody verified names no team, and reaches no team's row, nor does
+// one that names a different tenant from the one verified. (The independent
+// review of the verified-team change forged team B this way.)
+func TestTenantIgnoresAnIdentityNobodyVerified(t *testing.T) {
+	p, db := tenantSetup(t)
+	forged := adminB
+	swapped := gateway.WithIdentity(verified.Mark(context.Background(), "ws-a"), adminB)
+	for name, ctx := range map[string]context.Context{
+		"an identity nobody verified":         gateway.WithIdentity(context.Background(), forged),
+		"identity swapped after verification": swapped,
+		"verified absence, identity naming":   gateway.WithIdentity(verified.Mark(context.Background(), ""), forged),
+	} {
+		if _, err := p.Check(ctx, "requests", 3, Read); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: Check reached team B's record: %v", name, err)
+		}
+		if got := listed(t, p, db, ctx, "requests"); got != "" {
+			t.Fatalf("%s: Visible listed %q", name, got)
+		}
+	}
+	// A verified team is still honoured, as the router and the queue attach it.
+	if _, err := p.Check(as(adminB), "requests", 3, Read); err != nil {
+		t.Fatalf("the verified team B: %v", err)
 	}
 }
 
@@ -494,5 +522,21 @@ func TestNewRequiresTenancyOnlyWhenDeclared(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "--- PASS: TestNewRequiresTenancyOnlyWhenDeclared") {
 			t.Fatalf("%s: %v\n%s", c, err, out)
 		}
+	}
+}
+
+// The person is verified too: an identity built by app code, or swapped in
+// after the router verified another, names an address and roles that nothing
+// checked, so it cannot act as another person in the same team.
+func TestPersonIsTakenFromTheVerifiedValue(t *testing.T) {
+	boss := gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-a"}
+	ctx := verified.MarkPerson(verified.Mark(context.Background(), "ws-a"), "ann@example.org", []string{"user"})
+	got := identity(gateway.WithIdentity(ctx, boss))
+	if got.Email != "ann@example.org" || strings.Join(got.Roles, ",") != "user" {
+		t.Fatalf("a swapped identity acted as %q with %v", got.Email, got.Roles)
+	}
+	got = identity(gateway.WithIdentity(verified.Mark(context.Background(), "ws-a"), boss))
+	if got.Email != "" || len(got.Roles) != 0 {
+		t.Fatalf("an identity nobody verified acted as %q with %v", got.Email, got.Roles)
 	}
 }

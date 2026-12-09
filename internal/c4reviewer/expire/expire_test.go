@@ -17,6 +17,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/ownership"
 )
 
@@ -308,7 +309,7 @@ func TestExpireIgnoresTheCallersIdentity(t *testing.T) {
 	for name, id := range ids {
 		t.Run(name, func(t *testing.T) {
 			p, db := fixture.Setup(t)
-			ctx := gateway.WithIdentity(bg, id)
+			ctx := verified.Mark(gateway.WithIdentity(bg, id), id.Tenant)
 			before := fixture.Rows(t, db)
 			if _, _, err := fixture.Expire(ctx, p, fixture.Target); err != nil {
 				t.Fatal(err)

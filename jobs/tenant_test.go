@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 func inTenant(tenant string) context.Context {
-	return gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user", "admin"}, Tenant: tenant})
+	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user", "admin"}, Tenant: tenant}), tenant)
 }
 
 type seen struct {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
@@ -67,7 +68,7 @@ func rvWait(t *testing.T, what string, cond func() bool) {
 }
 
 func rvAs(id gateway.Identity) context.Context {
-	return gateway.WithIdentity(context.Background(), id)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant), id.Email, id.Roles)
 }
 
 // seen records the identity each job ran with, by its payload.

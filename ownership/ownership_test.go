@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
@@ -117,7 +118,7 @@ var (
 )
 
 func as(id gateway.Identity) context.Context {
-	return gateway.WithIdentity(context.Background(), id)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant), id.Email, id.Roles)
 }
 
 // Record 1 is the owner's, record 2 the peer's, and record 99 does not exist.

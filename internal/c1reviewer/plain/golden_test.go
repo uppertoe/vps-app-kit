@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
@@ -46,7 +47,7 @@ func ctxFor(id *gateway.Identity) context.Context {
 	if id == nil {
 		return context.Background()
 	}
-	return gateway.WithIdentity(context.Background(), *id)
+	return verified.MarkPerson(gateway.WithIdentity(context.Background(), *id), id.Email, id.Roles)
 }
 
 func plainPolicy(t *testing.T) *ownership.Policy {

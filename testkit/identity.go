@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 // The six fixture identities, by the key each has in the matrix.
@@ -112,7 +113,8 @@ func (i Identity) Context(ctx context.Context) context.Context {
 	if i.Key == Anonymous {
 		return ctx
 	}
-	return gateway.WithIdentity(ctx, i.Gateway())
+	g := i.Gateway()
+	return verified.MarkForTest(gateway.WithIdentity(ctx, g), i.Tenant, g.Email, g.Roles)
 }
 
 // Identities builds the six fixture identities. userRoles are the roles
