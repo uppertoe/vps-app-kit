@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -145,6 +146,14 @@ func (r *rig) work(d time.Duration) {
 	time.Sleep(d)
 }
 
+func (r *rig) sum(where string, args ...any) int {
+	var n int
+	if err := r.db.QueryRow(`SELECT coalesce(sum(occurrences), 0) FROM sched_run WHERE `+where, args...).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
 func (r *rig) count(where string, args ...any) int {
 	var n int
 	if err := r.db.QueryRow(`SELECT count(*) FROM sched_run WHERE `+where, args...).Scan(&n); err != nil {
@@ -169,8 +178,8 @@ func TestCoalesceRunsTheNewestMissedOccurrenceOnce(t *testing.T) {
 	if n := r.count(`status = 'queued'`); n != 1 {
 		t.Fatalf("%d queued, want 1", n)
 	}
-	if n := r.count(`status = 'skipped' AND reason = 'coalesced'`); n != 2 {
-		t.Fatalf("%d coalesced, want 2", n)
+	if n := r.sum(`status = 'skipped' AND reason = 'coalesced'`); n != 2 || r.count(`reason = 'coalesced'`) != 1 {
+		t.Fatalf("%d coalesced in %d rows, want 2 in 1", n, r.count(`reason = 'coalesced'`))
 	}
 	r.work(300 * time.Millisecond)
 	if len(r.ran) != 1 {
@@ -222,7 +231,7 @@ func TestSkipRunsOnlyOnTimeOccurrences(t *testing.T) {
 	r.plan()
 	r.now = r.now.Add(64 * time.Hour)
 	r.plan()
-	if n := r.count(`status = 'skipped' AND reason = 'missed'`); n != 3 {
+	if n := r.sum(`status = 'skipped' AND reason = 'missed'`); n != 3 {
 		t.Fatalf("%d missed, want 3", n)
 	}
 	// An occurrence planned within a minute of its due instant runs.
@@ -355,5 +364,215 @@ func TestClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
 	r.work(200 * time.Millisecond)
 	if len(r.ran) != 1 {
 		t.Fatalf("ran %d times, want 1", len(r.ran))
+	}
+}
+
+// A permanent failure ends the job without another call to the handler, so
+// the occurrence must not stay retrying and make every later one an overlap.
+func TestPermanentFailureDoesNotStopTheSchedule(t *testing.T) {
+	r := newRig(t, func(sp *Spec) {
+		sp.Handler = func(ctx context.Context, run Run) error {
+			return jobs.Permanent(errors.New("the request can never succeed"))
+		}
+	})
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	r.work(300 * time.Millisecond)
+	if r.count(`status = 'retrying'`) != 1 {
+		t.Fatal("the handler's record of a permanent failure should still read retrying")
+	}
+	r.now = r.now.Add(24 * time.Hour)
+	r.plan()
+	if n := r.count(`status = 'failed' AND error LIKE '%never succeed%'`); n != 1 {
+		t.Fatalf("%d failed, want the first occurrence reconciled to failed", n)
+	}
+	if n := r.count(`1=1`); n != 2 {
+		t.Fatalf("%d occurrences: the later one was skipped for an overlap that no longer exists", n)
+	}
+	if n := r.count(`reason = 'overlap'`); n != 0 {
+		t.Fatalf("%d skipped for overlap", n)
+	}
+}
+
+// A worker killed during the final attempt leaves the occurrence running
+// while the queue marks the job failed on the next claim.
+func TestKilledDuringTheFinalAttemptDoesNotStopTheSchedule(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	for _, q := range []string{
+		`UPDATE sched_run SET status = 'running', attempts = 3`,
+		`UPDATE kit_jobs SET state = 'failed', last_error = 'the worker stopped during the final attempt'`,
+	} {
+		if _, err := r.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.now = r.now.Add(24 * time.Hour)
+	r.plan()
+	if n := r.count(`status = 'failed' AND error LIKE '%final attempt%'`); n != 1 {
+		t.Fatalf("%d failed, want 1", n)
+	}
+	if r.count(`1=1`) != 2 || r.count(`reason = 'overlap'`) != 0 {
+		t.Fatal("the next occurrence did not queue")
+	}
+}
+
+// A job whose row is gone, or that is done while its occurrence is not,
+// does not hold the schedule either.
+func TestAnOccurrenceWhoseJobIsGoneOrDoneIsReconciled(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	if _, err := r.db.Exec(`UPDATE kit_jobs SET state = 'done'`); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(24 * time.Hour)
+	r.plan()
+	if r.count(`status = 'succeeded'`) != 1 || r.count(`status = 'queued'`) != 1 {
+		t.Fatal("a done job was not reconciled")
+	}
+	if _, err := r.db.Exec(`DELETE FROM kit_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(24 * time.Hour)
+	r.plan()
+	if r.count(`status = 'failed' AND error = 'the job ended without a result'`) != 1 || r.count(`status = 'queued'`) != 1 {
+		t.Fatal("a missing job was not reconciled")
+	}
+}
+
+// A worker whose lock lapsed may finish after the next worker has begun; it
+// must not overwrite the next worker's row.
+func TestAStaleWorkerCannotOverwriteTheNewerRow(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	var due string
+	if err := r.db.QueryRow(`SELECT due FROM sched_run`).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	sp := &Spec{Name: "digest", Attempts: 3, Handler: func(ctx context.Context, run Run) error {
+		// While this worker runs, the next one claims the job and records it.
+		if _, err := r.db.Exec(`UPDATE sched_run SET status = 'running', attempts = 2`); err != nil {
+			t.Error(err)
+		}
+		cancel() // this worker is told to stop, so it would write queued
+		return ctx.Err()
+	}}
+	_ = r.s.execute(ctx, sp, jobs.Job{Payload: []byte(due), Attempt: 1})
+	if r.count(`status = 'running' AND attempts = 2`) != 1 {
+		t.Fatal("the stale worker overwrote the newer worker's row")
+	}
+}
+
+// After 20 hours down on a one-minute rule the newest occurrence runs, and
+// no older one does. A cap on occurrences per pass used to leave the queued
+// one hours old.
+func TestCoalesceAfterALongOutageOnAShortInterval(t *testing.T) {
+	r := newRig(t, func(sp *Spec) { sp.Rule = Every{Interval: time.Minute} })
+	r.plan()
+	r.now = r.now.Add(20*time.Hour + 20*time.Second)
+	r.plan()
+	var due string
+	if err := r.db.QueryRow(`SELECT due FROM sched_run WHERE status = 'queued'`).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := wallclock.ParseStamp(due)
+	if age := r.now.Sub(d); age < 0 || age >= time.Minute {
+		t.Fatalf("the queued occurrence is %s old, want under a minute", age)
+	}
+	if n := r.sum(`reason = 'coalesced'`); n != 20*60-1 {
+		t.Fatalf("%d coalesced, want %d", n, 20*60-1)
+	}
+	if n := r.count(`1=1`); n != 2 {
+		t.Fatalf("%d rows for the outage, want 2", n)
+	}
+	// A second pass owes nothing.
+	r.plan()
+	if r.count(`1=1`) != 2 {
+		t.Fatal("a second pass wrote more rows")
+	}
+}
+
+func TestStaleRangeIsOneRow(t *testing.T) {
+	r := newRig(t, func(sp *Spec) { sp.Rule = Every{Interval: time.Minute} })
+	r.plan()
+	r.now = r.now.Add(3 * 24 * time.Hour)
+	r.plan()
+	if r.count(`1=1`) > 3 {
+		t.Fatalf("%d rows after three days down", r.count(`1=1`))
+	}
+	if n := r.sum(`reason = 'stale'`); n != 3*24*60-36*60-1 {
+		t.Fatalf("%d stale, want %d", n, 3*24*60-36*60-1)
+	}
+	if r.count(`status = 'queued'`) != 1 {
+		t.Fatal("the newest occurrence was not queued")
+	}
+}
+
+func TestIntervalsUnderAMinuteAreRefused(t *testing.T) {
+	r := newRig(t, nil)
+	err := r.s.Add(Spec{Name: "fast", Rule: Every{Interval: 59 * time.Second}, Handler: func(context.Context, Run) error { return nil }})
+	if err == nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := r.s.Add(Spec{Name: "ok", Rule: Every{Interval: time.Minute}, Handler: func(context.Context, Run) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A clock that jumped forward by years and was corrected must not silence
+// the schedule until the real time catches up with the watermark.
+func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	r.work(300 * time.Millisecond) // the 1 December occurrence runs
+	start := r.now
+	r.now = start.Add(10 * 365 * 24 * time.Hour)
+	r.plan()
+	r.work(300 * time.Millisecond)
+	r.now = start.Add(24 * time.Hour) // corrected
+	r.plan()
+	r.work(300 * time.Millisecond)
+	var wm string
+	if err := r.db.QueryRow(`SELECT watermark FROM sched_state`).Scan(&wm); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := wallclock.ParseStamp(wm); w.After(r.now.Add(time.Hour)) {
+		t.Fatalf("the watermark is still ahead of the clock: %s", wm)
+	}
+	if len(r.ran) != 3 {
+		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
+	}
+}
+
+func TestAllNeedsOverlapQueue(t *testing.T) {
+	r := newRig(t, func(sp *Spec) { sp.Missed = All })
+	if got := r.s.specs["digest"].Overlap; got != OverlapQueue {
+		t.Fatalf("overlap defaulted to %q, want queue", got)
+	}
+	err := r.s.Add(Spec{Name: "other", Rule: Every{Interval: time.Hour}, Missed: All, Overlap: OverlapSkip,
+		Handler: func(context.Context, Run) error { return nil }})
+	if err == nil {
+		t.Fatal("missed all with overlap skip was accepted")
+	}
+}
+
+func TestDailyWithNoZoneIsAnErrorNotAPanic(t *testing.T) {
+	r := newRig(t, nil)
+	err := r.s.Add(Spec{Name: "nozone", Rule: Daily{Hour: 2}, Handler: func(context.Context, Run) error { return nil }})
+	if err == nil || !strings.Contains(err.Error(), "zone") {
+		t.Fatalf("err = %v", err)
+	}
+	if !(Daily{}).Next(time.Now()).IsZero() {
+		t.Fatal("a Daily with no zone returned a time")
 	}
 }

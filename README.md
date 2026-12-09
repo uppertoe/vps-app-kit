@@ -416,17 +416,19 @@ package creates them itself.
 | Situation | What happens |
 |---|---|
 | First start of a schedule | Nothing is owed for the time before it existed. |
-| Down at the due time, `Missed: schedule.Coalesce` (the default) | The newest missed occurrence within `MaxCatchUp` (36 hours by default) runs once. Older ones are recorded as `skipped: coalesced`, and any beyond `MaxCatchUp` as `skipped: stale`. |
-| `Missed: schedule.All` | Every missed occurrence within `MaxCatchUp` runs, oldest first. Use it with `Overlap: schedule.OverlapQueue`. |
+| Down at the due time, `Missed: schedule.Coalesce` (the default) | The newest missed occurrence within `MaxCatchUp` (36 hours by default, at most 14 days) runs once, however long the outage. The older ones are recorded as `skipped: coalesced`, and any beyond `MaxCatchUp` as `skipped: stale`, each as one summary row that says how many occurrences it stands for. |
+| `Missed: schedule.All` | Every missed occurrence within `MaxCatchUp` runs, oldest first. It defaults to `Overlap: schedule.OverlapQueue`, and refuses `OverlapSkip`, which would run only the oldest. |
 | `Missed: schedule.Skip` | An occurrence runs only if it is planned within a minute of its due time. |
-| Clocks go forward past a daily time (02:30 in Melbourne, first Sunday of October) | The occurrence is due at the first instant after the gap, so the day still has one and it never runs early. |
+| Clocks go forward past a daily time (02:30 in Melbourne, first Sunday of October) | The occurrence is due when the clock would have read that time, which is 03:30, half an hour after the gap that ends at 03:00. The day still has one occurrence and it never runs early. |
 | Clocks go back over a daily time (02:30, first Sunday of April) | The occurrence is due at the first 02:30 only. |
 | `Every` | Instants are multiples of the interval from the Unix epoch, so a restart does not shift them and daylight saving does not touch them. |
 | An occurrence falls due while the last one is unfinished | `OverlapSkip` (the default) records it as `skipped: overlap`; `OverlapQueue` lets it wait its turn. |
 | The handler returns an error | The job retries with a growing delay up to `Attempts` (3 by default), then is `failed`, with the first 300 characters of the error kept. Never put a secret in an error. |
 | A stop or deploy in the middle of a run | The run goes back to the queue without using an attempt, and the next process runs it as attempt 1. |
 | Restore from an older backup | Occurrences after the backup are owed again and the missed rule applies, so a three-day-old backup runs the newest one once. |
-| The clock steps backwards | The watermark only moves forward, so nothing runs twice. |
+| The clock steps backwards | Nothing runs twice, because each occurrence has one row that refuses a second. |
+| The clock jumps forward and is corrected | The jump counts as downtime, so the missed rule applies. When the watermark is more than an hour ahead of the clock, the planner moves it back to the last occurrence recorded at or before now and logs an error, so the schedule does not go quiet until the real time catches up. Occurrences that fell due while the clock was wrong are owed again under the missed rule. |
+| The queue ends a job without calling the handler (a permanent failure, or a worker killed during the final attempt) | The planner reconciles the occurrence with its job in `kit_jobs` on every pass, so it is recorded as failed and later occurrences are not skipped as overlaps. |
 
 A handler may run twice after a crash, and a restore can repeat work done
 after the backup was taken. Send `Run.Key` as the idempotency key of any
@@ -434,6 +436,8 @@ outside call, and make any write to the database a replace keyed by `Run.Due`.
 Finished occurrences are kept for 90 days (`Scheduler.Keep`). `Status`
 reports each schedule's watermark, next due instant and recent occurrences
 from the database alone, so another process can print it.
+
+`Every` must be at least a minute, `MaxCatchUp` at most 14 days, and a `Daily` needs a zone (use `NewDaily`); `Add` refuses the rest. Finished occurrences are kept 90 days, but always the newest ten.
 
 A schedule is code, not configuration, so it is not part of `app.yaml` and the
 declaration does not list it.

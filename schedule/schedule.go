@@ -13,6 +13,11 @@
 // watermark and the occurrences go back together when the database is
 // restored from a backup.
 //
+// The planner also reconciles each occurrence with its job in kit_jobs, so
+// that a job the queue ended without calling the handler (a permanent
+// failure, or a worker killed during the final attempt) cannot leave an
+// occurrence running for ever and make every later one an overlap.
+//
 // Handlers may run twice (a crash, a lapsed lock, an upgrade in the middle
 // of a run), so each receives Run.Key, the same text on every attempt of
 // the same occurrence, to send as an idempotency key to anything outside
@@ -42,12 +47,13 @@ type Missed string
 
 const (
 	// Coalesce runs the newest missed occurrence once, if it is within
-	// MaxCatchUp, and records the older ones as skipped. It suits a task
+	// MaxCatchUp, and records the older ones as skipped, all in one summary
+	// row. It suits a task
 	// that brings things up to date, such as a digest or a clean-up.
 	Coalesce Missed = "coalesce"
 	// All runs every missed occurrence within MaxCatchUp, oldest first. It
 	// suits a task that each occurrence answers for, such as a daily
-	// report for each day.
+	// report for each day. It needs OverlapQueue, which it defaults to.
 	All Missed = "all"
 	// Skip runs an occurrence only when it is on time, within a minute.
 	Skip Missed = "skip"
@@ -82,11 +88,23 @@ type Spec struct {
 	Name       string
 	Rule       Rule
 	Missed     Missed        // default Coalesce
-	MaxCatchUp time.Duration // default 36 hours
-	Overlap    Overlap       // default OverlapSkip
+	MaxCatchUp time.Duration // default 36 hours, at most 14 days
+	Overlap    Overlap       // default OverlapSkip, or OverlapQueue for All
 	Attempts   int           // default 3
 	Handler    func(ctx context.Context, r Run) error
 }
+
+// MaxCatchUpLimit is the longest Spec.MaxCatchUp, which bounds the occurrences
+// one planning pass looks at.
+const MaxCatchUpLimit = 14 * 24 * time.Hour
+
+// MinInterval is the shortest gap between occurrences a rule may have. It
+// bounds the rows a schedule writes in a day.
+const MinInterval = time.Minute
+
+// futureTolerance is how far ahead of the clock a watermark may be before
+// the planner takes it for the result of a clock that jumped forward.
+const futureTolerance = time.Hour
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,40}$`)
 
@@ -115,6 +133,7 @@ CREATE TABLE IF NOT EXISTS sched_run (
 	finished_at TEXT,
 	attempts INTEGER NOT NULL DEFAULT 0,
 	error TEXT NOT NULL DEFAULT '',
+	occurrences INTEGER NOT NULL DEFAULT 1,
 	PRIMARY KEY (name, due)) WITHOUT ROWID;`
 
 // Scheduler plans the occurrences of its schedules.
@@ -157,11 +176,19 @@ func (s *Scheduler) Add(sp Spec) error {
 	case s.specs[sp.Name] != nil:
 		return fmt.Errorf("schedule: %s is declared twice", sp.Name)
 	}
+	if v, ok := sp.Rule.(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return fmt.Errorf("schedule: %s: %w", sp.Name, err)
+		}
+	}
 	if sp.Missed == "" {
 		sp.Missed = Coalesce
 	}
 	if sp.Overlap == "" {
 		sp.Overlap = OverlapSkip
+		if sp.Missed == All {
+			sp.Overlap = OverlapQueue
+		}
 	}
 	if sp.MaxCatchUp == 0 {
 		sp.MaxCatchUp = 36 * time.Hour
@@ -174,6 +201,12 @@ func (s *Scheduler) Add(sp Spec) error {
 	}
 	if sp.Overlap != OverlapSkip && sp.Overlap != OverlapQueue {
 		return fmt.Errorf("schedule: %s: overlap must be skip or queue", sp.Name)
+	}
+	if sp.Missed == All && sp.Overlap == OverlapSkip {
+		return fmt.Errorf("schedule: %s: missed all with overlap skip would run the oldest occurrence and skip the rest; use overlap queue", sp.Name)
+	}
+	if sp.MaxCatchUp < 0 || sp.MaxCatchUp > MaxCatchUpLimit {
+		return fmt.Errorf("schedule: %s: MaxCatchUp must be between 0 and %s", sp.Name, MaxCatchUpLimit)
 	}
 	s.specs[sp.Name] = &sp
 	s.order = append(s.order, sp.Name)
@@ -248,52 +281,92 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if err := s.reconcile(ctx, tx, sp.Name, now); err != nil {
+		return err
+	}
+	if wm.After(now.Add(futureTolerance)) {
+		// A clock that jumped forward, and was then corrected, leaves the
+		// watermark ahead of now, and nothing would be planned until the
+		// clock caught up with it. Put it back at the last occurrence
+		// recorded at or before now (not a summary row, whose key ends in ~ and a reason), or at now when there is none, so that
+		// what fell due while the clock was wrong is owed again under the
+		// missed rule. An occurrence already planned keeps its row, which
+		// refuses a second one.
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT max(due) FROM sched_run WHERE name = ? AND due <= ? AND due NOT LIKE '%~%'`,
+			sp.Name, wallclock.Stamp(now)).Scan(&last); err != nil {
+			return err
+		}
+		back := now
+		if last.Valid {
+			if t, err := wallclock.ParseStamp(last.String); err == nil && t.Before(now) {
+				back = t
+			}
+		}
+		s.log.Error("the watermark was ahead of the clock; it has been moved back", "schedule", sp.Name,
+			"watermark", wallclock.Stamp(wm), "now", wallclock.Stamp(now), "moved_to", wallclock.Stamp(back))
+		wm = back
+	}
+
+	// Occurrences older than the catch-up window are not run: they are
+	// recorded together, as stale (or as missed, under Skip).
+	window, beforeWhy := sp.MaxCatchUp, "stale"
+	if sp.Missed == Skip {
+		window, beforeWhy = time.Minute, "missed"
+	}
+	lowest := now.Add(-window)
+	start := wm
+	if lowest.After(wm) {
+		start = lowest.Add(-time.Nanosecond) // the first due at or after lowest
+		if n, first := s.countBefore(sp.Rule, wm, lowest); n > 0 {
+			if err := summarise(ctx, tx, sp.Name, first, now, beforeWhy, n); err != nil {
+				return err
+			}
+		}
+	}
 	var dues []time.Time
-	for t := sp.Rule.Next(wm); !t.IsZero() && !t.After(now) && len(dues) < 1000; t = sp.Rule.Next(t) {
+	for t := sp.Rule.Next(start); !t.IsZero() && !t.After(now) && len(dues) < maxWindow; t = sp.Rule.Next(t) {
 		dues = append(dues, t)
 	}
 	newMark := wm
 	if len(dues) > 0 {
 		newMark = dues[len(dues)-1]
 	}
-	planned := 0
-	for i, due := range dues {
-		decision, reason := Queued, ""
-		age := now.Sub(due)
-		switch sp.Missed {
-		case Skip:
-			if age > time.Minute {
-				decision, reason = Skipped, "missed"
-			}
-		case Coalesce:
-			switch {
-			case age > sp.MaxCatchUp:
-				decision, reason = Skipped, "stale"
-			case i < len(dues)-1:
-				decision, reason = Skipped, "coalesced"
-			}
-		case All:
-			if age > sp.MaxCatchUp {
-				decision, reason = Skipped, "stale"
-			}
+	run := dues
+	if sp.Missed == Coalesce && len(dues) > 1 {
+		if err := summarise(ctx, tx, sp.Name, dues[0], now, "coalesced", len(dues)-1); err != nil {
+			return err
 		}
-		if decision == Queued && sp.Overlap == OverlapSkip {
+		run = dues[len(dues)-1:]
+	}
+	planned, overlapped := 0, 0
+	for _, due := range run {
+		decision := Queued
+		if sp.Overlap == OverlapSkip {
 			var n int
 			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sched_run
 				WHERE name = ? AND status IN ('queued','running','retrying')`, sp.Name).Scan(&n); err != nil {
 				return err
 			}
 			if n > 0 {
-				decision, reason = Skipped, "overlap"
+				decision = Skipped
 			}
+		}
+		reason := ""
+		if decision == Skipped {
+			reason = "overlap"
 		}
 		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sched_run(name, due, status, reason, planned_at)
 			VALUES (?, ?, ?, ?, ?)`, sp.Name, wallclock.Stamp(due), decision, reason, wallclock.Stamp(now))
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 || decision != Queued {
-			continue // already planned before a restore, or not to run
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // already planned before a restore or a clock step
+		}
+		if decision != Queued {
+			overlapped++
+			continue
 		}
 		if _, _, err := s.q.EnqueueTx(ctx, tx, kind(sp.Name), []byte(wallclock.Stamp(due)),
 			jobs.Key(key(sp.Name, due)), jobs.MaxAttempts(sp.Attempts)); err != nil {
@@ -309,13 +382,74 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 		return err
 	}
 	if len(dues) > 0 {
-		s.log.Info("occurrences planned", "schedule", sp.Name, "due", len(dues), "queued", planned, "policy", string(sp.Missed))
+		s.log.Info("occurrences planned", "schedule", sp.Name, "due", len(dues), "queued", planned, "overlapped", overlapped, "policy", string(sp.Missed))
 	}
 	// Finished rows are kept for the evidence, then dropped. The watermark
-	// stays ahead of them, so a dropped row is never planned again.
+	// stays ahead of them, so a dropped row is never planned again. The
+	// newest few rows are always kept: a clock that jumped far forward would
+	// otherwise delete all the history that a correction needs.
 	cut := wallclock.Stamp(now.Add(-s.Keep))
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM sched_run WHERE name = ? AND due < ? AND status IN ('succeeded','failed','skipped')`, sp.Name, cut)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM sched_run WHERE name = ? AND due < ? AND status IN ('succeeded','failed','skipped')
+		AND due NOT IN (SELECT due FROM sched_run WHERE name = ? ORDER BY due DESC LIMIT 10)`, sp.Name, cut, sp.Name)
 	return nil
+}
+
+// maxWindow bounds the occurrences one pass reads inside the catch-up window:
+// the longest window at the shortest interval, with room to spare.
+const maxWindow = int(MaxCatchUpLimit/MinInterval) + 16
+
+// maxCounted bounds the count of occurrences older than the window; a larger
+// count is recorded as this many, and the row says so.
+const maxCounted = 100000
+
+// countBefore counts the occurrences in (from, before), up to maxCounted, and
+// returns the first of them.
+func (s *Scheduler) countBefore(r Rule, from, before time.Time) (int, time.Time) {
+	var first time.Time
+	n := 0
+	for t := r.Next(from); !t.IsZero() && t.Before(before) && n < maxCounted; t = r.Next(t) {
+		if n == 0 {
+			first = t
+		}
+		n++
+	}
+	return n, first
+}
+
+// summarise records n skipped occurrences, the first at first, as one row.
+// A single occurrence gets an ordinary row. Several get a key made of the
+// first and the reason (2026-12-02T15:30:00Z~stale), which never meets a
+// real occurrence's key.
+func summarise(ctx context.Context, tx *sql.Tx, name string, first, now time.Time, why string, n int) error {
+	due := wallclock.Stamp(first)
+	if n > 1 {
+		due += "~" + why
+	}
+	if n >= maxCounted {
+		why += " (at least)"
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sched_run(name, due, status, reason, planned_at, occurrences)
+		VALUES (?, ?, ?, ?, ?, ?)`, name, due, Skipped, why, wallclock.Stamp(now), n)
+	return err
+}
+
+// reconcile brings occurrences that the queue has finished, or lost, into
+// line with their jobs. The queue can end a job without calling the handler
+// again: a permanent failure, or a worker that was killed during the final
+// attempt. Without this an occurrence would stay running or retrying for
+// ever, and OverlapSkip would skip every later one.
+func (s *Scheduler) reconcile(ctx context.Context, tx *sql.Tx, name string, now time.Time) error {
+	const active = `status IN ('queued','running','retrying')`
+	const job = `(SELECT %s FROM kit_jobs j WHERE j.idem_key = sched_run.name || '@' || sched_run.due)`
+	if _, err := tx.ExecContext(ctx, `UPDATE sched_run SET status = 'succeeded', finished_at = ?
+		WHERE name = ? AND `+active+` AND `+fmt.Sprintf(job, "state")+` = 'done'`, wallclock.Stamp(now), name); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sched_run SET status = 'failed', finished_at = ?,
+		error = CASE WHEN error != '' THEN error ELSE coalesce(`+fmt.Sprintf(job, "substr(last_error, 1, 300)")+`, 'the job ended without a result') END
+		WHERE name = ? AND `+active+` AND coalesce(`+fmt.Sprintf(job, "state")+`, 'gone') NOT IN ('queued','running')`,
+		wallclock.Stamp(now), name)
+	return err
 }
 
 // execute is the job handler for one occurrence.
@@ -330,9 +464,11 @@ func (s *Scheduler) execute(ctx context.Context, sp *Spec, j jobs.Job) (err erro
 		Running, started, j.Attempt, sp.Name, stamp); e != nil {
 		return e
 	}
+	// A worker whose lock lapsed may finish after the next worker has begun.
+	// It writes only while the row still records its own attempt.
 	finish := func(status, msg string) {
-		_, e := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE sched_run SET status = ?, finished_at = ?, error = ? WHERE name = ? AND due = ?`,
-			status, wallclock.Stamp(s.now()), clip(msg), sp.Name, stamp)
+		_, e := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE sched_run SET status = ?, finished_at = ?, error = ? WHERE name = ? AND due = ? AND attempts = ?`,
+			status, wallclock.Stamp(s.now()), clip(msg), sp.Name, stamp, j.Attempt)
 		if e != nil {
 			s.log.Error("could not record the run", "schedule", sp.Name, "err", e)
 		}
@@ -384,6 +520,9 @@ type Occurrence struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	Attempts   int    `json:"attempts"`
 	Error      string `json:"error,omitempty"`
+	// Occurrences is how many occurrences the row stands for: more than one
+	// for a summary of skipped ones, whose key is the first of them and the reason.
+	Occurrences int `json:"occurrences"`
 }
 
 // Status is a schedule's evidence.
@@ -413,14 +552,14 @@ func (s *Scheduler) Status(ctx context.Context, recent int) ([]Status, error) {
 				st.NextDue = wallclock.Stamp(sp.Rule.Next(wm))
 			}
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT due, status, reason, coalesce(started_at,''), coalesce(finished_at,''), attempts, error
+		rows, err := s.db.QueryContext(ctx, `SELECT due, status, reason, coalesce(started_at,''), coalesce(finished_at,''), attempts, error, occurrences
 			FROM sched_run WHERE name = ? ORDER BY due DESC LIMIT ?`, n, recent)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			o := Occurrence{Name: n}
-			if err := rows.Scan(&o.Due, &o.Status, &o.Reason, &o.StartedAt, &o.FinishedAt, &o.Attempts, &o.Error); err != nil {
+			if err := rows.Scan(&o.Due, &o.Status, &o.Reason, &o.StartedAt, &o.FinishedAt, &o.Attempts, &o.Error, &o.Occurrences); err != nil {
 				rows.Close()
 				return nil, err
 			}

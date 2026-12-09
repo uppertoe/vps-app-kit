@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -20,10 +21,10 @@ type Rule interface {
 // in advance rather than left to chance:
 //
 //   - When the clocks go forward past the time (02:30 in Melbourne on the
-//     first Sunday of October), the occurrence is due at the same moment
-//     the clock would have read it, which is the first instant after the
-//     gap (03:30), so the day still has one occurrence and it never runs
-//     before its time.
+//     first Sunday of October, when 02:00 becomes 03:00), the occurrence is
+//     due when the clock would have read that time had it not skipped, which
+//     is 03:30, half an hour after the gap ends at 03:00. The day still has
+//     one occurrence and it never runs before its time.
 //   - When the clocks go back over the time (02:30 on the first Sunday of
 //     April), the occurrence is due at the first of the two, so the day
 //     has one occurrence, not two.
@@ -46,6 +47,17 @@ func NewDaily(clock, zone string) (Daily, error) {
 	return Daily{Loc: loc, Hour: h, Min: m}, nil
 }
 
+// Validate refuses a Daily with no zone or a time off the clock.
+func (d Daily) Validate() error {
+	if d.Loc == nil {
+		return errors.New("schedule: Daily needs a zone; use NewDaily")
+	}
+	if d.Hour < 0 || d.Hour > 23 || d.Min < 0 || d.Min > 59 {
+		return fmt.Errorf("schedule: the time %02d:%02d is not on the clock", d.Hour, d.Min)
+	}
+	return nil
+}
+
 func (d Daily) String() string { return fmt.Sprintf("daily %02d:%02d %s", d.Hour, d.Min, d.Loc) }
 
 // on is the instant the rule is due on a local calendar day.
@@ -63,6 +75,9 @@ func (d Daily) on(y int, mo time.Month, day int) time.Time {
 
 // Next is the first instant after t at which the rule is due.
 func (d Daily) Next(t time.Time) time.Time {
+	if d.Validate() != nil {
+		return time.Time{}
+	}
 	local := t.In(d.Loc)
 	for off := -1; off <= 2; off++ {
 		y, mo, day := local.AddDate(0, 0, off).Date()
@@ -77,6 +92,14 @@ func (d Daily) Next(t time.Time) time.Time {
 // instants do not depend on when the process started. A zone and its
 // daylight saving do not matter to it.
 type Every struct{ Interval time.Duration }
+
+// Validate refuses an interval under MinInterval.
+func (e Every) Validate() error {
+	if e.Interval < MinInterval {
+		return fmt.Errorf("schedule: an interval of %s is under the minimum of %s", e.Interval, MinInterval)
+	}
+	return nil
+}
 
 func (e Every) String() string { return "every " + e.Interval.String() }
 
