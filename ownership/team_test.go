@@ -625,3 +625,20 @@ func TestTeamsAcceptsEitherNameOfTheSetting(t *testing.T) {
 		}
 	}
 }
+
+// An app whose teams keep their records in files is read by package
+// teamstore, and ownership says so and starts nothing.
+func TestOwnershipRefusesTeamFiles(t *testing.T) {
+	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nteams:\n  label: Team\n  storage: files\nrecords:\n  - table: requests\n    label: Requests\n    owner: author_email\n    read: private\n    change: private\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "teamstore") {
+		t.Fatalf("New: %v, want a refusal that names teamstore", err)
+	}
+}

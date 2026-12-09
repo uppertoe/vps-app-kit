@@ -14,8 +14,12 @@
 package router
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"html/template"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,6 +46,14 @@ type Options struct {
 	// "https://bookings.example.org". Writes from any other origin are
 	// refused. Required.
 	PublicOrigin string
+	// BindTeam makes the router refuse every write on a gated route, in an app
+	// that declares teams, unless the request names the team it was made for
+	// and that is the team the gateway signed: in the form field kit_team
+	// (TeamField) or in the header X-Kit-Team (TeamHeaders). A form opened
+	// under one team, then posted after the person's team changed, or a
+	// hand-written form or fetch that leaves the binding out, is answered 409.
+	// Set it for an app whose teams keep their records in files.
+	BindTeam bool
 	// MaxBody caps every request body except a webhook's. Default 64 KiB.
 	MaxBody int64
 	// MaxWebhookBody caps a webhook body, in the app and in Caddy.
@@ -331,6 +343,14 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
+		if rt.opts.BindTeam && teamScoped && id.Team != "" && !safeMethod(r.Method) {
+			if !rt.teamBound(r, id.Team) {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("This page was opened for a different team, or was not opened from this app. Reload the page and try again.\n"))
+				return
+			}
+		}
 		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Card, id.Roles)))
 	})
 }
@@ -437,4 +457,65 @@ func (rt *Router) intoDesk(r *http.Request) (string, bool) {
 		RawPath: "/" + rt.opts.Frame.App() + p, RawQuery: r.URL.RawQuery}
 	u.Path, _ = url.PathUnescape(u.RawPath)
 	return u.String(), true
+}
+
+// BindField is the name of the form field that binds a form to its team, and
+// BindHeader the name of the header that does the same for a fetch or an htmx
+// request.
+const (
+	BindField  = "kit_team"
+	BindHeader = "X-Kit-Team"
+)
+
+func safeMethod(m string) bool {
+	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions || m == http.MethodTrace
+}
+
+// teamBound reports whether the write names the team the gateway signed. The
+// header counts when it is present. Otherwise the form field must be, in a
+// urlencoded or multipart body; a body of any other kind needs the header.
+func (rt *Router) teamBound(r *http.Request, team string) bool {
+	if vals := r.Header.Values(BindHeader); len(vals) > 0 {
+		return len(vals) == 1 && vals[0] == team
+	}
+	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch ct {
+	case "application/x-www-form-urlencoded":
+		if r.ParseForm() != nil {
+			return false
+		}
+		vals := r.PostForm[BindField]
+		return len(vals) == 1 && vals[0] == team
+	case "multipart/form-data":
+		if r.ParseMultipartForm(rt.opts.MaxBody) != nil {
+			return false
+		}
+		vals := r.MultipartForm.Value[BindField]
+		return len(vals) == 1 && vals[0] == team
+	}
+	return false
+}
+
+// TeamField returns the hidden form field that binds a form to the team of
+// the request that rendered it. Put it inside every form that writes, in an
+// app whose Options.BindTeam is set. It is empty for a request that names no
+// team.
+func TeamField(ctx context.Context) template.HTML {
+	team, _ := verified.Team(ctx)
+	if team == "" {
+		return ""
+	}
+	return template.HTML(`<input type="hidden" name="` + BindField + `" value="` + template.HTMLEscapeString(team) + `">`)
+}
+
+// TeamHeaders returns the JSON object for an htmx hx-headers attribute that
+// binds the request to the team of the request that rendered the page, such
+// as hx-headers='{{teamHeaders}}'. It is "{}" for a request that names no team.
+func TeamHeaders(ctx context.Context) string {
+	team, _ := verified.Team(ctx)
+	if team == "" {
+		return "{}"
+	}
+	b, _ := json.Marshal(map[string]string{BindHeader: team})
+	return string(b)
 }

@@ -65,7 +65,7 @@ app should be built some other way.
 | `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
 | `manifest` | Reads and validates `app.yaml` (an app with no website says `site: false`), and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
-| `teamstore` | Keeps each team's records in a SQLite file of its own, `<data>/teams/<team>/team.db`, and hands a request or a job the handle of its own team's file only. No function takes a team identifier: `Tx` and `Read` read the team from the context that the router or the job queue verified, and give the function a transaction or a `Reader`, never the `*sql.DB`. A file names its team and is refused in another team's folder, refuses `ATTACH`, `VACUUM INTO` and `load_extension`, migrates on its own when opened (`MigrateAll` migrates every file at start-up, and one team's failed migration marks only that team broken for a minute), refuses a Tx or Read while another is running for the same request or job, nested or from another goroutine (one connection, so it would wait for ever: make one Tx or Read at a time for each request, and run parallel queries inside one Read), refuses a link in place of a team folder or file, is closed after five idle minutes, and is held to 16 open handles, of which running jobs may hold half. `Ensure`, called by the router, is the only way a file is created. `NewID` makes the global record identifier. Designed in `design-docs/proposals/file-per-team.md`; the router, `ownership` and `jobs` do not use it yet. |
+| `teamstore` | Keeps each team's records in a SQLite file of its own, `<data>/teams/<team>/team.db`, and hands a request or a job the handle of its own team's file only. No function takes a team identifier: `Tx` and `Read` read the team from the context that the router or the job queue verified, and give the function a transaction or a `Reader`, never the `*sql.DB`. A file names its team and is refused in another team's folder, refuses `ATTACH`, `VACUUM INTO` and `load_extension`, migrates on its own when opened (`MigrateAll` migrates every file at start-up, and one team's failed migration marks only that team broken for a minute), refuses a Tx or Read while another is running for the same request or job, nested or from another goroutine (one connection, so it would wait for ever: make one Tx or Read at a time for each request, and run parallel queries inside one Read), refuses a link in place of a team folder or file, is closed after five idle minutes, and is held to 16 open handles, of which running jobs may hold half. `Ensure`, called by the router, is the only way a file is created. `NewID` makes the global record identifier. `CheckScope` compares the tables that `app.yaml` declares with those that exist, and refuses an undeclared table in the app's database, a team column in a `scope: app` table, and a table in the wrong place. Designed in `design-docs/proposals/file-per-team.md`; `ownership` and `jobs` do not use it yet. |
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. An app's tests are run with `go test -tags kittest ./...`: only a build with that tag lets testkit attach a verified team, and without it a test that asks for one stops with a message that says so. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
 | `cmd/kitlint` | The checker the CI workflow runs on an app: no network clients and no cookies outside the kit, no PRAGMA, SQLite schema table or database clock in the app's SQL, no markup that breaks the CSP, and (`kitlint all`) the rest of the repository. |
@@ -1113,6 +1113,28 @@ calls it again for every evicted team after a backup is restored.
 The person always comes from `gateway.From`. A break-glass card and a request
 admitted by a network name nobody, so they never pass `private` or `managed`,
 and reach a declared table only where a rule is `public` or names a card role.
+
+### Where each team's records live
+
+`teams:` takes `storage: files` for an app whose teams keep their records in a SQLite file of
+their own (package `teamstore`); the default, `rows`, is the layout with a team column on each
+table. With `files` a table under `records` lives in each team's file unless it says
+`scope: app` and gives a `reason:`, which puts it in the app's one database for every team to
+share. A table has no `team:` column and no `baseline:` then, because the file is the team, and
+a child table must be in the same scope as its parent, since a key cannot cross between files.
+Where a table lives follows from the migration directory: the tables that the team migrations
+make are in the team files, and those that the app's own migrations make are in the app's
+database. `Store.CheckScope` runs at start-up, after the migrations, and refuses an app whose
+database holds a table that `app.yaml` does not declare `scope: app`, whose `scope: app` table
+has a column that holds a team, or whose declared tables are in the wrong place. `ownership`
+does not yet read an app with `storage: files` and refuses it by name.
+
+For an app with `storage: files`, set `router.Options.BindTeam`. The router then answers 409 to
+a write on a gated route that does not name the team the gateway signed, in the form field
+`kit_team` or the header `X-Kit-Team`, so that a form opened under one team and posted under
+another, or a hand-written form or `fetch` that leaves the binding out, is refused. Put
+`{{teamField}}` (`router.TeamField(ctx)`) in each form, and `hx-headers='{{teamHeaders}}'`
+(`router.TeamHeaders(ctx)`) on htmx requests.
 
 ### Records added for someone else
 
