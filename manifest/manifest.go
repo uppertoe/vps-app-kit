@@ -445,10 +445,17 @@ func (m *Manifest) validate() error {
 		for _, c := range []struct {
 			what string
 			n    int
-		}{{"webhooks", len(m.Webhooks)}, {"roles", len(m.Roles)}, {"card_pages", len(m.CardPages)}, {"members", len(m.Members)}} {
+		}{{"webhooks", len(m.Webhooks)}, {"roles", len(m.Roles)}, {"card_pages", len(m.CardPages)}, {"members", len(m.Members)},
+			// Records belong to signed-in people, tenancy comes from the
+			// gateway's identity, and events and their resources need
+			// tenancy, so none has meaning for an app nobody can reach.
+			{"records", len(m.Records)}, {"events", len(m.Events)}, {"resources", len(m.Resources)}} {
 			if c.n > 0 {
 				bad("%s must be left out when site is false, because nobody can reach the app to use them", c.what)
 			}
+		}
+		if m.Tenancy != nil {
+			bad("tenancy must be left out when site is false, because the tenant comes from a signed-in person")
 		}
 	}
 	if strings.TrimSpace(m.Title) == "" {

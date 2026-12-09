@@ -149,6 +149,10 @@ func TestNoSiteRefusesWhatNeedsOne(t *testing.T) {
 		"webhooks":   "webhooks:\n  - path: /hooks/x\n    from: X\n    purpose: y\n",
 		"roles":      "roles:\n  - name: admin\n    label: Administrator\n",
 		"members":    "members: [staff]\n",
+		"records":    "records:\n  - table: notes\n    label: Notes\n    read: private\n    change: private\n",
+		"events":     "events: [booking.made]\n",
+		"resources":  "resources:\n  dinghy: a dinghy\n",
+		"tenancy":    "tenancy:\n  label: Workspace\n",
 		"card_pages": "card_pages:\n  - path: /board\n    label: Board\n",
 	} {
 		if _, err := Parse([]byte(noSite + extra)); err == nil || !strings.Contains(err.Error(), name) {
