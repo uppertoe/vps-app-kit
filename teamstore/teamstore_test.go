@@ -565,7 +565,7 @@ func TestNestedCallsAreRefusedNotHung(t *testing.T) {
 			err := s.Tx(ctx, func(*sql.Tx) error {
 				return s.Read(c, func(Reader) error { return nil })
 			})
-			if !errors.Is(err, ErrNested) || !strings.Contains(err.Error(), "outer call gave you") {
+			if !errors.Is(err, ErrNested) || !strings.Contains(err.Error(), "one Tx or Read at a time for each request") || !strings.Contains(err.Error(), "parallel queries inside one Read") {
 				t.Errorf("Read inside Tx: %v, want ErrNested saying to use the outer handle", err)
 			}
 			err = s.Read(ctx, func(Reader) error {

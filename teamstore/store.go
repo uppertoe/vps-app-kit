@@ -57,10 +57,13 @@ var (
 	// longer than Options.Wait.
 	ErrBusy = errors.New("teamstore: every handle was busy")
 	// ErrNested means the request or job already holds its team's handle:
-	// Tx or Read was called from inside another Tx or Read. A team's file has
-	// one connection, so the inner call would wait for ever. Do the inner work
-	// with the transaction or Reader the outer call gave you.
-	ErrNested = errors.New("teamstore: Tx or Read was called inside another Tx or Read of the same request or job; use the transaction or Reader that the outer call gave you")
+	// Tx or Read was called while another Tx or Read of the same request or
+	// job was running, whether from inside it or from another goroutine. A
+	// team's file has one connection, so the inner call would wait for ever.
+	// Make one Tx or Read at a time for each request, and run parallel
+	// queries inside a single Read. Overlap is refused by timing, so a test
+	// that happens not to overlap can pass where production fails.
+	ErrNested = errors.New("teamstore: a Tx or Read is already running for this request or job, whether nested or from another goroutine; make one Tx or Read at a time for each request, and run parallel queries inside one Read, using the transaction or Reader the outer call gave you")
 	// ErrJobCreate means a job asked for its team's file to be created. Only
 	// the router creates a file, from a verified request.
 	ErrJobCreate = errors.New("teamstore: a job cannot create a team's file")
@@ -560,6 +563,7 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 		if err == nil || !strings.Contains(err.Error(), "database is locked") {
 			break
 		}
+		s.o.Log.Warn("team file open retried", "team", team, "try", try+1, "err", err)
 		select {
 		case <-time.After(25 * time.Millisecond):
 		case <-ctx.Done():
