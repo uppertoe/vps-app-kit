@@ -1628,6 +1628,8 @@ aliases.
 | `tenancy:` and a record's `tenant:` in `app.yaml` | `teams:` and `team:` |
 | `KIT_TENANT_TOKEN` | `KIT_TEAM_TOKEN` |
 
+testkit's failure messages now say team where they said tenant, so a test that matches the wording of one must change. The sentinel errors keep their identity, since each old name is the same value as its replacement, so `errors.Is` is unaffected.
+
 Three things on the wire do not change, because Interlock and the Front desk
 define them: the `Remote-Tenant` header, which the kit still deletes on every
 route beside `Remote-Team`; the `tenant` claim, which Interlock signs beside
