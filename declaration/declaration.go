@@ -177,8 +177,25 @@ func Unconfirmed(hard []provisional.Decision) []string {
 }
 
 func assemble(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
-	if _, err := rt.Caddy(Site(m)); err != nil {
-		return Declaration{}, fmt.Errorf("declaration: %w", err)
+	var routes []router.Route
+	switch {
+	case !m.HasSite():
+		// An app with no site has no route for a server to forward, so a
+		// route table, if it has one, may hold nothing but /healthz.
+		if rt != nil {
+			for _, r := range rt.Routes() {
+				if r.Path != "/healthz" {
+					return Declaration{}, fmt.Errorf("declaration: the app has no site (site: false) but registers %s", r.Pattern)
+				}
+			}
+		}
+	case rt == nil:
+		return Declaration{}, fmt.Errorf("declaration: an app with a site needs its route table")
+	default:
+		if _, err := rt.Caddy(Site(m)); err != nil {
+			return Declaration{}, fmt.Errorf("declaration: %w", err)
+		}
+		routes = rt.Routes()
 	}
 	d := Declaration{
 		CardPages: []string{}, CardRoles: []string{}, Members: []string{}, Network: []string{},
@@ -201,7 +218,7 @@ func assemble(m *manifest.Manifest, rt *router.Router) (Declaration, error) {
 		d.SMTP = strings.ToLower(m.Email.SMTPHost)
 	}
 	public, hooks, network := map[string]string{}, map[string]string{}, map[string]bool{}
-	for _, r := range rt.Routes() {
+	for _, r := range routes {
 		for _, p := range router.MatcherPaths(r.Path) {
 			switch {
 			case r.Level.IsWebhook():

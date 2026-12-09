@@ -57,7 +57,7 @@ app should be built some other way.
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, to a demonstration's capture listener, or prints it to the log in development, chosen with `FromEnv`; `NewQueue` sends through the job queue. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
 | `provisional` | Finds the decisions an unattended build marked `provisional:` for the author to confirm, and the hard-to-undo ones marked `provisional: HARD:`. kitlint and the declaration read them with it. |
-| `manifest` | Reads and validates `app.yaml`, and generates the app's connections page for its design docs. |
+| `manifest` | Reads and validates `app.yaml` (an app with no website says `site: false`), and generates the app's connections page for its design docs. |
 | `ownership` | Decides which records a person may read or change within a page, from the tables declared under `records` in `app.yaml`. `Check` gives a `Grant` for one record, `Visible` a `Scope` for a list, and `Unrestricted` reaches everyone's records for a published reason. |
 | `testkit` | Tests an app against its access matrix, `design-docs/access-matrix.md`, as six kinds of reader, and adds the tampering cases to every action. `testkit.Migrations` runs each migration against a database that already holds rows, and fails when one loses them. |
 | `declaration` | Builds the app's declaration from `app.yaml` and the route list: its data class, outside services, roles, card roles and pages, members groups and open paths, and any hard-to-undo decision still marked `provisional: HARD:` (`hard_unconfirmed`, written as `[]` when none waits, and as `null`, which a server refuses, when `Build` runs outside the app's root; `BuildIn` names the root). `make generate` writes it to `deploy/declaration.json`, and the publish job adds it to the image as the label `org.vps-app-kit.declaration`, which a server reads without running the image. |
@@ -152,6 +152,29 @@ b, err := d.JSON() // deploy/declaration.json, one line
 ```
 
 The template wires all of this up already. Start there rather than here.
+
+### An app with no website
+
+An app that only does scheduled or background work, and receives no requests,
+declares `site: false` in `app.yaml` and leaves out `subdomain` and `port`:
+
+```yaml
+name: nightly
+title: Nightly digest
+site: false
+data_class: personal
+```
+
+An app that leaves `site` out, or writes `site: true`, is unchanged: it needs a
+`subdomain`, and its `port` defaults to 8080. With `site: false` the manifest
+refuses `subdomain`, `port`, `webhooks`, `roles`, `card_pages` and `members`,
+because nobody can reach the app to use them, and `SiteHost` returns `""`.
+`declaration.Build` accepts a nil router, or one that holds only `/healthz`,
+and refuses any other route. It writes the same fields as for any app, with
+every list empty, so Machine reads the declaration without a new schema, and
+Machine's route renderer needs no `.caddy` file for the app. The container's
+healthcheck has no address to call, so the app needs one that reads a file or
+the database instead.
 
 ## Portability
 

@@ -271,3 +271,61 @@ func TestUnconfirmedLimits(t *testing.T) {
 		t.Fatal("no decisions must give an empty list, written as []")
 	}
 }
+
+const noSiteYAML = `name: nightly
+title: Nightly digest
+site: false
+data_class: personal
+outbound:
+  - host: api.example.org
+    purpose: lookups
+    data: a date
+`
+
+// An app with no site is declared in the same shape as any other, with every
+// list empty, so a server reads it without a new schema.
+func TestBuildAnAppWithNoSite(t *testing.T) {
+	m, err := manifest.Parse([]byte(noSiteYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("app.yaml", []byte(noSiteYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"card_pages":[],"card_roles":[],"data_class":"personal","hard_unconfirmed":[],"members":[],` +
+		`"name":"nightly","network":[],"outbound":["api.example.org"],"public":[],"roles":[],"schema":1,` +
+		`"smtp":"","webhooks":[]}` + "\n"
+	// With no route table, and with the table every router starts with.
+	for name, rt := range map[string]*router.Router{
+		"none":    nil,
+		"healthz": router.New(router.Options{PublicOrigin: "https://nightly.example.org"}),
+	} {
+		d, err := Build(m, rt)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, _ := d.JSON()
+		if string(b) != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, b, want)
+		}
+	}
+}
+
+func TestNoSiteRefusesARoute(t *testing.T) {
+	m, _ := manifest.Parse([]byte(noSiteYAML))
+	rt := router.New(router.Options{PublicOrigin: "https://nightly.example.org"})
+	rt.HandleFunc("GET /{$}", access.Public("the landing page"), ok)
+	t.Chdir(t.TempDir())
+	os.WriteFile("app.yaml", []byte(noSiteYAML), 0o644)
+	if _, err := Build(m, rt); err == nil || !strings.Contains(err.Error(), "no site") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestASiteNeedsItsRouteTable(t *testing.T) {
+	m, _ := manifest.Parse([]byte(appYAML))
+	if _, err := assemble(m, nil); err == nil {
+		t.Fatal("an app with a site was declared without its routes")
+	}
+}
