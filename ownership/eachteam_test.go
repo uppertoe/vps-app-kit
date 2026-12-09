@@ -14,7 +14,7 @@ import (
 // vctx is a context as the router builds it: the identity, and the verified
 // team beside it.
 func vctx(id gateway.Identity) context.Context {
-	return verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant), id.Email, id.Roles)
 }
 
 // Work that concerns every team runs once in each, with only that team

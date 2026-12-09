@@ -1019,6 +1019,10 @@ different tenants could then compare as equal.
 A forgotten change on the server is therefore a refused start rather than an
 open one.
 
+#### What these checks protect against
+
+The checks in the kit and in kitlint (the verified team and person, the refusal of `kittest` outside a `go test` command, the refusal of a `vendor` directory) protect against an honest but mistaken app author, who is often an AI model. They cannot stop a hostile author, who controls their own binary and can change anything inside it. Hostile apps are contained by Machine: each app runs in its own container with its own data, and the deploy-time image policy decides what may run. The kit does not try to close that gap in-process.
+
 #### Counting and expiring a tenant
 
 The coordinator that admits and evicts tenants (in the demonstration, the

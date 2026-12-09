@@ -40,7 +40,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, code...)
 	for _, check := range []func(string, *manifest.Manifest) []finding{
-		checkCompose, checkEnvExample, checkDockerfile, checkMakefile, checkWorkflows, checkGenerated,
+		checkCompose, checkEnvExample, checkDockerfile, checkMakefile, checkWorkflows, checkBuildInputs, checkGoVendor, checkGenerated,
 	} {
 		findings = append(findings, check(root, m)...)
 	}
@@ -541,7 +541,10 @@ var (
 	devTagRe = regexp.MustCompile(`-tags[ =]+["']?[^"'\s]*\bdev\b`)
 	digestRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 
-	kitTestTagRe = regexp.MustCompile(`-tags[ =]+["']?[^"'\s]*\bkittest\b`)
+	// A command that begins a go test run, after the make and YAML
+	// decoration a line may carry.
+	goTestStartRe = regexp.MustCompile(`^[\s@+-]*(?:-?\s*run:\s*)?go\s+test\b`)
+	cmdSplitRe    = regexp.MustCompile(`&&|\|\||;|\|`)
 	// A linker flag that sets a variable of package testing, whatever way
 	// it is spelled: it can make testing.Testing report true in a program
 	// that is not a test.
@@ -574,6 +577,65 @@ func joinContinuations(s string) string {
 	return strings.Join(out, "\n")
 }
 
+const kittestMsg = "the word kittest belongs only on a go test command, which is how an app's tests run: it lets testkit attach a verified team, so it must never reach a build, an image or a GOFLAGS setting"
+
+// kittestFindings refuses the kittest build tag anywhere a program that ships
+// could be built with it. In a strict file (the Dockerfile, .goreleaser
+// files, go.env) the word may not appear at all, whatever variable or quoting
+// carries it. In any other file it may appear only in a go test command, and
+// never alongside GOFLAGS, which every go command reads.
+func kittestFindings(file, rule, text string, strict bool) []finding {
+	text = joinContinuations(text)
+	if !strings.Contains(strings.ToLower(text), "kittest") {
+		return nil
+	}
+	bad := []finding{{file, rule, kittestMsg}}
+	if strict || strings.Contains(text, "GOFLAGS") {
+		return bad
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(strings.ToLower(line), "kittest") {
+			continue
+		}
+		for _, seg := range cmdSplitRe.Split(line, -1) {
+			if strings.Contains(strings.ToLower(seg), "kittest") && !goTestStartRe.MatchString(seg) {
+				return bad
+			}
+		}
+	}
+	return nil
+}
+
+// checkGoVendor refuses a vendor directory at the module root. The lint walk
+// skips vendor, so an edited copy of the kit there could mark a team or lift
+// any other check, and go mod verify cannot see it. The module cache, which
+// go mod verify does check, is what an app builds from.
+func checkGoVendor(root string, _ *manifest.Manifest) []finding {
+	for _, name := range []string{"vendor", filepath.Join("vendor", "modules.txt")} {
+		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+			return []finding{{name, "vendor", "an app may not keep a vendor directory: kitlint skips it, so an edited copy of the kit there would go unchecked; delete it and let go mod verify check the module cache"}}
+		}
+	}
+	return nil
+}
+
+// checkBuildInputs applies the kittest refusal to the files that build or
+// release the app, other than the Dockerfile and the Makefile.
+func checkBuildInputs(root string, _ *manifest.Manifest) []finding {
+	var out []finding
+	files, _ := filepath.Glob(filepath.Join(root, ".goreleaser*"))
+	files = append(files, filepath.Join(root, "go.env"))
+	for _, p := range files {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		rel, _ := filepath.Rel(root, p)
+		out = append(out, kittestFindings(rel, "build", string(b), true)...)
+	}
+	return out
+}
+
 // testBuildFindings refuses what would let a program that ships make the
 // verified-team marker for tests work: a linker flag naming package testing,
 // and a compiled test binary.
@@ -599,6 +661,7 @@ func checkMakefile(root string, _ *manifest.Manifest) []finding {
 			continue
 		}
 		out = append(out, testBuildFindings(name, "makefile", string(b))...)
+		out = append(out, kittestFindings(name, "makefile", string(b), false)...)
 	}
 	return out
 }
@@ -618,9 +681,7 @@ func checkDockerfile(root string, _ *manifest.Manifest) []finding {
 	}
 	s := strings.Join(lines, "\n")
 	out = append(out, testBuildFindings("Dockerfile", "dockerfile", s)...)
-	if kitTestTagRe.MatchString(s) {
-		out = append(out, finding{"Dockerfile", "dockerfile", "the image must never be built with the kittest tag, which lets testkit attach a verified team"})
-	}
+	out = append(out, kittestFindings("Dockerfile", "dockerfile", s, true)...)
 	if devTagRe.MatchString(s) {
 		out = append(out, finding{"Dockerfile", "dockerfile", "the image must never be built with the dev tag, which contains the sign-in stand-in"})
 	}
@@ -655,6 +716,7 @@ func checkWorkflows(root string, _ *manifest.Manifest) []finding {
 		s := string(b)
 		bad := func(msg string) { out = append(out, finding{rel, "workflow", msg}) }
 		out = append(out, testBuildFindings(rel, "workflow", s)...)
+		out = append(out, kittestFindings(rel, "workflow", s, false)...)
 		if targetRe.MatchString(s) {
 			bad("pull_request_target and workflow_run can run untrusted code with secrets; use pull_request")
 		}

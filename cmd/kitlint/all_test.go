@@ -305,3 +305,66 @@ func TestCheckOwnKeyMount(t *testing.T) {
 		})
 	}
 }
+
+// The independent review of the verified-team change found each of these
+// ways to build the kittest marker into a program that ships. Every one must
+// be refused, and the go test command an app is told to run must pass.
+func TestKittestRefusedWhereAProgramIsBuilt(t *testing.T) {
+	pin := "FROM golang:1.27@sha256:" + strings.Repeat("a", 64) + " AS build\n"
+	sha := strings.Repeat("c", 40)
+	wf := func(step string) string {
+		return "on: [push]\npermissions: {}\njobs:\n  ci:\n    runs-on: x\n    steps:\n      - uses: acme/a@" + sha + "\n" + step
+	}
+	for name, c := range map[string]struct{ file, body, rule string }{
+		"Dockerfile ARG variable":    {"Dockerfile", pin + "ARG T=kittest\nRUN go build -tags $T ./cmd/server\n", "dockerfile"},
+		"Dockerfile quoted tag list": {"Dockerfile", pin + "RUN go build -tags \"x kittest\" ./cmd/server\n", "dockerfile"},
+		"Makefile export GOFLAGS":    {"Makefile", "export GOFLAGS=-tags=kittest\nbuild:\n\tgo build ./cmd/server\n", "makefile"},
+		"Makefile go build -tags":    {"Makefile", "build:\n\tgo build -tags kittest -o app ./cmd/server\n", "makefile"},
+		"Makefile after go test":     {"Makefile", "build:\n\tgo test ./... && go build -tags kittest ./cmd/server\n", "makefile"},
+		"workflow go build -tags":    {".github/workflows/ci.yml", wf("      - run: go build -tags kittest -o app ./cmd/server\n"), "workflow"},
+		"workflow env GOFLAGS":       {".github/workflows/ci.yml", strings.Replace(wf("      - run: go build -o app ./cmd/server\n"), "jobs:", "env:\n  GOFLAGS: -tags=kittest\njobs:", 1), "workflow"},
+		"goreleaser":                 {".goreleaser.yaml", "builds:\n  - flags:\n      - -tags=kittest\n", "build"},
+		"go.env":                     {"go.env", "GOFLAGS=-tags=kittest\n", "build"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, c.file, c.body)
+			var fs []finding
+			switch c.rule {
+			case "dockerfile":
+				fs = checkDockerfile(root, demo())
+			case "makefile":
+				fs = checkMakefile(root, demo())
+			case "build":
+				fs = checkBuildInputs(root, demo())
+			default:
+				fs = checkWorkflows(root, demo())
+			}
+			for _, f := range fs {
+				if f.rule == c.rule && strings.Contains(f.msg, "kittest") {
+					return
+				}
+			}
+			t.Fatalf("not refused:\n%s", rules(fs))
+		})
+	}
+	root := t.TempDir()
+	write(t, root, "Makefile", "test:\n\tgo test -race -tags kittest ./...\n")
+	write(t, root, ".github/workflows/ci.yml", wf("      - run: go test -tags kittest ./...\n"))
+	if fs := append(checkMakefile(root, demo()), checkWorkflows(root, demo())...); len(fs) != 0 {
+		t.Fatalf("go test -tags kittest flagged:\n%s", rules(fs))
+	}
+}
+
+// kitlint skips vendor, so an app may not keep one: an edited vendored copy
+// of the kit could mark a team and nothing would look at it.
+func TestAppMayNotKeepAVendorDirectory(t *testing.T) {
+	root := t.TempDir()
+	if fs := checkGoVendor(root, demo()); len(fs) != 0 {
+		t.Fatalf("no vendor directory flagged:\n%s", rules(fs))
+	}
+	write(t, root, "vendor/modules.txt", "# github.com/uppertoe/vps-app-kit v0.0.0\n")
+	if fs := checkGoVendor(root, demo()); len(fs) != 1 || fs[0].rule != "vendor" {
+		t.Fatalf("vendor directory not refused:\n%s", rules(fs))
+	}
+}

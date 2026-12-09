@@ -524,3 +524,19 @@ func TestNewRequiresTenancyOnlyWhenDeclared(t *testing.T) {
 		}
 	}
 }
+
+// The person is verified too: an identity built by app code, or swapped in
+// after the router verified another, names an address and roles that nothing
+// checked, so it cannot act as another person in the same team.
+func TestPersonIsTakenFromTheVerifiedValue(t *testing.T) {
+	boss := gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-a"}
+	ctx := verified.MarkPerson(verified.Mark(context.Background(), "ws-a"), "ann@example.org", []string{"user"})
+	got := identity(gateway.WithIdentity(ctx, boss))
+	if got.Email != "ann@example.org" || strings.Join(got.Roles, ",") != "user" {
+		t.Fatalf("a swapped identity acted as %q with %v", got.Email, got.Roles)
+	}
+	got = identity(gateway.WithIdentity(verified.Mark(context.Background(), "ws-a"), boss))
+	if got.Email != "" || len(got.Roles) != 0 {
+		t.Fatalf("an identity nobody verified acted as %q with %v", got.Email, got.Roles)
+	}
+}

@@ -8,7 +8,7 @@ import (
 )
 
 func TestMarkForTestMarksWithTheTag(t *testing.T) {
-	team, ok := Team(MarkForTest(context.Background(), "ws-a"))
+	team, ok := Team(MarkForTest(context.Background(), "ws-a", "a@b", []string{"user"}))
 	if !ok || team != "ws-a" {
 		t.Fatalf("got %q, %v", team, ok)
 	}

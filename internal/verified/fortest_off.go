@@ -4,7 +4,7 @@ package verified
 
 import "context"
 
-// MarkForTest is Mark for testkit, which builds contexts for an app's tests.
+// MarkForTest is Mark and MarkPerson for testkit, which builds contexts for an app's tests.
 // Without -tags kittest it marks nothing, and a team it is asked to mark
 // stops the program, so that a binary that ships can never attach a team it
 // was not given, and a test run without the tag says what to add.
@@ -13,9 +13,9 @@ import "context"
 // make testing.Testing true (an -X linker flag on testing.testBinary, or a
 // test binary built with go test -c and run as the app). A tag is fixed when
 // the program is compiled, and nothing in a running program can set it.
-func MarkForTest(ctx context.Context, tenant string) context.Context {
-	if tenant == "" {
+func MarkForTest(ctx context.Context, tenant, email string, roles []string) context.Context {
+	if tenant == "" && email == "" && len(roles) == 0 {
 		return ctx
 	}
-	panic("testkit marks a verified team only in a test built with -tags kittest; run go test -tags kittest ./...")
+	panic("testkit marks a verified team and person only in a test built with the kittest tag: run go test -tags kittest ./...")
 }

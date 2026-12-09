@@ -16,7 +16,7 @@ func TestMarkForTestMarksNothingWithoutTheTag(t *testing.T) {
 		t.Fatal("this must run as a test binary")
 	}
 	ctx := context.Background()
-	if got := MarkForTest(ctx, ""); got != ctx {
+	if got := MarkForTest(ctx, "", "", nil); got != ctx {
 		t.Fatal("an empty tenant must leave the context alone")
 	}
 	defer func() {
@@ -24,7 +24,7 @@ func TestMarkForTestMarksNothingWithoutTheTag(t *testing.T) {
 			t.Fatal("marking a team stopped nothing")
 		}
 	}()
-	c := MarkForTest(ctx, "ws-b")
+	c := MarkForTest(ctx, "ws-b", "a@b", nil)
 	if team, ok := Team(c); ok {
 		t.Fatalf("marked the team %q", team)
 	}

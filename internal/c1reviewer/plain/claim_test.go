@@ -22,6 +22,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/router"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
@@ -103,7 +104,7 @@ func TestPlainConditionsIgnoreAnIdentitysTenant(t *testing.T) {
 		}
 		with := *id
 		with.Tenant = "alpha"
-		return gateway.WithIdentity(context.Background(), with)
+		return verified.MarkPerson(gateway.WithIdentity(context.Background(), with), with.Email, with.Roles)
 	})
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		for i := range want {
@@ -146,7 +147,7 @@ func TestPlainJobsSeeNoIdentity(t *testing.T) {
 	})
 	for p, ctx := range map[string]context.Context{
 		"none":   context.Background(),
-		"person": gateway.WithIdentity(context.Background(), gateway.Identity{Email: "ann@example.org", Roles: []string{"user"}}),
+		"person": verified.MarkPerson(gateway.WithIdentity(context.Background(), gateway.Identity{Email: "ann@example.org", Roles: []string{"user"}}), "ann@example.org", []string{"user"}),
 	} {
 		if _, _, err := q.Enqueue(ctx, "work", []byte(p)); err != nil {
 			t.Fatal(err)

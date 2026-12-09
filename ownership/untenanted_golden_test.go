@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "rewrite testdata/untenanted-conditions.golden")
@@ -28,7 +29,7 @@ func untenantedConditions(t *testing.T, tenant string) string {
 		for _, who := range ids {
 			id := who.id
 			id.Tenant = tenant
-			ctx := gateway.WithIdentity(context.Background(), id)
+			ctx := verified.MarkPerson(gateway.WithIdentity(context.Background(), id), id.Email, id.Roles)
 			for _, a := range []Action{Read, Edit} {
 				g, err := p.Check(ctx, tbl, 1, a)
 				cond, args, werr := g.Where(tbl, a)

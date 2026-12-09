@@ -79,3 +79,15 @@ func TestAppWorkflowMutationIsOptInAndReadOnly(t *testing.T) {
 		t.Errorf("the mutation job's permissions are %v; it needs contents: read and nothing more", job.Permissions)
 	}
 }
+
+// The reusable app workflow checks the module cache against go.sum, which is
+// the other half of refusing a vendor directory.
+func TestAppWorkflowVerifiesModules(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/app-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*run:\s*go mod verify\s*$`).Match(b) {
+		t.Fatal("app-ci.yml does not run go mod verify")
+	}
+}

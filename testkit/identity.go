@@ -113,7 +113,8 @@ func (i Identity) Context(ctx context.Context) context.Context {
 	if i.Key == Anonymous {
 		return ctx
 	}
-	return verified.MarkForTest(gateway.WithIdentity(ctx, i.Gateway()), i.Tenant)
+	g := i.Gateway()
+	return verified.MarkForTest(gateway.WithIdentity(ctx, g), i.Tenant, g.Email, g.Roles)
 }
 
 // Identities builds the six fixture identities. userRoles are the roles

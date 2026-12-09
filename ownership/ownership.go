@@ -534,6 +534,12 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 // so it can never match a row stored under a team.
 func identity(ctx context.Context) gateway.Identity {
 	id, _ := gateway.From(ctx)
+	// The person comes from the verified value as well: an identity built
+	// by app code names an address and roles that nothing checked.
+	id.Email, id.Roles = "", nil
+	if email, roles, ok := verified.Person(ctx); ok {
+		id.Email, id.Roles = email, roles
+	}
 	team, ok := verified.Team(ctx)
 	switch {
 	case !ok || !gateway.ValidTenant(team):
