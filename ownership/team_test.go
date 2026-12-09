@@ -530,7 +530,7 @@ func TestNewRequiresTeamsOnlyWhenDeclared(t *testing.T) {
 // checked, so it cannot act as another person in the same team.
 func TestPersonIsTakenFromTheVerifiedValue(t *testing.T) {
 	boss := gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Team: "ws-a"}
-	ctx := verified.MarkPerson(verified.Mark(context.Background(), "ws-a"), "ann@example.org", []string{"user"})
+	ctx := verified.MarkPerson(verified.Mark(context.Background(), "ws-a"), "ann@example.org", "", []string{"user"})
 	got := identity(gateway.WithIdentity(ctx, boss))
 	if got.Email != "ann@example.org" || strings.Join(got.Roles, ",") != "user" {
 		t.Fatalf("a swapped identity acted as %q with %v", got.Email, got.Roles)

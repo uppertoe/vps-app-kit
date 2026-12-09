@@ -47,7 +47,7 @@ func ctxFor(id *gateway.Identity) context.Context {
 	if id == nil {
 		return context.Background()
 	}
-	return verified.MarkPerson(gateway.WithIdentity(context.Background(), *id), id.Email, id.Roles)
+	return verified.MarkPerson(gateway.WithIdentity(context.Background(), *id), id.Email, id.Card, id.Roles)
 }
 
 func plainPolicy(t *testing.T) *ownership.Policy {

@@ -550,6 +550,10 @@ var (
 	// decoration a line may carry.
 	goTestStartRe = regexp.MustCompile(`^[\s@+-]*(?:-?\s*run:\s*)?go\s+test\b`)
 	cmdSplitRe    = regexp.MustCompile(`&&|\|\||;|\|`)
+	// go test with -o writes the test binary to a file, and with -exec hands
+	// it to another program, either of which can run a kittest binary as the
+	// app. They are refused on a go test command that carries the tag.
+	goTestBinaryRe = regexp.MustCompile(`\s--?(?:o|exec)(?:[=\s]|$)`)
 	// A linker flag that sets a variable of package testing, whatever way
 	// it is spelled: it can make testing.Testing report true in a program
 	// that is not a test.
@@ -587,8 +591,9 @@ const kittestMsg = "the word kittest belongs only on a go test command, which is
 // kittestFindings refuses the kittest build tag anywhere a program that ships
 // could be built with it. In a strict file (the Dockerfile, .goreleaser
 // files, go.env) the word may not appear at all, whatever variable or quoting
-// carries it. In any other file it may appear only in a go test command, and
-// never alongside GOFLAGS, which every go command reads.
+// carries it. In any other file it may appear only in a go test command that
+// runs the tests, without -o or -exec, which keep or hand on the test binary,
+// and never alongside GOFLAGS, which every go command reads.
 func kittestFindings(file, rule, text string, strict bool) []finding {
 	text = joinContinuations(text)
 	if !strings.Contains(strings.ToLower(text), "kittest") {
@@ -603,7 +608,10 @@ func kittestFindings(file, rule, text string, strict bool) []finding {
 			continue
 		}
 		for _, seg := range cmdSplitRe.Split(line, -1) {
-			if strings.Contains(strings.ToLower(seg), "kittest") && !goTestStartRe.MatchString(seg) {
+			if !strings.Contains(strings.ToLower(seg), "kittest") {
+				continue
+			}
+			if !goTestStartRe.MatchString(seg) || goTestBinaryRe.MatchString(seg) {
 				return bad
 			}
 		}

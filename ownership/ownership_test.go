@@ -118,7 +118,7 @@ var (
 )
 
 func as(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Card, id.Roles)
 }
 
 // Record 1 is the owner's, record 2 the peer's, and record 99 does not exist.
@@ -442,5 +442,30 @@ func TestNewRefusesUnsafeNames(t *testing.T) {
 	m := &manifest.Manifest{Records: []manifest.Record{{Table: `drafts" --`, Label: "x", Owner: "author_email", Read: "private", Change: "private"}}}
 	if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "plain lower-case") {
 		t.Fatalf("New accepted an unsafe table name: %v", err)
+	}
+}
+
+// Whether a request is a break-glass card's comes from the verified person,
+// as the address and roles do, and never from the Card label of an identity
+// that app code built with gateway.WithIdentity. A forged label makes no
+// card, and a card the router verified is a card whatever the identity says.
+func TestTheCardIsTheVerifiedOne(t *testing.T) {
+	p, _ := setup(t)
+	forgedCard := verified.MarkPerson(gateway.WithIdentity(context.Background(), wardCard), "", "", []string{"ward"})
+	if g := identity(forgedCard); g.IsCard() {
+		t.Errorf("an identity labelled %q became a card with nothing verified", g.Card)
+	}
+	if _, err := p.Check(forgedCard, "wardlist", 1, Read); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a card label that nothing verified read the ward list: %v", err)
+	}
+	hiddenCard := verified.MarkPerson(gateway.WithIdentity(context.Background(), gateway.Identity{Roles: []string{"ward"}}), "", "Ward 3", []string{"ward"})
+	if g := identity(hiddenCard); g.Card != "Ward 3" {
+		t.Errorf("the verified card was lost: %+v", g)
+	}
+	if _, err := p.Check(hiddenCard, "wardlist", 1, Read); err != nil {
+		t.Errorf("a verified card could not read the ward list: %v", err)
+	}
+	if _, err := p.Check(as(wardCard), "wardlist", 1, Read); err != nil {
+		t.Errorf("the ward card through the usual context: %v", err)
 	}
 }

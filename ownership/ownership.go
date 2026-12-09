@@ -538,10 +538,12 @@ func (p *Policy) widened(ctx context.Context, t table, used, held cond, where st
 func identity(ctx context.Context) gateway.Identity {
 	id, _ := gateway.From(ctx)
 	// The person comes from the verified value as well: an identity built
-	// by app code names an address and roles that nothing checked.
-	id.Email, id.Roles = "", nil
-	if email, roles, ok := verified.Person(ctx); ok {
-		id.Email, id.Roles = email, roles
+	// by app code names an address, a card and roles that nothing checked.
+	// The card matters most to holds, which treats a break-glass card's one
+	// role differently from a person's.
+	id.Email, id.Card, id.Roles = "", "", nil
+	if email, card, roles, ok := verified.Person(ctx); ok {
+		id.Email, id.Card, id.Roles = email, card, roles
 	}
 	team, ok := verified.Team(ctx)
 	switch {

@@ -39,19 +39,22 @@ func Team(ctx context.Context) (team string, ok bool) {
 type personKey struct{}
 
 type person struct {
-	email string
-	roles []string
+	email, card string
+	roles       []string
 }
 
 // MarkPerson returns ctx carrying the person the router verified: the
-// signed-in address and the roles held.
-func MarkPerson(ctx context.Context, email string, roles []string) context.Context {
-	return context.WithValue(ctx, personKey{}, person{email, append([]string(nil), roles...)})
+// signed-in address, the label of the break-glass card whose session made the
+// request (which names no address, so one of the two is empty), and the roles
+// held. The card is verified with the person because a card changes how a
+// role counts: it holds one role and never passes on a person's role.
+func MarkPerson(ctx context.Context, email, card string, roles []string) context.Context {
+	return context.WithValue(ctx, personKey{}, person{email, card, append([]string(nil), roles...)})
 }
 
-// Person returns the verified address and roles. ok is false when nothing
-// verified a person was attached.
-func Person(ctx context.Context) (email string, roles []string, ok bool) {
+// Person returns the verified address, card label and roles. ok is false
+// when nothing verified a person was attached.
+func Person(ctx context.Context) (email, card string, roles []string, ok bool) {
 	p, ok := ctx.Value(personKey{}).(person)
-	return p.email, append([]string(nil), p.roles...), ok
+	return p.email, p.card, append([]string(nil), p.roles...), ok
 }

@@ -132,7 +132,7 @@ func (i Identity) Context(ctx context.Context) context.Context {
 		return ctx
 	}
 	g := i.Gateway()
-	return verified.MarkForTest(gateway.WithIdentity(ctx, g), g.Team, g.Email, g.Roles)
+	return verified.MarkForTest(gateway.WithIdentity(ctx, g), g.Team, g.Email, g.Card, g.Roles)
 }
 
 // Identities builds the six fixture identities. userRoles are the roles

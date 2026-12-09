@@ -29,7 +29,7 @@ func teamlessConditions(t *testing.T, team string) string {
 		for _, who := range ids {
 			id := who.id
 			id.Team = team
-			ctx := verified.MarkPerson(gateway.WithIdentity(context.Background(), id), id.Email, id.Roles)
+			ctx := verified.MarkPerson(gateway.WithIdentity(context.Background(), id), id.Email, id.Card, id.Roles)
 			for _, a := range []Action{Read, Edit} {
 				g, err := p.Check(ctx, tbl, 1, a)
 				cond, args, werr := g.Where(tbl, a)

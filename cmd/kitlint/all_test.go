@@ -348,6 +348,31 @@ func TestKittestRefusedWhereAProgramIsBuilt(t *testing.T) {
 			t.Fatalf("not refused:\n%s", rules(fs))
 		})
 	}
+	for name, c := range map[string]struct{ file, body, rule string }{
+		"Makefile go test -o":            {"Makefile", "test:\n\tgo test -tags kittest -o app ./...\n", "makefile"},
+		"Makefile go test -o=":           {"Makefile", "test:\n\tgo test -tags=kittest -o=app ./...\n", "makefile"},
+		"Makefile go test -exec":         {"Makefile", "test:\n\tgo test -tags kittest -exec ./runner ./...\n", "makefile"},
+		"Makefile go test --exec":        {"Makefile", "test:\n\tgo test --tags=kittest --exec=./runner ./...\n", "makefile"},
+		"Makefile -o after other flags":  {"Makefile", "test:\n\tgo test -race -count=1 -tags kittest -cover -o app ./...\n", "makefile"},
+		"workflow go test -o":            {".github/workflows/ci.yml", wf("      - run: go test -tags kittest -o app ./...\n"), "workflow"},
+		"workflow go test -exec":         {".github/workflows/ci.yml", wf("      - run: go test -tags kittest -exec ./runner ./...\n"), "workflow"},
+		"workflow go test -o, continued": {".github/workflows/ci.yml", wf("      - run: |\n          go test -tags kittest \\\n            -o app ./...\n"), "workflow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, c.file, c.body)
+			fs := checkMakefile(root, demo())
+			if c.rule == "workflow" {
+				fs = checkWorkflows(root, demo())
+			}
+			for _, f := range fs {
+				if f.rule == c.rule && strings.Contains(f.msg, "kittest") {
+					return
+				}
+			}
+			t.Fatalf("not refused:\n%s", rules(fs))
+		})
+	}
 	root := t.TempDir()
 	write(t, root, "Makefile", "test:\n\tgo test -race -tags kittest ./...\n")
 	write(t, root, ".github/workflows/ci.yml", wf("      - run: go test -tags kittest ./...\n"))
