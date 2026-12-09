@@ -23,6 +23,13 @@ var ErrTeamContext = errors.New("ownership: EnqueueEachTeam fans out across team
 // gets no read that spans teams. A key given with jobs.Key is kept apart for
 // each team by the queue. It returns how many jobs it queued.
 //
+// The handler acts as that team and as no person: its context holds no
+// address and no role, so the rules private, managed and role refuse inside
+// it, and Check and Visible find only public records, records flagged for
+// sharing by a read flag, and the baseline. It
+// reads and changes the team's other records through an Unrestricted value,
+// with ScopeIn, GrantIn and CreateForTeam given Job.Team.
+//
 // It refuses, with ErrTeamContext, a context that carries a verified team,
 // so only scheduled work, or work that names no team, can fan out: a request
 // or a job of one team cannot start work in every other. A team that has no

@@ -304,7 +304,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			rt.opts.Deny(w, r, http.StatusForbidden)
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Roles)))
+		h.ServeHTTP(w, r.WithContext(verified.MarkPerson(verified.Mark(gateway.WithIdentity(r.Context(), id), id.Team), id.Email, id.Card, id.Roles)))
 	})
 }
 

@@ -104,7 +104,7 @@ func TestPlainConditionsIgnoreAnIdentitysTeam(t *testing.T) {
 		}
 		with := *id
 		with.Team = "alpha"
-		return verified.MarkPerson(gateway.WithIdentity(context.Background(), with), with.Email, with.Roles)
+		return verified.MarkPerson(gateway.WithIdentity(context.Background(), with), with.Email, with.Card, with.Roles)
 	})
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		for i := range want {
@@ -147,7 +147,7 @@ func TestPlainJobsSeeNoIdentity(t *testing.T) {
 	})
 	for p, ctx := range map[string]context.Context{
 		"none":   context.Background(),
-		"person": verified.MarkPerson(gateway.WithIdentity(context.Background(), gateway.Identity{Email: "ann@example.org", Roles: []string{"user"}}), "ann@example.org", []string{"user"}),
+		"person": verified.MarkPerson(gateway.WithIdentity(context.Background(), gateway.Identity{Email: "ann@example.org", Roles: []string{"user"}}), "ann@example.org", "", []string{"user"}),
 	} {
 		if _, _, err := q.Enqueue(ctx, "work", []byte(p)); err != nil {
 			t.Fatal(err)

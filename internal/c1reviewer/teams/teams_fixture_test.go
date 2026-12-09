@@ -51,7 +51,7 @@ type reader struct {
 }
 
 func as(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Card, id.Roles)
 }
 
 // readers is every reader the cross-team tests try, the visitor with no

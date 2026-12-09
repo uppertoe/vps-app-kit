@@ -348,9 +348,47 @@ func TestKittestRefusedWhereAProgramIsBuilt(t *testing.T) {
 			t.Fatalf("not refused:\n%s", rules(fs))
 		})
 	}
+	for name, c := range map[string]struct{ file, body, rule string }{
+		"Makefile go test -o":            {"Makefile", "test:\n\tgo test -tags kittest -o app ./...\n", "makefile"},
+		"Makefile go test -o=":           {"Makefile", "test:\n\tgo test -tags=kittest -o=app ./...\n", "makefile"},
+		"Makefile go test -exec":         {"Makefile", "test:\n\tgo test -tags kittest -exec ./runner ./...\n", "makefile"},
+		"Makefile go test --exec":        {"Makefile", "test:\n\tgo test --tags=kittest --exec=./runner ./...\n", "makefile"},
+		"Makefile -o after other flags":  {"Makefile", "test:\n\tgo test -race -count=1 -tags kittest -cover -o app ./...\n", "makefile"},
+		"workflow go test -o":            {".github/workflows/ci.yml", wf("      - run: go test -tags kittest -o app ./...\n"), "workflow"},
+		"workflow go test -exec":         {".github/workflows/ci.yml", wf("      - run: go test -tags kittest -exec ./runner ./...\n"), "workflow"},
+		"Makefile quoted -o":             {"Makefile", "test:\n\tgo test -tags kittest \"-o\" bin ./...\n", "makefile"},
+		"Makefile single-quoted -o":      {"Makefile", "test:\n\tgo test -tags kittest '-o' bin ./...\n", "makefile"},
+		"Makefile quoted -o=bin":         {"Makefile", "test:\n\tgo test -tags kittest \"-o=bin\" ./...\n", "makefile"},
+		"Makefile quoted -exec=sh":       {"Makefile", "test:\n\tgo test -tags kittest '-exec=sh' ./...\n", "makefile"},
+		"Makefile -o with quoted value":  {"Makefile", "test:\n\tgo test -tags kittest -o\"bin\" ./...\n", "makefile"},
+		"Makefile -toolexec":             {"Makefile", "test:\n\tgo test -tags kittest -toolexec ./wrap ./...\n", "makefile"},
+		"Makefile -toolexec=":            {"Makefile", "test:\n\tgo test -tags kittest -toolexec=./wrap ./...\n", "makefile"},
+		"Makefile --toolexec quoted":     {"Makefile", "test:\n\tgo test -tags kittest \"--toolexec=./wrap\" ./...\n", "makefile"},
+		"workflow go test -o, continued": {".github/workflows/ci.yml", wf("      - run: |\n          go test -tags kittest \\\n            -o app ./...\n"), "workflow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, c.file, c.body)
+			fs := checkMakefile(root, demo())
+			if c.rule == "workflow" {
+				fs = checkWorkflows(root, demo())
+			}
+			for _, f := range fs {
+				if f.rule == c.rule && strings.Contains(f.msg, "kittest") {
+					return
+				}
+			}
+			t.Fatalf("not refused:\n%s", rules(fs))
+		})
+	}
 	root := t.TempDir()
 	write(t, root, "Makefile", "test:\n\tgo test -race -tags kittest ./...\n")
 	write(t, root, ".github/workflows/ci.yml", wf("      - run: go test -tags kittest ./...\n"))
+	write(t, root, "Makefile", "test:\n\tgo test -race -tags kittest -run \"TestX -o y\" -overlay o.json -outputdir out ./...\n")
+	if fs := checkMakefile(root, demo()); len(fs) != 0 {
+		t.Fatalf("a quoted argument or -overlay flagged:\n%s", rules(fs))
+	}
+	write(t, root, "Makefile", "test:\n\tgo test -race -tags kittest ./...\n")
 	if fs := append(checkMakefile(root, demo()), checkWorkflows(root, demo())...); len(fs) != 0 {
 		t.Fatalf("go test -tags kittest flagged:\n%s", rules(fs))
 	}

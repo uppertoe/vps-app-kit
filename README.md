@@ -978,6 +978,21 @@ separator (`\x1f`). In every app, team-scoped or not, `jobs.New` adds a
 nullable column, still named `tenant`, to an existing `kit_jobs` table; an older release
 sharing the database during a deploy is unaffected.
 
+A job's handler runs with its team and with no person, whether `Enqueue` or
+`EnqueueEachTeam` queued it: the context names no address and holds no
+role. Every rule that names a person or a role, `private`, `managed:` and
+`role:`, therefore refuses inside the handler, and `Check` and `Visible` find
+only the records whose read mode is `public`, the records flagged for
+sharing by a read flag, and the team's shared baseline.
+Work that has to read or change other records for the team goes through an
+`Unrestricted` value, declared once at start-up with a reason that the records
+page publishes. Use `ScopeIn(job.Team)` to read or count the team's records,
+`GrantIn(id, ownership.Edit, job.Team)` to change one, and
+`CreateForTeam(owner, job.Team)` to add one for a person the app already
+knows. The queue never carries the person who enqueued the job, so a job
+that needs one person's records finds them from an identifier in its payload,
+with `ScopeIn`.
+
 `testkit.Keys` now lists seven identities, the administrator in another
 team (`testkit.Outsider`) among them; code that loops over it sees the
 outsider too.

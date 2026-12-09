@@ -587,8 +587,9 @@ const kittestMsg = "the word kittest belongs only on a go test command, which is
 // kittestFindings refuses the kittest build tag anywhere a program that ships
 // could be built with it. In a strict file (the Dockerfile, .goreleaser
 // files, go.env) the word may not appear at all, whatever variable or quoting
-// carries it. In any other file it may appear only in a go test command, and
-// never alongside GOFLAGS, which every go command reads.
+// carries it. In any other file it may appear only in a go test command that
+// runs the tests, without -o or -exec, which keep or hand on the test binary,
+// and never alongside GOFLAGS, which every go command reads.
 func kittestFindings(file, rule, text string, strict bool) []finding {
 	text = joinContinuations(text)
 	if !strings.Contains(strings.ToLower(text), "kittest") {
@@ -603,12 +604,72 @@ func kittestFindings(file, rule, text string, strict bool) []finding {
 			continue
 		}
 		for _, seg := range cmdSplitRe.Split(line, -1) {
-			if strings.Contains(strings.ToLower(seg), "kittest") && !goTestStartRe.MatchString(seg) {
+			if !strings.Contains(strings.ToLower(seg), "kittest") {
+				continue
+			}
+			if !goTestStartRe.MatchString(seg) || keepsTestBinary(seg) {
 				return bad
 			}
 		}
 	}
 	return nil
+}
+
+// shellWords splits a command as a shell does for this purpose: white space
+// separates words outside quotes, a quoted part joins the word it is in, and
+// the quotes themselves are dropped, so "-o" bin, '-o=bin' and -o"bin" each
+// give a word that begins -o.
+func shellWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	in := false
+	var quote rune
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case r == ' ' || r == '\t':
+			if in {
+				words = append(words, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if in {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+// keepsTestBinary reports whether a go test command has -o, which writes the
+// test binary to a file, or -exec or -toolexec, which hand a program to
+// another, any of which can run a kittest binary as the app. The flag may
+// take one or two dashes, quotes, and = or a following word; a word that
+// merely begins with one of them is refused too, since the go command would
+// not accept it as another flag.
+func keepsTestBinary(cmd string) bool {
+	for _, w := range shellWords(cmd) {
+		f := strings.TrimLeft(w, "-")
+		if f == w || strings.HasPrefix(f, "overlay") || strings.HasPrefix(f, "outputdir") {
+			continue
+		}
+		for _, name := range []string{"o", "exec", "toolexec"} {
+			if strings.HasPrefix(f, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkGoVendor refuses a vendor directory at the module root. The lint walk

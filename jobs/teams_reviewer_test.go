@@ -68,7 +68,7 @@ func rvWait(t *testing.T, what string, cond func() bool) {
 }
 
 func rvAs(id gateway.Identity) context.Context {
-	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Roles)
+	return verified.MarkPerson(verified.Mark(gateway.WithIdentity(context.Background(), id), id.Team), id.Email, id.Card, id.Roles)
 }
 
 // seen records the identity each job ran with, by its payload.
