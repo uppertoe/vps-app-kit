@@ -218,6 +218,7 @@ func TestVisibleUnderReplayedGrant(t *testing.T) {
 
 // Only a Check grant (Read or Edit) on the child's own parent counts.
 func TestVisibleUnderRefusesOtherGrants(t *testing.T) {
+	resetRegistry(t)
 	p, _ := underSetup(t)
 	ctx := as(adminA)
 	every := Unrestricted("requests", "The reviewer's test of VisibleUnder refusing an Unrestricted grant")
