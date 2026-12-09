@@ -22,6 +22,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -113,6 +114,8 @@ type Router struct {
 	// sealed is set by the first request; registering a route after that
 	// panics. Atomic, because requests are served concurrently.
 	sealed atomic.Bool
+	// teamless makes the refusal for a teamless app log once.
+	teamless sync.Once
 	// shed bounds the requests answered at once; nil when switched off.
 	shed *shedder
 	// assert checks the signed identity assertion; its mode may be off.
@@ -162,6 +165,14 @@ func New(opts Options) *Router {
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if !gateway.TeamsRequired() && gateway.SendsTeams() {
+			// The server says the gateway signs team claims, and no manifest
+			// declared teams: fail the health check, so that a deploy keeps
+			// the previous release. ownership.New refuses at start-up for an
+			// app that calls it; this is the backstop for one that does not.
+			http.Error(w, "the server sends team claims and app.yaml declares no teams", http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	if gateway.DevHandler != nil {
@@ -271,6 +282,22 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 		// ownership.New records with gateway.RequireTeams; there is no
 		// option to forget. The dev stand-in carries its own team.
 		teamScoped := gateway.TeamsRequired()
+		if !teamScoped && gateway.SendsTeams() {
+			// The server says its gateway signs a team claim for this app,
+			// yet no manifest declared teams, so every team's records would
+			// be served alike. The router is built before ownership.New
+			// has run, so the refusal comes with the first gated request;
+			// ownership.New refuses at start-up for an app that calls it.
+			rt.teamless.Do(func() {
+				lg := rt.opts.Log
+				if lg == nil {
+					lg = slog.Default()
+				}
+				lg.Error("router: " + gateway.EnvSendsTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every gated request is refused. Add a teams: section and a team: column to each table under records, or remove the setting from the app's settings on the server")
+			})
+			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
+			return
+		}
 		if !id.Dev || !teamScoped {
 			id.Team = ""
 		}

@@ -145,7 +145,7 @@ jobs:
               echo "app.yaml declares teams, so the app starts only with a key set, and $keys is missing. Restore it from the template (uppertoe/vps-app-template, testdata/dev-signing-keys.pub)." >&2
               exit 1
             fi
-            teams=(-e GATEWAY_SENDS_TENANT=true -e GATEWAY_ASSERTION=enforce
+            teams=(-e GATEWAY_SENDS_TEAM=true -e GATEWAY_ASSERTION=enforce
               -e GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
               -v "$PWD/$keys:/etc/vps-auth/signing-keys.pub:ro")
           fi

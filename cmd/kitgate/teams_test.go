@@ -6,7 +6,7 @@ package main
 //
 //   - a team-scoped app with -assertion other than enforce is refused, clearly
 //     and before any stack is started;
-//   - a team-scoped app is started with GATEWAY_SENDS_TENANT=true, and an app
+//   - a team-scoped app is started with GATEWAY_SENDS_TEAM=true, and an app
 //     without teams is started exactly as before.
 //
 // kitgate learns of teams from the app's manifest (-manifest, app.yaml by
@@ -215,7 +215,7 @@ func appService(compose string) string {
 	return rest
 }
 
-// A team-scoped app is started with GATEWAY_SENDS_TENANT=true and enforce.
+// A team-scoped app is started with GATEWAY_SENDS_TEAM=true and enforce.
 func TestKitgateStartsTeamScopedAppWithTheSetting(t *testing.T) {
 	r := runKitgate(t, teamsAppYAML)
 	needStack(t, r)
@@ -223,7 +223,7 @@ func TestKitgateStartsTeamScopedAppWithTheSetting(t *testing.T) {
 	if app == "" {
 		t.Fatalf("no starterapp service in the compose file:\n%s", r.compose)
 	}
-	for _, want := range []string{"GATEWAY_SENDS_TENANT=true", "GATEWAY_ASSERTION=enforce"} {
+	for _, want := range []string{"GATEWAY_SENDS_TEAM=true", "GATEWAY_ASSERTION=enforce"} {
 		if !strings.Contains(app, want) {
 			t.Errorf("the app service lacks %s:\n%s", want, app)
 		}
@@ -234,7 +234,7 @@ func TestKitgateStartsTeamScopedAppWithTheSetting(t *testing.T) {
 func TestKitgateStartsPlainAppWithoutTheSetting(t *testing.T) {
 	r := runKitgate(t, plainAppYAML)
 	needStack(t, r)
-	if strings.Contains(r.compose, "GATEWAY_SENDS_TENANT") {
-		t.Errorf("an app without teams was given GATEWAY_SENDS_TENANT:\n%s", appService(r.compose))
+	if strings.Contains(r.compose, "GATEWAY_SENDS_TEAM") {
+		t.Errorf("an app without teams was given GATEWAY_SENDS_TEAM:\n%s", appService(r.compose))
 	}
 }

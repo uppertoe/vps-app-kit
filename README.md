@@ -1024,8 +1024,23 @@ no team, and so reach only baselines. `Seed` must handle every baseline
 table. kitmutate's `-ops` adds a `team`
 run that switches off only the team condition.
 
+The refusal runs the other way too. An app that declares no teams refuses to
+start (`ownership.ErrTeamsUndeclared`) when the server sets
+`GATEWAY_SENDS_TEAM=true`, because with no teams declared a rule such as
+`managed:admin` would cover every team's records. The message names what to
+add: a `teams:` section, a `team:` column on each table under `records`, and the
+migration. Machine sets the setting only for an app whose snippet carries the
+team marker, so an app that keeps no teams never has it; if one does, remove
+the setting from the app's settings on the server. The router backstops this for an app that never calls `ownership.New`: its
+`/healthz` answers 503, so a deploy keeps the previous release, and every gated
+request answers 503, when the setting is true and no manifest declared teams.
+The setting is `GATEWAY_SENDS_TEAM`; the older `GATEWAY_SENDS_TENANT` is read as
+well until v0.30.0, and either at `true` turns teams on. Tests see what a server
+would: `testkit.SignedIdentity` sets the setting only when the app's `app.yaml`
+declares teams, so plain `go test` of an app without teams is unaffected.
+
 An app that declares teams refuses to start unless the server sets
-`GATEWAY_SENDS_TENANT=true`, which means that the gateway signs a team
+`GATEWAY_SENDS_TEAM=true`, which means that the gateway signs a team
 claim for this app, and `GATEWAY_ASSERTION=enforce`. Tests need both too;
 `testkit.SignedIdentity` sets them, so call it before `ownership.New`. The
 team column must be declared `TEXT` with the default collation: `COLLATE
@@ -1754,7 +1769,7 @@ repository. It runs the checks below.
 | Job | Checks | When |
 |---|---|---|
 | `checks` | Formatting, vet, the tests under the race detector, staticcheck, govulncheck, `kitlint all` (run at the version the workflow names, not the app's chosen kit version) and gitleaks | Every push and pull request |
-| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. An app that declares teams runs with `GATEWAY_SENDS_TENANT=true` and, in the probe, the app's `testdata/dev-signing-keys.pub` | Every push and pull request |
+| `container` | Builds the image, confirms it holds no dev stand-in, runs it locked down, probes every gated route with forged headers, then runs `kitgate` (at the same version the workflow names): every route must admit exactly the people its level names, and refusals must come from the gateway itself. The gateway signs every identity and the app runs with `GATEWAY_ASSERTION=enforce`; kitgate then goes round Caddy to the app's container and checks that it refuses forged identities. An app that declares teams runs with `GATEWAY_SENDS_TEAM=true` and, in the probe, the app's `testdata/dev-signing-keys.pub` | Every push and pull request |
 | `publish` | Refuses to publish while any `provisional: HARD:` line remains (see the provisional decisions above). Otherwise pushes the image tagged `main` (which the server pins by digest, and Renovate moves) and `sha-<commit>`, with the app's declaration as the label `org.vps-app-kit.declaration` (read back from the registry and compared with `deploy/declaration.json`), an SBOM, and a signed build provenance attestation when the repository is public (GitHub does not sign it for private repositories on most plans). With the secret `RENOVATE_DISPATCH_TOKEN` passed in, it then asks the fleet's Renovate runner for a servers pass, so the servers that run the app pick up the image in minutes; a refused request is a warning, never a failed build | Pushes to the default branch only |
 | `mutation` (only with the input `mutation-on-access-changes: true`) | `kitmutate`, as below, when the pull request changes `app.yaml`, `design-docs/access-matrix.md`, anything under `internal/store/`, or a Go line that names package `ownership` or package `access` | Pull requests only |
 | `app-mutation.yml` (a second workflow) | `kitmutate`: the app's tests run once per table declared under `records`, with the checks on that table switched off, and each run must fail the access matrix. A further run switches off the signature check on the signed identity assertion, and a matrix run with `testkit.SignedIdentity` must fail it too. With the input `ops: true`, they also run once for each operation on each table (read, list, edit, create and role, and for a child table its link to its parent). A check that the route's guard already covers is reported as guarded and passes. A child table's check that only matters over the whole table, on a list read through `VisibleUnder` under a parent the matrix's run of the parent's own check catches, is reported as guarded by parent and passes | Weekly and on each release, from the app's own `mutation.yml` |

@@ -69,8 +69,8 @@ func TestIdentityTenantFieldFollowsTeam(t *testing.T) {
 }
 
 func TestTheOldOwnershipJobsMailAndPackageNamesAreTheNewOnes(t *testing.T) {
-	if ownership.SettingTenant != ownership.SettingTeam || ownership.SettingTeam != "GATEWAY_SENDS_TENANT" {
-		t.Error("SettingTenant differs from SettingTeam, which names the server's setting")
+	if ownership.SettingTenant != "GATEWAY_SENDS_TENANT" || ownership.SettingTeam != "GATEWAY_SENDS_TEAM" {
+		t.Error("SettingTenant and SettingTeam do not name the old and the new setting")
 	}
 	if ownership.ErrNoTenant != ownership.ErrNoTeam || ownership.ErrNotTenanted != ownership.ErrNotTeamScoped {
 		t.Error("an old error is not its replacement")

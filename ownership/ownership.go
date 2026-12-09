@@ -157,16 +157,37 @@ type Policy struct {
 // unverified request would name no team at all, or one nobody signed.
 // A forgotten change on the server is therefore a refused start rather than
 // an open one. Tests need both too: testkit.SignedIdentity sets them.
-const SettingTeam = "GATEWAY_SENDS_TENANT"
+//
+// The setting was GATEWAY_SENDS_TENANT before the rename. // retired-term-ok: deprecated alias, removed in v0.30.0
+// Either name at "true" turns teams on, until v0.30.0.
+const SettingTeam = gateway.EnvSendsTeam
 
 // teamsSettings refuses to start an app that declares teams unless the
 // server confirms both settings.
 func teamsSettings() error {
-	if os.Getenv(SettingTeam) != "true" {
+	if !gateway.SendsTeams() {
 		return fmt.Errorf("ownership: app.yaml declares teams, so the app starts only once the server confirms that its gateway signs a team claim for this app; then set %s=true", SettingTeam)
 	}
 	if mode, err := gateway.ParseAssertionMode(os.Getenv(gateway.EnvAssertion)); err != nil || mode != gateway.AssertionEnforce {
 		return fmt.Errorf("ownership: app.yaml declares teams, and the team comes only from the verified assertion, so the app starts only with %s=enforce", gateway.EnvAssertion)
+	}
+	return nil
+}
+
+// ErrTeamsUndeclared means the server says that its gateway signs a team
+// claim for this app, and app.yaml declares no teams. Such an app would serve
+// every team's records alike, so it does not start.
+var ErrTeamsUndeclared = errors.New("ownership: " + SettingTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every team's records would be served alike. Add a teams: section to app.yaml, give each table in records: a team: column, and add the column in a migration; or, if this app keeps no teams, remove " + SettingTeam + " from the app's settings on the server")
+
+// noTeamsSetting refuses to start an app that declares no teams on a server
+// that says its gateway signs team claims for the app. Machine sets the
+// setting for an app only when the app's snippet carries the team marker, so
+// an app that legitimately keeps no teams never has it. testkit's signer sets
+// it only when the app's app.yaml declares teams, so a test sees what the
+// server would.
+func noTeamsSetting() error {
+	if gateway.SendsTeams() {
+		return ErrTeamsUndeclared
 	}
 	return nil
 }
@@ -187,6 +208,8 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if err := teamsSettings(); err != nil {
 			return nil, err
 		}
+	} else if err := noTeamsSetting(); err != nil {
+		return nil, err
 	}
 	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
 	for _, r := range m.Roles {

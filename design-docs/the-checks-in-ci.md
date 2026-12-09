@@ -169,7 +169,7 @@ the check is tested on its headers alone, and kitgate says so.
 
 An app that keeps its records apart for each team starts only with the
 gateway's team setting and in enforce mode, so kitgate starts it with
-`GATEWAY_SENDS_TENANT=true` and refuses any other `-assertion`. The standard
+`GATEWAY_SENDS_TEAM=true` and refuses any other `-assertion`. The standard
 gateway signs no team claim, so every person kitgate signs in through Caddy
 is in no team. The route levels do not depend on the team, so they
 are checked that way. Going round Caddy, kitgate also sends a token with a

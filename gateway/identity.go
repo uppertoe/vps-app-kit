@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -270,6 +271,23 @@ func (id Identity) AtDomain(domains ...string) bool {
 // teams records that the app declares teams. It is set once and never
 // cleared.
 var teams atomic.Bool
+
+// EnvSendsTeam names the server setting that says the server's gateway signs
+// a team claim for this app. Machine sets it, to "true", for an app whose
+// snippet carries the team marker.
+const EnvSendsTeam = "GATEWAY_SENDS_TEAM"
+
+// EnvSendsTenant is the setting's name before the rename, read as well as
+// EnvSendsTeam. // retired-term-ok: deprecated alias, removed in v0.30.0
+//
+// Deprecated: use EnvSendsTeam. Removed in v0.30.0.
+const EnvSendsTenant = "GATEWAY_SENDS_TENANT" // retired-term-ok: deprecated alias, removed in v0.30.0
+
+// SendsTeams reports whether the server says its gateway signs a team claim
+// for this app: either name of the setting holds exactly "true".
+func SendsTeams() bool {
+	return os.Getenv(EnvSendsTeam) == "true" || os.Getenv(EnvSendsTenant) == "true" // retired-term-ok: deprecated alias, removed in v0.30.0
+}
 
 // RequireTeams records that the app declares teams, so that the router
 // takes the team from the verified assertion's team claim on every gated

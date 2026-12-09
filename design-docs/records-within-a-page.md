@@ -150,7 +150,7 @@ teams, so the app has nothing to set by hand and every other app is
 unaffected by it. A person whose assertion carries no team reaches no
 team's records, and a claim that is not a team identifier is refused.
 An app that declares teams refuses to start until the server confirms,
-with the setting `GATEWAY_SENDS_TENANT=true`, that its gateway signs a
+with the setting `GATEWAY_SENDS_TEAM=true`, that its gateway signs a
 team claim for this app, and until it enforces the signed assertion with
 `GATEWAY_ASSERTION=enforce`.
 
