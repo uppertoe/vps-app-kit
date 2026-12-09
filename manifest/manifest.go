@@ -35,10 +35,18 @@ type Manifest struct {
 	Name string `yaml:"name"`
 	// Title is the app's name as people see it.
 	Title string `yaml:"title"`
+	// Site says whether the app has a website. It defaults to true, and
+	// false declares an app that receives no requests from the network,
+	// such as one that runs only scheduled work. Such an app has no
+	// subdomain, port, webhooks, roles, card pages or members, and the
+	// server gives it no route. Use HasSite to read it.
+	Site *bool `yaml:"site"`
 	// Subdomain is the first label of the site address; the generated
-	// snippet serves <subdomain>.{$DOMAIN}.
+	// snippet serves <subdomain>.{$DOMAIN}. It is required with a site and
+	// refused without one.
 	Subdomain string `yaml:"subdomain"`
-	// Port the container listens on. Default 8080.
+	// Port the container listens on. Default 8080 with a site; refused
+	// without one.
 	Port int `yaml:"port"`
 	// DataClass is none, personal or health.
 	DataClass DataClass `yaml:"data_class"`
@@ -388,7 +396,7 @@ func Parse(b []byte) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("app.yaml: %w", err)
 	}
-	if m.Port == 0 {
+	if m.Port == 0 && m.HasSite() {
 		m.Port = 8080
 	}
 	// yaml.v3 drops a null item from a []string, so events: [x, ~] would
@@ -423,8 +431,25 @@ func (m *Manifest) validate() error {
 	if !nameRe.MatchString(m.Name) {
 		bad("name %q must be lower-case letters, digits and hyphens", m.Name)
 	}
-	if !nameRe.MatchString(m.Subdomain) {
-		bad("subdomain %q must be one lower-case label", m.Subdomain)
+	if m.HasSite() {
+		if !nameRe.MatchString(m.Subdomain) {
+			bad("subdomain %q must be one lower-case label", m.Subdomain)
+		}
+	} else {
+		if m.Subdomain != "" {
+			bad("subdomain must be left out when site is false, because the app has no website")
+		}
+		if m.Port != 0 {
+			bad("port must be left out when site is false, because the app listens for nobody")
+		}
+		for _, c := range []struct {
+			what string
+			n    int
+		}{{"webhooks", len(m.Webhooks)}, {"roles", len(m.Roles)}, {"card_pages", len(m.CardPages)}, {"members", len(m.Members)}} {
+			if c.n > 0 {
+				bad("%s must be left out when site is false, because nobody can reach the app to use them", c.what)
+			}
+		}
 	}
 	if strings.TrimSpace(m.Title) == "" {
 		bad("title is required")
@@ -687,8 +712,18 @@ func (m *Manifest) Hosts() []string {
 	return hs
 }
 
-// SiteHost is the site address for the generated Caddy snippet.
-func (m *Manifest) SiteHost() string { return m.Subdomain + ".{$DOMAIN}" }
+// HasSite reports whether the app has a website. It is true unless app.yaml
+// says site: false.
+func (m *Manifest) HasSite() bool { return m.Site == nil || *m.Site }
+
+// SiteHost is the site address for the generated Caddy snippet, or "" for an
+// app with no site.
+func (m *Manifest) SiteHost() string {
+	if !m.HasSite() {
+		return ""
+	}
+	return m.Subdomain + ".{$DOMAIN}"
+}
 
 // HealthUnattested reports whether the app holds health information and the
 // attestation file named in the manifest does not exist under repoRoot.
@@ -718,7 +753,11 @@ func (m *Manifest) ConnectionsPage() string {
 	w("")
 	w("## What reaches the app")
 	w("")
-	w("People reach the app only through the platform's sign-in gateway, except on the routes the app declares public.")
+	if !m.HasSite() {
+		w("Nobody reaches the app over the network, because it has no website.")
+	} else {
+		w("People reach the app only through the platform's sign-in gateway, except on the routes the app declares public.")
+	}
 	if len(m.Webhooks) > 0 {
 		w("")
 		w("| Path | Sent by | Purpose |")

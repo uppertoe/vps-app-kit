@@ -97,3 +97,73 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 }
+
+const noSite = `
+name: nightly
+title: Nightly digest
+site: false
+data_class: personal
+outbound:
+  - host: api.example.org
+    purpose: Looks up the day's figures
+    data: A date
+`
+
+func TestParseAnAppWithNoSite(t *testing.T) {
+	m, err := Parse([]byte(noSite))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.HasSite() || m.SiteHost() != "" || m.Port != 0 || m.Subdomain != "" {
+		t.Fatalf("%+v", m)
+	}
+	page := m.ConnectionsPage()
+	if !strings.Contains(page, "Nobody reaches the app over the network") || strings.Contains(page, "sign-in gateway") {
+		t.Errorf("connections page for an app with no site:\n%s", page)
+	}
+}
+
+// site: true is the same app as leaving site out, and an app that leaves it
+// out keeps its subdomain rules and its default port.
+func TestSiteTrueIsTheDefault(t *testing.T) {
+	a, err := Parse([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Parse([]byte("site: true\n" + good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.HasSite() || !b.HasSite() || a.Port != 8080 || b.Port != 8080 || a.SiteHost() != b.SiteHost() {
+		t.Fatalf("%+v %+v", a, b)
+	}
+	if _, err := Parse([]byte(strings.Replace(good, "subdomain: bookings\n", "", 1))); err == nil {
+		t.Fatal("an app with a site still needs a subdomain")
+	}
+}
+
+func TestNoSiteRefusesWhatNeedsOne(t *testing.T) {
+	for name, extra := range map[string]string{
+		"subdomain":  "subdomain: nightly\n",
+		"port":       "port: 8080\n",
+		"webhooks":   "webhooks:\n  - path: /hooks/x\n    from: X\n    purpose: y\n",
+		"roles":      "roles:\n  - name: admin\n    label: Administrator\n",
+		"members":    "members: [staff]\n",
+		"card_pages": "card_pages:\n  - path: /board\n    label: Board\n",
+	} {
+		if _, err := Parse([]byte(noSite + extra)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestUnknownKeysStillRefused(t *testing.T) {
+	for _, k := range []string{"sites: false\n", "no_site: true\n", "serves: [schedule]\n"} {
+		if _, err := Parse([]byte(noSite + k)); err == nil {
+			t.Errorf("%q was accepted", k)
+		}
+	}
+	if _, err := Parse([]byte("name: x\ntitle: X\nsite: maybe\ndata_class: none\n")); err == nil {
+		t.Error("site: maybe was accepted")
+	}
+}
