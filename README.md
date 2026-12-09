@@ -1,8 +1,12 @@
 # vps-app-kit
 
-The shared Go module behind every app made from
+vps-app-kit is Circuit, the component of Backbar that holds the behaviour that
+apps share. Backbar is a platform that lets small organisations run small, secure and inexpensive apps built largely with AI help;
+[How it fits together](https://github.com/uppertoe/vps-base-template/blob/main/design-docs/how-it-fits-together.md) describes the whole platform.
+
+Circuit is the shared Go module behind every app made from Gas, which is
 [vps-app-template](https://github.com/uppertoe/vps-app-template). The kit
-holds the parts that must behave identically in every app on the platform: how
+holds the parts that must behave identically in every app on Backbar: how
 an app reads the sign-in gateway's identity, how each route declares who may
 reach it, the security headers, SQLite, outbound connections and webhooks.
 
