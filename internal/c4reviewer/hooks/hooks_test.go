@@ -16,6 +16,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 var bg = context.Background()
@@ -63,7 +64,7 @@ func TestHooksReceiveTheTenantAndNoIdentity(t *testing.T) {
 		}
 		return nil
 	})
-	ctx := gateway.WithIdentity(bg, gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-b"})
+	ctx := verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "boss@example.org", Roles: []string{"user", "admin"}, Tenant: "ws-b"}), "ws-b")
 	if _, _, err := fixture.Expire(ctx, p, "ws_a"); err != nil {
 		t.Fatal(err)
 	}

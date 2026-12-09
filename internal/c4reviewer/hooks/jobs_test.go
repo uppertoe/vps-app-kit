@@ -15,6 +15,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/ownership"
 )
@@ -25,7 +26,7 @@ func inTenant(tenant string) context.Context {
 	if tenant == "" {
 		return bg
 	}
-	return gateway.WithIdentity(bg, gateway.Identity{Email: "owner@example.org", Roles: []string{"user"}, Tenant: tenant})
+	return verified.Mark(gateway.WithIdentity(bg, gateway.Identity{Email: "owner@example.org", Roles: []string{"user"}, Tenant: tenant}), tenant)
 }
 
 var jobStates = []string{"queued", "running", "done", "failed"}

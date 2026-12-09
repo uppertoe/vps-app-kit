@@ -1567,6 +1567,25 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.28
 
+A request's team (called a tenant or a workspace in older text) is now the one
+the router verified, and the job queue takes a job's team only from it. A
+context built with `gateway.WithIdentity` that names a tenant the context has
+not verified is refused by `Enqueue` and `EnqueueTx` with `jobs.ErrInvalid`, so
+an identity swapped in after the router cannot send a job into another team.
+In an app's tests, build contexts with `testkit`'s `Identity.Context`, which
+marks the team; `testkit` marks nothing outside a test binary. Work that
+concerns every team runs through `Policy.EnqueueEachTeam(ctx, queue, kind,
+payload)`, which queues one job for each team that holds a row, each with that
+team verified, so the handler sees that team alone.
+
+kitlint fails an app that declares tenancy for importing `testkit` from code
+that ships, dot-importing `gateway` or `ownership`, calling
+`gateway.WithIdentity`, importing `reflect` or `unsafe`, or importing a
+package outside the standard library, the kit, the app's own module and a
+short allowlist (`gopkg.in/yaml.v3`, `golang.org/x/`, the brand packs). The
+checks go by name and import, so they are a backstop and not a proof.
+`manifest.KitTables` lists, exactly, the tables the kit creates.
+
 No change is needed in an app. Interlock is renaming tenant to team and signs
 both a `team` and a `tenant` claim, with the same value, for a transition
 period. The kit now reads the `team` claim first and falls back to `tenant`,

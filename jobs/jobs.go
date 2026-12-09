@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 // Job is one claimed job, as a handler sees it.
@@ -314,21 +315,27 @@ func (q *Queue) enqueue(ctx context.Context, db execQuerier, kind string, payloa
 	if payload == nil {
 		payload = []byte{}
 	}
-	// The tenant comes only from the identity the router attached, never
-	// from the payload or an option.
+	// The tenant comes only from the team the router or the queue verified,
+	// never from the payload, an option, or an identity a caller built with
+	// gateway.WithIdentity. An identity that names a tenant the context has
+	// not verified is refused, so a forged one cannot launder a job into
+	// another team.
 	var tenant any
-	id0, _ := gateway.From(ctx)
-	if id0.Tenant != "" {
-		if !gateway.ValidTenant(id0.Tenant) {
+	team, _ := verified.Team(ctx)
+	if id0, ok := gateway.From(ctx); ok && id0.Tenant != "" && id0.Tenant != team {
+		return 0, false, fmt.Errorf("%w: the identity names a tenant that was not verified", ErrInvalid)
+	}
+	if team != "" {
+		if !gateway.ValidTenant(team) {
 			return 0, false, fmt.Errorf("%w: tenant", ErrInvalid)
 		}
-		tenant = id0.Tenant
+		tenant = team
 	}
 	var key any
 	if e.key != "" {
 		key = e.key
-		if id0.Tenant != "" {
-			key = id0.Tenant + tenantSep + e.key
+		if team != "" {
+			key = team + tenantSep + e.key
 		}
 	}
 	now := q.now().UnixMilli()
@@ -470,7 +477,10 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	// runs with ctx as it is, as before tenancy existed.
 	base := ctx
 	if j.Tenant != "" {
-		base = gateway.WithIdentity(ctx, gateway.Identity{Tenant: j.Tenant})
+		base = verified.Mark(gateway.WithIdentity(ctx, gateway.Identity{Tenant: j.Tenant}), j.Tenant)
+	} else {
+		// A job with no tenant names no team, whatever ctx carried.
+		base = verified.Mark(ctx, "")
 	}
 	jctx, cancel := context.WithCancel(base)
 	defer cancel()

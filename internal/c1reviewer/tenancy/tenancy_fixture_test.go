@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
@@ -50,7 +51,7 @@ type reader struct {
 }
 
 func as(id gateway.Identity) context.Context {
-	return gateway.WithIdentity(context.Background(), id)
+	return verified.Mark(gateway.WithIdentity(context.Background(), id), id.Tenant)
 }
 
 // readers is every reader the cross-tenant tests try, the visitor with no

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/manifest"
 )
@@ -319,10 +320,13 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 	if e.q == nil {
 		return nil
 	}
-	id, _ := gateway.From(ctx)
-	if !gateway.ValidTenant(id.Tenant) {
+	// The event belongs to the team the router verified, not to whatever
+	// tenant an identity built by the caller names.
+	team, _ := verified.Team(ctx)
+	if !gateway.ValidTenant(team) {
 		return nil
 	}
+	id := gateway.Identity{Tenant: team}
 	minute := time.Now().UTC().Truncate(time.Minute).Format(minuteLayout)
 	if _, ok := e.resources[key]; !ok {
 		key = ""
@@ -334,7 +338,7 @@ func (e *Emitter) EmitForTx(ctx context.Context, tx *sql.Tx, n Name, key string)
 	}{n.s, minute, key})
 	// The queue takes the tenant from the identity, and keeps it in its own
 	// column; nothing else of the person goes with the job.
-	jctx := gateway.WithIdentity(context.WithoutCancel(ctx), gateway.Identity{Tenant: id.Tenant})
+	jctx := verified.Mark(gateway.WithIdentity(context.WithoutCancel(ctx), id), team)
 	opts := []jobs.Option{jobs.Ephemeral(), jobs.MaxAttempts(1), jobs.Key("kit.event|" + n.s + "|" + key + "|" + minute)}
 	var err error
 	if tx != nil {

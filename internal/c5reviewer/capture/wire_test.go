@@ -21,6 +21,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c5reviewer/fixture"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	kitmail "github.com/uppertoe/vps-app-kit/mail"
 )
 
@@ -406,7 +407,7 @@ func TestConcurrentMessagesNeverMix(t *testing.T) {
 func TestTheSendingWorkspaceIsStatedFromTheIdentity(t *testing.T) {
 	srv := fixture.NewServer(t)
 	c, _ := fixture.NewCapture(srv.Addr(), D)
-	ctx := gateway.WithIdentity(fixture.Bg(t), gateway.Identity{Tenant: "ws-a"})
+	ctx := verified.Mark(gateway.WithIdentity(fixture.Bg(t), gateway.Identity{Tenant: "ws-a"}), "ws-a")
 	m := good()
 	m.Subject = "hello"
 	if err := c.Send(ctx, m); err != nil {

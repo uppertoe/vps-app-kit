@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
@@ -139,9 +140,9 @@ func Rows(t *testing.T, db *sql.DB, kind string) []Row {
 
 // InTenant is a request context for a member of tenant.
 func InTenant(tenant string) context.Context {
-	return gateway.WithIdentity(context.Background(), gateway.Identity{
+	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{
 		Email: "member@" + Domain, Roles: []string{"user"}, Tenant: tenant,
-	})
+	}), tenant)
 }
 
 // RawDump returns every byte stored in kit_jobs, as text, so a test can

@@ -586,6 +586,21 @@ func (m *Manifest) validateTenancy(bad func(string, ...any)) {
 	}
 }
 
+// KitTables are the tables the kit creates for its own use, as an exact list.
+// A check that exempts the kit's tables names these and no prefix, so an
+// app's own table called sched_shifts is never mistaken for one of them.
+var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_webhook_deliveries", "sched_run", "sched_state"}
+
+// IsKitTable reports whether name is one of KitTables.
+func IsKitTable(name string) bool {
+	for _, k := range KitTables {
+		if name == k {
+			return true
+		}
+	}
+	return false
+}
+
 // Tenanted reports whether the app keeps its records apart for each tenant.
 func (m *Manifest) Tenanted() bool { return m.Tenancy != nil }
 

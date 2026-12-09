@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
@@ -229,13 +230,13 @@ func RawDump(t *testing.T, db *sql.DB) string {
 // every identity field the gateway can set, each holding text that must
 // never reach an event: an address, a display name, a role.
 func Member(tenant string) context.Context {
-	return gateway.WithIdentity(context.Background(), gateway.Identity{
+	return verified.Mark(gateway.WithIdentity(context.Background(), gateway.Identity{
 		Email:  "alice.secret@members.example.org",
 		Name:   "Alice FREE-TEXT-NAME",
 		Roles:  []string{"user", "admin"},
 		Reader: "person",
 		Tenant: tenant,
-	})
+	}), tenant)
 }
 
 // Leaks are strings from Member that must never appear in a payload, a

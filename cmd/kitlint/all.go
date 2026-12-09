@@ -57,6 +57,11 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	findings = append(findings, checkGoMod(root, m, opt.minKit)...)
 	mf, mw := checkMachine(root, opt.machine)
 	findings, warnings = append(findings, mf...), append(warnings, mw...)
+	tm, err := checkTeam(root, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	findings = append(findings, tm...)
 	own, err := checkOwnership(root, m)
 	if err != nil {
 		return nil, nil, err
