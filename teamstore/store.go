@@ -126,9 +126,11 @@ type Store struct {
 	opening map[string]*opening
 	broken  map[string]broken
 	// dead holds the tombstoned teams.
-	dead    map[string]bool
-	changed chan struct{}
-	closed  bool
+	dead map[string]bool
+	// tombstoned asks the shared database, and is nil until the policy sets it.
+	tombstoned func(ctx context.Context, team string) (bool, error)
+	changed    chan struct{}
+	closed     bool
 	// inCall holds the token of each request or job that holds a handle.
 	inCall map[any]struct{}
 	stop   chan struct{}
@@ -317,6 +319,24 @@ func (s *Store) Ensure(ctx context.Context) error {
 			// under the same lock, so that two new teams cannot both pass.
 			s.createMu.Lock()
 			defer s.createMu.Unlock()
+			s.mu.Lock()
+			check := s.tombstoned
+			s.mu.Unlock()
+			if check != nil {
+				gone, err := check(ctx, team)
+				if err != nil {
+					return err
+				}
+				if gone {
+					s.mu.Lock()
+					if s.dead == nil {
+						s.dead = map[string]bool{}
+					}
+					s.dead[team] = true
+					s.mu.Unlock()
+					return ErrTombstoned
+				}
+			}
 			if teams, terr := s.Teams(); terr == nil && len(teams) >= s.o.MaxTeams {
 				s.o.Log.Error("a new team's file was refused because the limit is reached", "team", team, "limit", s.o.MaxTeams, "files", len(teams))
 				return ErrTooManyTeams
