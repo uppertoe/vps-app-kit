@@ -1,5 +1,9 @@
 # Working in vps-app-kit
 
+This repository is Circuit, the component of Backbar that holds the behaviour
+that every app shares. [How it fits together](https://github.com/uppertoe/vps-base-template/blob/main/design-docs/how-it-fits-together.md) shows where Circuit sits
+among Backbar's other components.
+
 The [Backbar charter](https://github.com/uppertoe/vps-base-template/blob/main/docs/charter.md) sets out the principles that every change keeps, and says which changes an agent decides alone, which need an independent review and which need the owner's approval.
 
 ## Build and test

@@ -7,7 +7,7 @@ decided-by: Eamonn Upperton, for the department's data lab
 lastmod: 2026-12-07
 ---
 
-The app kit is the part of the platform that every app made from the
+The app kit, called Circuit, is the part of Backbar that every app made from the
 [app template](../app-template/_index.md) shares. Here an app means one of the
 department's web tools, written in Go and run in its own container behind the
 server's reverse proxy. The kit is one Go module, `vps-app-kit`, together
