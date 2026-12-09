@@ -306,6 +306,14 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 		s.log.Error("the watermark was ahead of the clock; it has been moved back", "schedule", sp.Name,
 			"watermark", wallclock.Stamp(wm), "now", wallclock.Stamp(now), "moved_to", wallclock.Stamp(back))
 		wm = back
+		// Occurrences planned while the clock was ahead and not yet started
+		// are not owed yet: drop their rows, and their queued jobs, so that
+		// each is planned again, and runs, when its real time comes. A row
+		// whose occurrence has started or finished stays, and so refuses a
+		// second plan: an occurrence is never run twice for a wrong clock.
+		if err := dropFuture(ctx, tx, sp.Name, now); err != nil {
+			return err
+		}
 	}
 
 	// Occurrences older than the catch-up window are not run: they are
@@ -316,12 +324,14 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 	}
 	lowest := now.Add(-window)
 	start := wm
+	var lastSkipped time.Time
 	if lowest.After(wm) {
 		start = lowest.Add(-time.Nanosecond) // the first due at or after lowest
-		if n, first := s.countBefore(sp.Rule, wm, lowest); n > 0 {
+		if n, first, last := s.countBefore(sp.Rule, wm, lowest); n > 0 {
 			if err := summarise(ctx, tx, sp.Name, first, now, beforeWhy, n); err != nil {
 				return err
 			}
+			lastSkipped = last
 		}
 	}
 	var dues []time.Time
@@ -329,6 +339,12 @@ func (s *Scheduler) plan(ctx context.Context, sp *Spec, now time.Time) error {
 		dues = append(dues, t)
 	}
 	newMark := wm
+	if !lastSkipped.IsZero() {
+		// Occurrences that were only skipped still move the watermark, or the
+		// next pass would count them again under the same key and the
+		// summary row's count would stay where it was.
+		newMark = lastSkipped
+	}
 	if len(dues) > 0 {
 		newMark = dues[len(dues)-1]
 	}
@@ -403,17 +419,32 @@ const maxWindow = int(MaxCatchUpLimit/MinInterval) + 16
 const maxCounted = 100000
 
 // countBefore counts the occurrences in (from, before), up to maxCounted, and
-// returns the first of them.
-func (s *Scheduler) countBefore(r Rule, from, before time.Time) (int, time.Time) {
-	var first time.Time
+// returns the first and the last of those it counted.
+func (s *Scheduler) countBefore(r Rule, from, before time.Time) (int, time.Time, time.Time) {
+	var first, last time.Time
 	n := 0
 	for t := r.Next(from); !t.IsZero() && t.Before(before) && n < maxCounted; t = r.Next(t) {
 		if n == 0 {
 			first = t
 		}
+		last = t
 		n++
 	}
-	return n, first
+	return n, first, last
+}
+
+// dropFuture deletes the occurrences of a schedule that are due after now and
+// have not started (queued or skipped), and their queued jobs. It keeps every
+// row that is running, retrying, succeeded or failed.
+func dropFuture(ctx context.Context, tx *sql.Tx, name string, now time.Time) error {
+	cut := wallclock.Stamp(now)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kit_jobs WHERE state = 'queued' AND idem_key IN
+		(SELECT name || '@' || due FROM sched_run WHERE name = ? AND due > ? AND status = 'queued' AND due NOT LIKE '%~%')`, name, cut); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM sched_run WHERE name = ? AND due > ? AND status IN ('queued', 'skipped')
+		AND NOT EXISTS (SELECT 1 FROM kit_jobs j WHERE j.idem_key = sched_run.name || '@' || sched_run.due)`, name, cut)
+	return err
 }
 
 // summarise records n skipped occurrences, the first at first, as one row.

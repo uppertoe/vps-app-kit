@@ -349,9 +349,28 @@ func TestStopInTheMiddleOfARunIsResumedByTheNextProcess(t *testing.T) {
 	}
 }
 
-// A clock stepped backwards, or a time-zone database change, never makes an
-// occurrence run twice: the watermark only moves forward.
-func TestClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
+// A clock stepped back by less than an hour, or a time-zone database change,
+// never makes an occurrence run twice: the occurrence's row refuses a second.
+func TestSmallClockStepBackwardsDoesNotRepeatOccurrences(t *testing.T) {
+	r := newRig(t, nil)
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	r.work(200 * time.Millisecond)
+	r.now = r.now.Add(-30 * time.Minute)
+	r.plan()
+	r.now = r.now.Add(30 * time.Minute)
+	r.plan()
+	r.work(200 * time.Millisecond)
+	if len(r.ran) != 1 {
+		t.Fatalf("ran %d times, want 1", len(r.ran))
+	}
+}
+
+// A step back of more than an hour cannot be told from a clock that jumped
+// forward and was corrected, so the planner puts the watermark back. An
+// occurrence that already ran keeps its row, and is never run again.
+func TestLargeClockStepBackwardsRunsNothingTwice(t *testing.T) {
 	r := newRig(t, nil)
 	r.plan()
 	r.now = r.now.Add(25 * time.Hour)
@@ -538,7 +557,7 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	start := r.now
 	r.now = start.Add(10 * 365 * 24 * time.Hour)
 	r.plan()
-	r.work(300 * time.Millisecond)
+	r.work(300 * time.Millisecond)    // and so does the one under the wrong clock
 	r.now = start.Add(24 * time.Hour) // corrected
 	r.plan()
 	r.work(300 * time.Millisecond)
@@ -551,6 +570,55 @@ func TestForwardClockJumpThenCorrectedDoesNotSilenceTheSchedule(t *testing.T) {
 	}
 	if len(r.ran) != 3 {
 		t.Fatalf("ran %d times, want the first, the jump's and the corrected day's", len(r.ran))
+	}
+	// The occurrence that ran under the wrong clock counts as having run: its
+	// row stays, and the real date does not plan it again.
+	if n := r.count(`due > ? AND status = 'succeeded'`, wallclock.Stamp(r.now)); n != 1 {
+		t.Fatalf("%d finished rows ahead of the clock, want the one that ran", n)
+	}
+	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.plan()
+	r.work(300 * time.Millisecond)
+	if len(r.ran) != 3 {
+		t.Fatalf("ran %d times; an occurrence that ran under the wrong clock ran again", len(r.ran))
+	}
+}
+
+// An occurrence planned under the wrong clock that never started is owed
+// when its real time comes: its row and queued job are dropped when the
+// watermark is corrected, and it is planned again.
+func TestAnOccurrencePlannedUnderAFutureClockThatNeverRanIsPlannedAgain(t *testing.T) {
+	// No worker runs until the end, so every occurrence stays queued.
+	r := newRig(t, func(sp *Spec) { sp.Overlap = OverlapQueue })
+	r.plan()
+	r.now = r.now.Add(25 * time.Hour)
+	r.plan()
+	start := r.now
+	r.now = start.Add(10 * 365 * 24 * time.Hour)
+	r.plan()
+	if n := r.count(`due > ? AND status = 'queued'`, wallclock.Stamp(start)); n != 1 {
+		t.Fatalf("%d occurrences queued under the wrong clock, want 1", n)
+	}
+	r.now = start.Add(24 * time.Hour) // corrected
+	r.plan()
+	if n := r.count(`due > ?`, wallclock.Stamp(r.now)); n != 0 {
+		t.Fatalf("%d rows still ahead of the clock", n)
+	}
+	var jobs int
+	if err := r.db.QueryRow(`SELECT count(*) FROM kit_jobs WHERE idem_key LIKE '%@2036-%'`).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("%d queued jobs of the future occurrence remain (%v)", jobs, err)
+	}
+	r.now = start.Add(10*365*24*time.Hour + time.Hour)
+	r.plan()
+	r.work(500 * time.Millisecond)
+	found := false
+	for _, run := range r.ran {
+		if strings.Contains(run.Key, "@2036-") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the occurrence that never ran was not planned when its date came: %+v", r.ran)
 	}
 }
 
@@ -574,5 +642,30 @@ func TestDailyWithNoZoneIsAnErrorNotAPanic(t *testing.T) {
 	}
 	if !(Daily{}).Next(time.Now()).IsZero() {
 		t.Fatal("a Daily with no zone returned a time")
+	}
+}
+
+// Occurrences that are only skipped still move the watermark, so a later
+// pass counts new ones in a row of their own instead of leaving the first
+// summary's count frozen.
+func TestStaleOnlyPassAdvancesTheWatermark(t *testing.T) {
+	r := newRig(t, func(sp *Spec) { sp.Missed = Skip })
+	r.plan()
+	r.now = r.now.Add(64 * time.Hour) // 4 Dec 00:00 UTC: three due, none on time
+	r.plan()
+	var wm string
+	if err := r.db.QueryRow(`SELECT watermark FROM sched_state`).Scan(&wm); err != nil {
+		t.Fatal(err)
+	}
+	if wm != "2026-12-03T15:30:00Z" {
+		t.Fatalf("watermark = %s, want the last missed occurrence", wm)
+	}
+	r.now = r.now.Add(40 * time.Hour) // 5 Dec 16:00 UTC: one more is missed
+	r.plan()
+	if n := r.sum(`reason = 'missed'`); n != 4 {
+		t.Fatalf("%d missed in all, want 4", n)
+	}
+	if n := r.count(`reason = 'missed'`); n != 2 {
+		t.Fatalf("%d rows, want the first summary and one for the new occurrence", n)
 	}
 }
