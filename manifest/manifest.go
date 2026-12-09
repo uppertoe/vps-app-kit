@@ -104,6 +104,20 @@ type Tenancy struct {
 	// Label names one tenant in plain words, such as "Workspace", for the
 	// generated records page.
 	Label string `yaml:"label"`
+	// Global lists the tables that belong to no tenant, such as a list of
+	// currencies. Every other table in the database must be declared under
+	// records, so that a table holding a tenant's rows cannot go unscoped
+	// by being forgotten. A global table is reached only through
+	// ownership.Policy.Global, and each entry is reviewed with its reason.
+	Global []GlobalTable `yaml:"global"`
+}
+
+// GlobalTable declares one table that holds no tenant's records.
+type GlobalTable struct {
+	// Table is the table's name.
+	Table string `yaml:"table"`
+	// Reason says why no tenant owns the table's rows, in plain words.
+	Reason string `yaml:"reason"`
 }
 
 // Record declares one table of records that belong to people.
@@ -566,6 +580,27 @@ func (m *Manifest) validateTenancy(bad func(string, ...any)) {
 		}
 		if len(m.Records) == 0 {
 			bad("tenancy is declared, but records declares no table to keep apart")
+		}
+		declared := map[string]bool{}
+		for _, r := range m.Records {
+			declared[r.Table] = true
+		}
+		seen := map[string]bool{}
+		for i, g := range m.Tenancy.Global {
+			where := fmt.Sprintf("tenancy.global[%d]", i)
+			switch {
+			case !SQLiteName.MatchString(g.Table):
+				bad("%s: table %q must be a lower-case SQLite name", where, g.Table)
+			case declared[g.Table]:
+				bad("%s: %s is declared under records, so it holds tenants' rows and cannot also be global", where, g.Table)
+			case seen[g.Table]:
+				bad("%s: %s is listed twice", where, g.Table)
+			case strings.HasPrefix(g.Table, "kit_") || strings.HasPrefix(g.Table, "sqlite_"):
+				bad("%s: %s is a name the kit keeps for its own tables", where, g.Table)
+			case strings.TrimSpace(g.Reason) == "" || strings.ContainsAny(g.Reason, "\r\n"):
+				bad("%s: reason must say, on one line, why no tenant owns the rows of %s", where, g.Table)
+			}
+			seen[g.Table] = true
 		}
 	}
 	for i, r := range m.Records {

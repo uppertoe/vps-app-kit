@@ -142,6 +142,8 @@ type Policy struct {
 	db        *sql.DB
 	tables    map[string]table
 	cardRoles map[string]bool
+	// globals are the tables app.yaml lists under tenancy.global.
+	globals map[string]bool
 	// expireMu serialises Usage and Expire; hooks are run by Expire.
 	expireMu sync.Mutex
 	hookMu   sync.Mutex
@@ -184,7 +186,12 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 			return nil, err
 		}
 	}
-	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
+	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}, globals: map[string]bool{}}
+	if m.Tenanted() {
+		for _, g := range m.Tenancy.Global {
+			p.globals[g.Table] = true
+		}
+	}
 	for _, r := range m.Roles {
 		if r.Card {
 			p.cardRoles[r.Name] = true
@@ -296,6 +303,9 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if _, ok := p.tables[u.Table]; !ok {
 			errs = append(errs, fmt.Errorf("ownership: Unrestricted names %s, which records in app.yaml does not declare", u.Table))
 		}
+	}
+	if m.Tenanted() {
+		errs = append(errs, p.coverage(ctx)...)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err

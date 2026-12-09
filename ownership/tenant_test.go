@@ -348,7 +348,7 @@ records:
 		"POINT": false, "TINT": false, "CHARINT": false,
 	} {
 		t.Run(typ, func(t *testing.T) {
-			if _, err := db.Exec(`DROP TABLE IF EXISTS items; CREATE TABLE items (id INTEGER PRIMARY KEY, author_email TEXT, workspace ` + typ + `, body TEXT)`); err != nil {
+			if _, err := db.Exec(`DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS probe; CREATE TABLE items (id INTEGER PRIMARY KEY, author_email TEXT, workspace ` + typ + `, body TEXT)`); err != nil {
 				t.Fatal(err)
 			}
 			_, err := New(context.Background(), db, m)

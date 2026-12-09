@@ -16,7 +16,7 @@ import (
 // refused, deleting and changing nothing, while one that only references
 // the tenant's own rows, or that would stop the delete itself, is fine.
 func TestExpireRefusesACascadeOutsideChildOf(t *testing.T) {
-	const yaml = "name: probe\ntitle: Probe\nsubdomain: probe\ndata_class: personal\ntenancy:\n  label: Workspace\nrecords:\n  - {table: requests, label: Requests, owner: author_email, tenant: ws, read: private, change: private}\n  - {table: notes, label: Notes, owner: author_email, tenant: ws, read: private, change: private}\n"
+	const yaml = "name: probe\ntitle: Probe\nsubdomain: probe\ndata_class: personal\ntenancy:\n  label: Workspace\n  global:\n    - {table: attachments, reason: The test needs a table the policy does not scope}\nrecords:\n  - {table: requests, label: Requests, owner: author_email, tenant: ws, read: private, change: private}\n  - {table: notes, label: Notes, owner: author_email, tenant: ws, read: private, change: private}\n"
 	for _, c := range []struct {
 		name, ddl, rows string
 		refused         bool

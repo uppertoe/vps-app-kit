@@ -964,9 +964,12 @@ to no tenant, or one every tenant would read. Use `CreateForTenant(owner,
 tenant)` or `CreateUnderForTenant(parentKey, owner, tenant)` with a tenant
 from the app's own data, such as `Job.Tenant`, never one from a request.
 `CreateUnderForTenant`'s `Under` also checks that the parent is in that
-tenant. To read or change one tenant's records outside a request, use
-`ScopeIn(tenant)` and `GrantIn(id, action, tenant)` rather than `Scope` and
-`Grant`, which cross every tenant. `Grant(id, ownership.Edit)` never
+tenant. To read or change one tenant's records outside a request, use the team
+handle (below), which a job's context already names. `ScopeIn(tenant)` and
+`GrantIn(id, action, tenant)` still exist for the kit's own coordinator, but
+kitlint fails an app that declares tenancy for calling them, because the
+tenant is an argument the caller chooses; `Scope` and `Grant` cross every
+tenant. `Grant(id, ownership.Edit)` never
 reaches a baseline row: the baseline changes only through migrations and
 seed data.
 
@@ -1018,6 +1021,98 @@ NOCASE` or `RTRIM`, or a generated column, is refused, because two
 different tenants could then compare as equal.
 A forgotten change on the server is therefore a refused start rather than an
 open one.
+
+#### The team handle
+
+A team is a part of one organisation whose members hold their own roles and
+see only their own records, under the organisation's administrators. It is
+what the rest of this section calls a tenant, and what older text called a
+workspace; both names are retired, and the manifest keys and Go names above
+(`tenancy`, `tenant`, `Tenanted`) will be renamed in a separate change.
+
+In an app that declares tenancy, a handler reaches the rows of a tenanted
+table through one handle, and through nothing else. `Policy.Team(ctx)`
+returns it for the team of the current request or job:
+
+```go
+w, err := s.own.Team(ctx)          // ErrNoTeam when the context names none
+rows, err := w.Rows(ctx, `SELECT id, body FROM requests WHERE closed = 0`)
+id, err := w.Insert(ctx, "requests", ownership.Set{"author_email": owner, "body": body})
+n, err := w.Update(ctx, "requests", ownership.Set{"closed": 1}, "id = ?", id)
+n, err := w.Delete(ctx, "requests", "id = ?", id)
+err = w.InTx(ctx, func(tx *ownership.Team) error { /* the same methods */ return nil })
+```
+
+The method has no parameter for a team, so a caller cannot name one. The
+handle reads the team from a value that only the router (after it has
+verified the gateway's assertion) and the job queue (from the tenant stored
+with the job) can attach to a context. An app cannot import the package that
+holds it, and a context built with `gateway.WithIdentity` carries none, so
+that gives `ErrNoTeam`. A job queued with no tenant, and a request on a
+route with no signed-in person, also give `ErrNoTeam`.
+
+A read runs with a `WITH` clause that defines each declared table, under its
+own name, as that team's rows (and the shared baseline). SQLite lets a
+name defined by `WITH` hide a table of the same name throughout the
+statement, so joins, subqueries and unions written against the plain table
+names read only the team. `Insert` stores the team in the tenant
+column and refuses a `Set` that names that column. On a child table `Insert`
+also checks, in the same statement, that the parent is a record of the
+team, and `Update` refuses to move a child to another parent. `Update`
+and `Delete` take a condition such as `Grant.Where` returns, and add the
+team's condition outside it, so no `OR` inside it can widen the change.
+The shared baseline is never changed.
+
+The handle refuses, with `ErrRefused` and a message that says which rule, a
+statement it cannot judge: a comment, a semicolon, a numbered or named
+parameter (use a bare `?`), a name qualified with `main.` or `temp.`, a
+pragma, the SQLite catalogue, and a query that does not begin with `SELECT`.
+
+The handle decides which team, not who within it: `Check`, `Visible` and
+`Grant.Where` still decide what a person may read or change, and their
+conditions go into the statement as before. This is a safeguard in the
+application, not row-level security in the database. SQLite enforces nothing
+about teams, and code that reaches the database any other way reaches
+every row. The kit therefore closes the other ways in three places.
+
+- `ownership.New` refuses to start an app that declares tenancy when the
+  database holds a table that app.yaml declares neither under `records` nor
+  under `tenancy.global`, or a view that reads a tenanted table. The kit's own
+  tables (`kit_`, `sched_` and SQLite's) are exempt.
+- `kitlint` fails such an app on a raw `*sql.DB`, `sql.Tx`, `sql.Conn` or
+  `sql.Stmt`, on `sql.Open`, on any method named `Query`, `QueryRow`, `Exec`,
+  `Prepare`, `Begin` or `Conn` (or their `Context` forms), including as a
+  method value or in an interface, on database drivers, ORMs, `reflect` and
+  `unsafe`, on `gateway.WithIdentity`, and on `ScopeIn`, `GrantIn`,
+  `CreateForTenant` and `CreateUnderForTenant`, which take a tenant the caller
+  chooses. It also fails a migration that creates an undeclared table, or a
+  view over a declared one. The checks go by name, since kitlint has no type
+  information, so they are a backstop and not a proof; the handle is the
+  guarantee. Test files are not checked.
+- `ownership.Unrestricted` remains the one way to read across teams on
+  purpose. Its reason is published on the records page, and a reviewer reads
+  it there.
+
+A table that belongs to no team, such as a list of currencies, is the
+escape hatch. List it in app.yaml with its reason, and reach it through
+`Policy.Global`:
+
+```yaml
+tenancy:
+  label: Team
+  global:
+    - table: currencies
+      reason: The list of currencies belongs to no team
+```
+
+```go
+g, err := s.own.Global("currencies")
+err = g.Row(ctx, `SELECT code FROM currencies WHERE code = ?`, code).Scan(&code)
+```
+
+A statement through `Global` must name that table and may not name any table
+declared under `records`. A table listed as global cannot also be declared
+under `records`, and each entry is reviewed as part of app.yaml.
 
 #### Counting and expiring a tenant
 
@@ -1567,7 +1662,35 @@ back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.28
 
-No change is needed in an app. Interlock is renaming tenant to team and signs
+An app that declares tenancy has three changes to make. An app without
+tenancy has none from this section.
+
+1. Reach tenanted tables through `Policy.Team(ctx)` instead of the
+   `*sql.DB` (see "The team handle"). Replace `db.QueryContext` with
+   `w.Rows`, `db.QueryRowContext` with `w.Row`, an `INSERT` with `w.Insert`
+   (drop the tenant column from it, and from `Grant.Tenant`), an `UPDATE` with
+   `w.Update` and a `DELETE` with `w.Delete`, passing the condition that
+   `Grant.Where` returns. Use `w.InTx` where the code used `BeginTx`. Write
+   the SQL against the plain table names, with bare `?` parameters, and take
+   the store's constructor's `*sql.DB` parameter away so that nothing else can
+   use it. A job's handler calls `Team(ctx)` on its own context, in place
+   of `ScopeIn` or `GrantIn` with `Job.Tenant`.
+2. List every table that is not under `records` and is not the kit's own in
+   app.yaml under `tenancy.global`, with its reason, and read it through
+   `Policy.Global`. `ownership.New` names any table it finds undeclared, and
+   a view over a tenanted table must be replaced by a query through the
+   handle. Monitor and the Gas template, which declare tenancy, are the two
+   apps that need all three steps; apps without tenancy are unaffected.
+3. Raise `KIT_TOOLS` in the app's workflow to v0.29.0. kitlint then fails the
+   routes around the handle that step 1 removed, so a missed one shows in CI
+   and not in production. Leave `MIN_KIT` where it is until every app has
+   moved.
+
+A cache keyed with `TenantKey`, and any other store outside the declared
+tables, needs no change. No instance's apps are changed by this release; each
+app adopts it in its own pull request.
+
+Earlier in v0.29, no change is needed in an app for the team claim. Interlock is renaming tenant to team and signs
 both a `team` and a `tenant` claim, with the same value, for a transition
 period. The kit now reads the `team` claim first and falls back to `tenant`,
 so an app on an older gateway keeps working. If the two claims are both present

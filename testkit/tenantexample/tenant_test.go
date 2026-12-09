@@ -304,6 +304,11 @@ func TestTenantLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.SignedIdentity(t, "example")
+	if bug == "undeclared-tenant-table" {
+		// ownership.New now refuses the undeclared table at start-up; listing
+		// it as global lets this test show that Lifecycle still names it.
+		m.Tenancy.Global = append(m.Tenancy.Global, manifest.GlobalTable{Table: "archive", Reason: "The test hides a tenant column from the policy"})
+	}
 	own, err := ownership.New(context.Background(), db, m)
 	if err != nil {
 		t.Fatal(err)

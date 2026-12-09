@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 )
 
 // Job is one claimed job, as a handler sees it.
@@ -470,7 +471,10 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	// runs with ctx as it is, as before tenancy existed.
 	base := ctx
 	if j.Tenant != "" {
-		base = gateway.WithIdentity(ctx, gateway.Identity{Tenant: j.Tenant})
+		base = verified.Mark(gateway.WithIdentity(ctx, gateway.Identity{Tenant: j.Tenant}), j.Tenant)
+	} else {
+		// A job with no tenant names no team, whatever ctx carried.
+		base = verified.Mark(ctx, "")
 	}
 	jctx, cancel := context.WithCancel(base)
 	defer cancel()
