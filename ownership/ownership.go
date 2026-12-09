@@ -65,7 +65,6 @@ import (
 	"sync"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
-	"github.com/uppertoe/vps-app-kit/internal/testsigner"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 )
@@ -184,9 +183,10 @@ var ErrTeamsUndeclared = errors.New("ownership: " + SettingTeam + "=true says th
 // that says its gateway signs team claims for the app. Machine sets the
 // setting for an app only when the app's snippet carries the team marker, so
 // an app that legitimately keeps no teams never has it. testkit's signer sets
-// it for every test app, so a test binary that testkit marks is let through.
+// it only when the app's app.yaml declares teams, so a test sees what the
+// server would.
 func noTeamsSetting() error {
-	if gateway.SendsTeams() && !testsigner.Marked() {
+	if gateway.SendsTeams() {
 		return ErrTeamsUndeclared
 	}
 	return nil

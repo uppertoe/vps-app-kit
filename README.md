@@ -1031,13 +1031,13 @@ start (`ownership.ErrTeamsUndeclared`) when the server sets
 add: a `teams:` section, a `team:` column on each table under `records`, and the
 migration. Machine sets the setting only for an app whose snippet carries the
 team marker, so an app that keeps no teams never has it; if one does, remove
-the setting from the app's settings on the server. The router refuses too: an app that never calls `ownership.New` answers every gated
-request with 503 when the setting is true and no manifest declared teams, and logs why;
-the router is built before `ownership.New` runs, so it cannot refuse at construction.
-The setting is `GATEWAY_SENDS_TEAM`; the older `GATEWAY_SENDS_TENANT` is read as well until
-v0.30.0, and either at `true` turns teams on. Tests are unaffected in a build with
-`-tags kittest`: `testkit.SignedIdentity` stands in for the gateway and lets an app
-without teams start.
+the setting from the app's settings on the server. The router backstops this for an app that never calls `ownership.New`: its
+`/healthz` answers 503, so a deploy keeps the previous release, and every gated
+request answers 503, when the setting is true and no manifest declared teams.
+The setting is `GATEWAY_SENDS_TEAM`; the older `GATEWAY_SENDS_TENANT` is read as
+well until v0.30.0, and either at `true` turns teams on. Tests see what a server
+would: `testkit.SignedIdentity` sets the setting only when the app's `app.yaml`
+declares teams, so plain `go test` of an app without teams is unaffected.
 
 An app that declares teams refuses to start unless the server sets
 `GATEWAY_SENDS_TEAM=true`, which means that the gateway signs a team

@@ -29,7 +29,6 @@ import (
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
-	"github.com/uppertoe/vps-app-kit/internal/testsigner"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
@@ -166,6 +165,14 @@ func New(opts Options) *Router {
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if !gateway.TeamsRequired() && gateway.SendsTeams() {
+			// The server says the gateway signs team claims, and no manifest
+			// declared teams: fail the health check, so that a deploy keeps
+			// the previous release. ownership.New refuses at start-up for an
+			// app that calls it; this is the backstop for one that does not.
+			http.Error(w, "the server sends team claims and app.yaml declares no teams", http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	if gateway.DevHandler != nil {
@@ -275,7 +282,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 		// ownership.New records with gateway.RequireTeams; there is no
 		// option to forget. The dev stand-in carries its own team.
 		teamScoped := gateway.TeamsRequired()
-		if !teamScoped && gateway.SendsTeams() && !testsigner.Marked() {
+		if !teamScoped && gateway.SendsTeams() {
 			// The server says its gateway signs a team claim for this app,
 			// yet no manifest declared teams, so every team's records would
 			// be served alike. The router is built before ownership.New

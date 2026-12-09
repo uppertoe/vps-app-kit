@@ -709,7 +709,7 @@ func TestTeamsFollowsTheManifest(t *testing.T) {
 
 // A server that says its gateway signs a team claim for the app, with no
 // manifest declaring teams, gets a router that refuses every gated request,
-// whichever name the setting has, while the health probe still answers.
+// whichever name the setting has, and a health probe that fails.
 func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
 	if gateway.TeamsRequired() {
 		t.Skip("another test required teams in this process")
@@ -731,8 +731,8 @@ func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
 			if got := get("/home"); got != http.StatusServiceUnavailable {
 				t.Errorf("a gated route: %d, want 503", got)
 			}
-			if got := get("/healthz"); got != http.StatusOK {
-				t.Errorf("/healthz: %d, want 200", got)
+			if got := get("/healthz"); got != http.StatusServiceUnavailable {
+				t.Errorf("/healthz: %d, want 503, so that a deploy keeps the old release", got)
 			}
 		})
 	}

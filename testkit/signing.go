@@ -10,7 +10,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
-	"github.com/uppertoe/vps-app-kit/internal/testsigner"
+	"github.com/uppertoe/vps-app-kit/manifest"
 )
 
 // Signer signs each request testkit sends with an assertion, as the gateway
@@ -41,13 +41,16 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 	t.Cleanup(func() { gateway.ForgetKeysFile(path) })
 	t.Setenv(gateway.EnvAssertion, "enforce")
 	t.Setenv(gateway.EnvSigningKeysFile, path)
-	// testkit's signer signs each identity's team, so an app that
-	// declares teams may start (ownership.SettingTeam).
-	t.Setenv(gateway.EnvSendsTeam, "true")
-	// An app that declares no teams still runs against this signer; the
-	// refusal that ownership.New makes for such an app on a team gateway is
-	// for a server, so it stands aside while testkit is the gateway.
-	t.Cleanup(testsigner.Mark())
+	// A server sets the team setting only for an app that declares teams,
+	// so the test does the same: it sets it when the app's app.yaml, found
+	// from the test's folder upwards, declares teams, and clears it
+	// otherwise.
+	sends := ""
+	if declaresTeams() {
+		sends = "true"
+	}
+	t.Setenv(gateway.EnvSendsTeam, sends)
+	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
 	return &Signer{key: k, app: app}
 }
 
@@ -181,4 +184,26 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 			fail(t, "%s %s answered %d; a team claim that is not a team identifier must be refused with 401", what, tm.what, w.Code)
 		}
 	}
+}
+
+// declaresTeams reports whether the app.yaml nearest the test's folder,
+// looking upwards, declares teams. It reports false when none is found or
+// it does not load; ownership.New then refuses a team app with the message
+// that names the setting.
+func declaresTeams() bool {
+	dir, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	for range 8 {
+		if m, err := manifest.Load(filepath.Join(dir, "app.yaml")); err == nil {
+			return m.TeamScoped()
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return false
 }
