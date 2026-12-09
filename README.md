@@ -1126,8 +1126,8 @@ Where a table lives follows from the migration directory: the tables that the te
 make are in the team files, and those that the app's own migrations make are in the app's
 database. `Store.CheckScope` runs at start-up, after the migrations, and refuses an app whose
 database holds a table that `app.yaml` does not declare `scope: app`, whose `scope: app` table
-has a column that holds a team, or whose declared tables are in the wrong place. `ownership`
-does not yet read an app with `storage: files` and refuses it by name.
+has a column that holds a team, or whose declared tables are in the wrong place. An app with
+`storage: files` starts through `ownership.NewWithStore`.
 
 For an app with `storage: files`, set `router.Options.BindTeam`. The router then answers 409 to
 a write on a gated route that does not name the team the gateway signed, in the form field
@@ -1623,6 +1623,28 @@ says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
 ## Upgrading from v0.28
+
+Three things fall to each existing app when it moves to v0.29.0.
+
+First, run the app's tests with `go test -tags kittest ./...`, in the Makefile
+and in CI. Only a build with that tag lets `testkit` attach a verified team, and
+a test that asks for one without the tag stops with a message that says so.
+
+Second, rename the server setting `GATEWAY_SENDS_TENANT` to
+`GATEWAY_SENDS_TEAM`. The old name is still read as a deprecated fallback and is
+removed in v0.30.0, so an app that has not renamed it will stop receiving team
+claims then.
+
+Third, declare the app's teams in `app.yaml`. An app that has no `teams:`
+section refuses to start when the server sets `GATEWAY_SENDS_TEAM=true`, and the
+message names the `teams:` section, the `team:` column and the migration to add.
+
+File-per-team storage is new in this release and is opt-in. An app that does
+nothing keeps the layout it has, with a team column on each table
+(`storage: rows`, the default). An app that wants each team's records in a
+SQLite file of its own sets `storage: files` under `teams:` and starts through
+`ownership.NewWithStore`; the section "Where each team's records live" says
+what that changes.
 
 A request's team (called a tenant or a workspace in older text) is now the one
 the router verified, and the job queue takes a job's team only from it. A
