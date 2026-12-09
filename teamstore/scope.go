@@ -123,23 +123,35 @@ func (s *Store) CheckScope(ctx context.Context, appDB *sql.DB, m *manifest.Manif
 // scratchTables migrates Options.Migrations on a file that exists only for the
 // call, and returns the tables it made, with their columns.
 func (s *Store) scratchTables(ctx context.Context) (map[string][]string, error) {
-	if s.o.Migrations == nil {
-		return map[string][]string{}, nil
-	}
+	out := map[string][]string{}
+	err := s.WithScratch(ctx, func(db *sql.DB) (err error) {
+		out, err = tablesOf(ctx, db)
+		return err
+	})
+	return out, err
+}
+
+// WithScratch runs fn on a new file that the team migrations have been run
+// on, and deletes the file afterwards. It holds no team's records, so start-up
+// checks can read the team tables' columns from it. fn must not keep the
+// database.
+func (s *Store) WithScratch(ctx context.Context, fn func(*sql.DB) error) error {
 	dir, err := os.MkdirTemp("", "teamstore-scratch-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.RemoveAll(dir)
 	db, err := sqlitex.Open(filepath.Join(dir, "scratch.db"))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer db.Close()
-	if err := sqlitex.Migrate(ctx, db, s.o.Migrations); err != nil {
-		return nil, fmt.Errorf("teamstore: the team migrations do not run on a new file: %w", err)
+	if s.o.Migrations != nil {
+		if err := sqlitex.Migrate(ctx, db, s.o.Migrations); err != nil {
+			return fmt.Errorf("teamstore: the team migrations do not run on a new file: %w", err)
+		}
 	}
-	return tablesOf(ctx, db)
+	return fn(db)
 }
 
 // tablesOf lists the tables of db with their columns, leaving out SQLite's own.

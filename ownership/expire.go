@@ -19,6 +19,12 @@ type Usage struct {
 	Total  int64            `json:"total"`
 }
 
+// ErrTeamFilesLater means Usage, Expire or EnqueueEachTeam was called on a
+// policy whose teams keep their records in files, which they do not serve yet:
+// a team's usage, deletion and fan-out are served from its file in a later
+// change.
+var ErrTeamFilesLater = errors.New("ownership: this app keeps each team's records in a file, and Usage, Expire and EnqueueEachTeam do not serve that yet")
+
 // ErrNotTeamScoped means Usage or Expire was called in an app whose app.yaml
 // declares no teams.
 var ErrNotTeamScoped = errors.New("ownership: app.yaml declares no teams, so there is no team to count or expire")
@@ -76,11 +82,14 @@ func (p *Policy) teamTables() []table {
 }
 
 // TeamScoped reports whether the policy's app declares teams.
-func (p *Policy) TeamScoped() bool { return p != nil && len(p.teamTables()) > 0 }
+func (p *Policy) TeamScoped() bool { return p != nil && (p.store != nil || len(p.teamTables()) > 0) }
 
 func (p *Policy) checkTeam(team string) error {
 	if p == nil {
 		return errors.New("ownership: the policy is nil; build it with ownership.New")
+	}
+	if p.store != nil {
+		return ErrTeamFilesLater
 	}
 	if len(p.teamTables()) == 0 {
 		return ErrNotTeamScoped

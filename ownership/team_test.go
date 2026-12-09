@@ -638,7 +638,7 @@ func TestOwnershipRefusesTeamFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "teamstore") {
-		t.Fatalf("New: %v, want a refusal that names teamstore", err)
+	if _, err := New(context.Background(), db, m); err == nil || !strings.Contains(err.Error(), "NewWithStore") {
+		t.Fatalf("New: %v, want a refusal that names NewWithStore", err)
 	}
 }

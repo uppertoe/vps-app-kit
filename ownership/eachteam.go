@@ -40,6 +40,9 @@ var ErrTeamContext = errors.New("ownership: EnqueueEachTeam fans out across team
 // the context passed in is used only for cancellation, and its identity,
 // verified or not, is not carried into any job.
 func (p *Policy) EnqueueEachTeam(ctx context.Context, queue *jobs.Queue, kind string, payload []byte, opts ...jobs.Option) (int, error) {
+	if p.store != nil {
+		return 0, ErrTeamFilesLater
+	}
 	if !p.TeamScoped() {
 		return 0, ErrNotTeamScoped
 	}

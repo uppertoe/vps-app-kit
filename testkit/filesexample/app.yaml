@@ -1,0 +1,13 @@
+name: example
+title: Example
+subdomain: example
+data_class: personal
+teams:
+  label: Team
+  storage: files
+records:
+  - table: requests
+    label: Requests
+    owner: author_email
+    read: private
+    change: private
