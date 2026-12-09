@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
@@ -65,4 +66,30 @@ func TestAJobCannotBeLaunderedIntoAnotherTeam(t *testing.T) {
 	if len(got) != 2 || got[0] != "ws-a" || got[1] != "ws-b" {
 		t.Fatalf("queued for %v", got)
 	}
+}
+
+// A handler's context is marked as a job's, which the team stores read to
+// hold jobs to a share of their handles; a request's context is not.
+func TestAJobsContextIsMarkedAsAJob(t *testing.T) {
+	db := openDB(t, dbPath(t))
+	q := newQueue(t, db, Options{})
+	var marked atomic.Int32
+	q.Handle("peek", func(ctx context.Context, j Job) error {
+		if verified.IsJob(ctx) {
+			marked.Add(1)
+		}
+		return nil
+	})
+	start(t, q)
+	rctx := verified.Mark(context.Background(), "ws-a")
+	if verified.IsJob(rctx) {
+		t.Fatal("a request's context is marked as a job's")
+	}
+	if _, _, err := q.Enqueue(rctx, "peek", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Enqueue(context.Background(), "peek", nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both jobs marked", func() bool { return marked.Load() == 2 })
 }
