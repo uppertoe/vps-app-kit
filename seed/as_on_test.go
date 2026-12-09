@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/seed"
@@ -106,5 +107,13 @@ func TestAsSeedsAFilesApp(t *testing.T) {
 	}
 	if _, err := p.Check(other, "notes", "n1", ownership.Read); err == nil {
 		t.Error("another seeded team reached the first team's record")
+	}
+}
+
+// The old field name still names the team.
+func TestAsReadsTheOldTenantField(t *testing.T) {
+	ctx := seed.As(context.Background(), gateway.Identity{Email: "a@example.org", Roles: []string{"user"}, Tenant: "ws-a"}) // retired-term-ok: deprecated alias
+	if team, ok := verified.Team(ctx); !ok || team != "ws-a" {
+		t.Errorf("team %q, %v", team, ok)
 	}
 }

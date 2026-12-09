@@ -26,5 +26,8 @@ import (
 // first, with teamstore's Ensure on the context As returns, as the router does
 // on a request.
 func As(ctx context.Context, id gateway.Identity) context.Context {
+	if id.Team == "" {
+		id.Team = id.Tenant // the old name of the field
+	}
 	return verified.MarkForTest(gateway.WithIdentity(ctx, id), id.Team, id.Email, id.Card, id.Roles)
 }
