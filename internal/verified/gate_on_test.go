@@ -1,4 +1,4 @@
-//go:build kittest
+//go:build kittest || kitseed
 
 package verified
 

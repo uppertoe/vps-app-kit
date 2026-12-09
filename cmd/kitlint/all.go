@@ -40,7 +40,7 @@ func lintAll(root string, opt options) (findings, warnings []finding, err error)
 	}
 	findings = append(findings, code...)
 	for _, check := range []func(string, *manifest.Manifest) []finding{
-		checkCompose, checkEnvExample, checkDockerfile, checkMakefile, checkWorkflows, checkBuildInputs, checkGoVendor, checkGenerated,
+		checkCompose, checkEnvExample, checkDockerfile, checkMakefile, checkWorkflows, checkBuildInputs, checkGoVendor, checkGenerated, checkSeedAs,
 	} {
 		findings = append(findings, check(root, m)...)
 	}
@@ -554,6 +554,7 @@ var (
 	// A command that begins a go test run, after the make and YAML
 	// decoration a line may carry.
 	goTestStartRe = regexp.MustCompile(`^[\s@+-]*(?:-?\s*run:\s*)?go\s+test\b`)
+	goRunStartRe  = regexp.MustCompile(`^[\s@+-]*(?:-?\s*run:\s*)?go\s+run\b`)
 	cmdSplitRe    = regexp.MustCompile(`&&|\|\||;|\|`)
 	// A linker flag that sets a variable of package testing, whatever way
 	// it is spelled: it can make testing.Testing report true in a program
@@ -613,6 +614,36 @@ func kittestFindings(file, rule, text string, strict bool) []finding {
 				continue
 			}
 			if !goTestStartRe.MatchString(seg) || keepsTestBinary(seg) {
+				return bad
+			}
+		}
+	}
+	return nil
+}
+
+const kitseedMsg = "the word kitseed belongs only on a go run or go test command that seeds or tests: it lets seed.As attach a verified team, so it must never reach a build, an image or a GOFLAGS setting"
+
+// kitseedFindings refuses the kitseed build tag anywhere a program that ships
+// could be built with it, as kittestFindings does for kittest, except that a
+// go run command may carry it too, since that is how a seeding command runs.
+func kitseedFindings(file, rule, text string, strict bool) []finding {
+	text = joinContinuations(text)
+	if !strings.Contains(strings.ToLower(text), "kitseed") {
+		return nil
+	}
+	bad := []finding{{file, rule, kitseedMsg}}
+	if strict || strings.Contains(text, "GOFLAGS") {
+		return bad
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(strings.ToLower(line), "kitseed") {
+			continue
+		}
+		for _, seg := range cmdSplitRe.Split(line, -1) {
+			if !strings.Contains(strings.ToLower(seg), "kitseed") {
+				continue
+			}
+			if !(goTestStartRe.MatchString(seg) || goRunStartRe.MatchString(seg)) || keepsTestBinary(seg) {
 				return bad
 			}
 		}
@@ -703,6 +734,7 @@ func checkBuildInputs(root string, _ *manifest.Manifest) []finding {
 		}
 		rel, _ := filepath.Rel(root, p)
 		out = append(out, kittestFindings(rel, "build", string(b), true)...)
+		out = append(out, kitseedFindings(rel, "build", string(b), true)...)
 	}
 	return out
 }
@@ -733,6 +765,7 @@ func checkMakefile(root string, _ *manifest.Manifest) []finding {
 		}
 		out = append(out, testBuildFindings(name, "makefile", string(b))...)
 		out = append(out, kittestFindings(name, "makefile", string(b), false)...)
+		out = append(out, kitseedFindings(name, "makefile", string(b), false)...)
 	}
 	return out
 }
@@ -753,6 +786,7 @@ func checkDockerfile(root string, _ *manifest.Manifest) []finding {
 	s := strings.Join(lines, "\n")
 	out = append(out, testBuildFindings("Dockerfile", "dockerfile", s)...)
 	out = append(out, kittestFindings("Dockerfile", "dockerfile", s, true)...)
+	out = append(out, kitseedFindings("Dockerfile", "dockerfile", s, true)...)
 	if devTagRe.MatchString(s) {
 		out = append(out, finding{"Dockerfile", "dockerfile", "the image must never be built with the dev tag, which contains the sign-in stand-in"})
 	}
@@ -788,6 +822,7 @@ func checkWorkflows(root string, _ *manifest.Manifest) []finding {
 		bad := func(msg string) { out = append(out, finding{rel, "workflow", msg}) }
 		out = append(out, testBuildFindings(rel, "workflow", s)...)
 		out = append(out, kittestFindings(rel, "workflow", s, false)...)
+		out = append(out, kitseedFindings(rel, "workflow", s, false)...)
 		if targetRe.MatchString(s) {
 			bad("pull_request_target and workflow_run can run untrusted code with secrets; use pull_request")
 		}
