@@ -309,12 +309,22 @@ func TestOneTeamsFailedMigrationLeavesTheOthers(t *testing.T) {
 	if len(failed) != 1 || failed["bad"] == nil {
 		t.Fatalf("MigrateAll failed %v, want only bad", failed)
 	}
+	// The first caller's error, and every later one, is ErrBroken wrapping the cause.
+	if !errors.Is(failed["bad"], ErrBroken) || !strings.Contains(failed["bad"].Error(), "duplicate column name") {
+		t.Fatalf("the first failure is %v, want ErrBroken wrapping the migration's error", failed["bad"])
+	}
 	if got := bodies(t, s, as("good")); len(got) != 1 {
 		t.Errorf("good reads %v", got)
 	}
 	err = s.Read(as("bad"), func(Reader) error { return nil })
 	if !errors.Is(err, ErrBroken) {
 		t.Fatalf("bad: %v, want ErrBroken", err)
+	}
+	// After the retry period the migration runs again and fails again, and the
+	// caller still gets ErrBroken and not the bare migration error.
+	time.Sleep(80 * time.Millisecond)
+	if err := s.Read(as("bad"), func(Reader) error { return nil }); !errors.Is(err, ErrBroken) {
+		t.Fatalf("bad on the retry: %v, want ErrBroken", err)
 	}
 	// A fix that ships later heals the team on a later open, without a restart.
 	mig["0002_tag.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE IF NOT EXISTS extra (id TEXT)`)}
