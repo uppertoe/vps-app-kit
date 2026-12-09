@@ -57,6 +57,21 @@ jobs:
         run: go test -count=1 -run 'TestEmbeddedSQLiteVersion' -v ./sqlitex/
       - name: Tests (race detector)
         run: go test -tags kittest -race -count=1 ./...
+      # Circuit's own capabilities.yaml must agree with the repository: every
+      # path, decision and test it names exists, and nothing it lists has
+      # been removed without being retired. A pull request that adds a unit
+      # under a capability root must claim it in the manifest or say
+      # "Feature impact: none". See design-docs/proposals/derived-feature-register.md.
+      - name: Capability manifest is consistent with the repository
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/kitregister check -dir . ${BASE_SHA:+-base "$BASE_SHA"}
+          if [ -n "${BASE_SHA:-}" ]; then
+            printf '%s\n' "$PR_BODY" | go run ./cmd/kitregister impact -dir . -base "$BASE_SHA"
+          fi
       - name: Fuzz the identity parser briefly
         run: go test -run '^$' -fuzz FuzzFromRequest -fuzztime 30s ./gateway/
       - name: Fuzz the signed identity verifier briefly

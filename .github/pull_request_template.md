@@ -2,6 +2,10 @@
 
 <!-- One or two sentences. -->
 
+## Feature impact
+
+Write `Feature impact: none` for a routine fix, or name each capability the change adds, changes or retires, for example `Feature impact: adds circuit.job-queue`. The check asks for this line only when the change adds a unit under a capability root without a manifest entry.
+
 ## Prediction
 
 Complete this section only if the change alters the agent harness (AGENTS.md, CLAUDE.md, recipes, lints, skills or templates). The section is optional, and no check requires it.

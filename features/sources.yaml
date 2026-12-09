@@ -1,0 +1,18 @@
+# The components the generated register reads, each pinned to a commit. An app
+# needs no sources file: kitregister reads the repository it is run in. This
+# file is for a group of components, as Backbar has.
+schema: 1
+components:
+  - name: Circuit
+    repo: vps-app-kit
+    github: uppertoe/vps-app-kit
+    ci_workflow: ci.yml
+    self: true
+    ref: HEAD
+    manifest: capabilities.yaml
+  - name: Machine
+    repo: vps-base-template
+    github: uppertoe/vps-base-template
+    ci_workflow: ci.yml
+    ref: f0870b33f3c6ac4025365ffed087f9a05d2d5b61
+    manifest: "staged:staged/vps-base-template.capabilities.yaml"
