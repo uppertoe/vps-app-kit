@@ -487,10 +487,10 @@ func (q *Queue) run(ctx context.Context, worker string, j Job) {
 	// runs with ctx as it is, as before teams existed.
 	base := ctx
 	if j.Team != "" {
-		base = verified.Mark(gateway.WithIdentity(ctx, gateway.Identity{Team: j.Team}), j.Team)
+		base = verified.MarkJob(verified.Mark(gateway.WithIdentity(ctx, gateway.Identity{Team: j.Team}), j.Team))
 	} else {
 		// A job with no team names no team, whatever ctx carried.
-		base = verified.Mark(ctx, "")
+		base = verified.MarkJob(verified.Mark(ctx, ""))
 	}
 	jctx, cancel := context.WithCancel(base)
 	defer cancel()

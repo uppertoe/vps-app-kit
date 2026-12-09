@@ -58,3 +58,13 @@ func Person(ctx context.Context) (email, card string, roles []string, ok bool) {
 	p, ok := ctx.Value(personKey{}).(person)
 	return p.email, p.card, append([]string(nil), p.roles...), ok
 }
+
+type jobKey struct{}
+
+// MarkJob returns ctx marked as the context of a job the queue is running.
+// The store of each team's file reads it to hold jobs to a share of the open
+// handles. Only the queue marks it, so an app cannot claim to be a job.
+func MarkJob(ctx context.Context) context.Context { return context.WithValue(ctx, jobKey{}, true) }
+
+// IsJob reports whether ctx is the context of a running job.
+func IsJob(ctx context.Context) bool { v, _ := ctx.Value(jobKey{}).(bool); return v }
