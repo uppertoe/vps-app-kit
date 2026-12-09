@@ -1,8 +1,6 @@
-//go:build kittest
-
 // Package testsigner records that testkit.SignedIdentity is standing in for
-// a gateway in the current test binary. A binary that is not built with
-// -tags kittest never records it, so the answer in production is always no.
+// a gateway in the current test binary. Only testkit calls Mark, and an
+// app's image does not import testkit, so a running server never records it.
 package testsigner
 
 import "sync/atomic"
