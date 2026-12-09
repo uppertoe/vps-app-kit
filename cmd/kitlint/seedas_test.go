@@ -3,11 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestSeedAsOnlyUnderCmdOrTests(t *testing.T) {
+func TestSeedAsOnlyUnderCmdSeedOrTests(t *testing.T) {
 	root := t.TempDir()
 	put := func(rel, src string) {
 		p := filepath.Join(root, rel)
@@ -19,6 +20,11 @@ func TestSeedAsOnlyUnderCmdOrTests(t *testing.T) {
 	use := "package x\nimport (\n\t\"context\"\n\t\"github.com/uppertoe/vps-app-kit/seed\"\n)\nvar _ = seed.As(context.Background(), struct{}{})\n"
 	aliased := strings.Replace(strings.Replace(use, `"github.com/uppertoe/vps-app-kit/seed"`, `sd "github.com/uppertoe/vps-app-kit/seed"`, 1), "seed.As", "sd.As", 1)
 	put("cmd/seed/main.go", use)
+	put("cmd/other/main.go", use)
+	dot := "package x\nimport . \"github.com/uppertoe/vps-app-kit/seed\"\nvar _ = As\n"
+	put("cmd/other/dot.go", dot)
+	put("cmd/seed/allowed.go", dot)
+	put("internal/store/allowed_test.go", dot)
 	put("internal/store/seed_test.go", use)
 	put("internal/store/store.go", use)
 	put("internal/web/web.go", aliased)
@@ -28,7 +34,8 @@ func TestSeedAsOnlyUnderCmdOrTests(t *testing.T) {
 	for _, f := range got {
 		files = append(files, strings.SplitN(f.pos, ":", 2)[0])
 	}
-	if len(got) != 2 || !strings.Contains(strings.Join(files, " "), "internal/store/store.go") || !strings.Contains(strings.Join(files, " "), "internal/web/web.go") {
+	want := []string{"cmd/other/dot.go", "cmd/other/main.go", "internal/store/store.go", "internal/web/web.go"}
+	if !slices.Equal(files, want) {
 		t.Errorf("findings: %v", got)
 	}
 }

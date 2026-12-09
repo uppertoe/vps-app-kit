@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/seed"
@@ -106,5 +107,26 @@ func TestAsSeedsAFilesApp(t *testing.T) {
 	}
 	if _, err := p.Check(other, "notes", "n1", ownership.Read); err == nil {
 		t.Error("another seeded team reached the first team's record")
+	}
+}
+
+func TestAsUsesTheGatewayTeam(t *testing.T) {
+	for _, tc := range []struct {
+		name, team, old, want string
+	}{
+		{"empty", "", "", ""},
+		{"current only", "ws-a", "", "ws-a"},
+		{"old only", "", "ws-a", "ws-a"},
+		{"agree", "ws-a", "ws-a", "ws-a"},
+		{"conflict", "ws-a", "ws-b", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := seed.As(context.Background(), gateway.Identity{Team: tc.team, Tenant: tc.old}) // retired-term-ok: deprecated alias
+			id, present := gateway.From(ctx)
+			team, marked := verified.Team(ctx)
+			if !present || !marked || id.Team != tc.want || team != tc.want {
+				t.Errorf("gateway team %q (present %t), verified team %q (marked %t), want %q", id.Team, present, team, marked, tc.want)
+			}
+		})
 	}
 }

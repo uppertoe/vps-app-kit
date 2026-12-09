@@ -20,11 +20,14 @@ import (
 // defined, so a program that ships cannot be built with a reference to it; the
 // tag is fixed when the program is compiled, and nothing in a running program
 // can set it. kitlint refuses the tag in a Dockerfile, in a build input and
-// beside GOFLAGS, and refuses a call to As outside cmd/ and a _test.go file.
+// beside GOFLAGS, and refuses a call to As outside cmd/seed and a _test.go file.
 //
 // For an app whose teams keep their records in files, make the team's file
 // first, with teamstore's Ensure on the context As returns, as the router does
 // on a request.
 func As(ctx context.Context, id gateway.Identity) context.Context {
-	return verified.MarkForTest(gateway.WithIdentity(ctx, id), id.Team, id.Email, id.Card, id.Roles)
+	ctx = gateway.WithIdentity(ctx, id)
+	// WithIdentity resolves the current and legacy team fields, including disagreement.
+	id, _ = gateway.From(ctx)
+	return verified.MarkForTest(ctx, id.Team, id.Email, id.Card, id.Roles)
 }

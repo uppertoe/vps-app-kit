@@ -53,7 +53,7 @@ app should be built some other way.
 | `release` | Names the build the app is running, from `RELEASE_ID`, a link-time flag or the git commit. |
 | `lifecycle` | Tracks the app from starting through ready, active and draining to stopped, and starts background work only once the app is active. |
 | `sqlitex` | Opens SQLite with WAL (confirmed, or it refuses to open), `synchronous=FULL` and foreign keys on an engine no older than 3.51.3, reports how long queries waited for the connection, how often a transaction was retried, the longest and slow transactions, the statements run and the WAL's size (`Counters`, `LogEvery`), runs numbered migrations and refuses an edited one, reports whether every migration has run, checks integrity, and writes the `VACUUM INTO` snapshot the backup copies. Every transaction begins `IMMEDIATE`, so a check and a write inside one transaction cannot be split, even by a second container on the same file; `RetryBusy` runs a transaction again when that container held the lock past the busy timeout. |
-| `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, team, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified team and person, for an offline seeding command (an app's `cmd/seed`), in both storage modes; for files, call `teamstore`'s `Ensure` on that context first, as the router does. It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/` or a test file. A command that must act as a team in production, such as an admin tool or a back-fill, is deliberately not offered. |
+| `seed` | Builds deterministic synthetic data for performance tests: a `Plan` gives each record's owner, team, time and text from its index alone, skewed so that a few owners hold most records; `ViaStore` seeds through the app's own store up to 10,000 records, `Bulk` writes larger sets and `Verify` reads a sample back through the store, and `Checksum` proves two datasets are the same. `seed.As(ctx, identity)` makes a context act as a verified team and person, for an offline seeding command (an app's `cmd/seed`), in both storage modes; for files, call `teamstore`'s `Ensure` on that context first, as the router does. It exists only in a binary built with `-tags kitseed` (`go run -tags kitseed ./cmd/seed`) or `-tags kittest`, so a build without them cannot refer to it, and `kitlint` refuses the tag in a Dockerfile, a build input or beside `GOFLAGS`, and a call outside `cmd/seed` or a test file, and the server itself refuses to serve (`serve.RunWith`) when the binary carries `kittest` or `kitseed`, or `dev` on anything but a loopback address. A command that must act as a team in production, such as an admin tool or a back-fill, is deliberately not offered. |
 | `egress` | The only HTTP client an app uses for outside services. Reaches only the hosts in `app.yaml`, over HTTPS on port 443, and never an internal address other than the server's egress proxy (`VPS_EGRESS_PROXY`). |
 | `wallclock` | Loads the app's time zone from the embedded zone database, reads a date and time a person typed as an instant and refuses a time the clocks skip or repeat unless the app chooses one, gives a day's start and end (23 or 25 hours when the clocks change), and writes UTC stamps that sort as text and UTC times for calendar files. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
@@ -1621,6 +1621,14 @@ migration has been edited or removed, or when an app with migrations declares
 keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
+
+## Upgrading from v0.29.0
+
+If the performance seeder uses `seed.As`, keep the call in `cmd/seed` and run
+`go run -tags perf,kitseed ./cmd/seed`. Build the server without `kitseed` or
+`kittest`. For a local `dev` build, bind the public listener to loopback. If
+the app also enables the coordinator listener, set
+`KIT_INTERNAL_ADDR=127.0.0.1:8081` so that it listens on loopback too.
 
 ## Upgrading from v0.28
 

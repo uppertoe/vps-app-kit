@@ -42,7 +42,7 @@ permissions: {}
 env:
   # kitmutate runs at this version, as app-ci.yml's checks do. Raise it with
   # each kit release; the release guard refuses a tag it does not match.
-  KIT_TOOLS: v0.29.0
+  KIT_TOOLS: v0.29.1
 
 jobs:
   mutation:

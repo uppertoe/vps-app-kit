@@ -281,6 +281,10 @@ func RunWith(ctx context.Context, o Options) error {
 			return err
 		}
 	}
+	if err := refuseBuild(ln.Addr()); err != nil {
+		_ = ln.Close()
+		return err
+	}
 	var internal *http.Server
 	if o.Internal != nil {
 		iln := o.InternalListener
@@ -297,6 +301,11 @@ func RunWith(ctx context.Context, o Options) error {
 				_ = ln.Close()
 				return fmt.Errorf("serve: the internal listener: %w", err)
 			}
+		}
+		if err := refuseBuild(ln.Addr(), iln.Addr()); err != nil {
+			_ = ln.Close()
+			_ = iln.Close()
+			return err
 		}
 		internal = &http.Server{
 			Handler:           o.Internal,

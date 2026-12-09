@@ -16,7 +16,7 @@ import (
 const seedPkg = "github.com/uppertoe/vps-app-kit/seed"
 
 // checkSeedAs refuses a call to seed.As, which makes a context act as a
-// verified team for an offline seeding command, anywhere but under cmd/ or in
+// verified team for an offline seeding command, anywhere but under cmd/seed or in
 // a _test.go file. The function exists only when the tag kitseed or kittest is
 // set, so a build that ships fails to compile if it is referred to; this
 // finds the reference earlier, in the file that makes it.
@@ -37,7 +37,7 @@ func checkSeedAs(root string, _ *manifest.Manifest) []finding {
 		}
 		rel, _ := filepath.Rel(root, path)
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
-			rel == "cmd" || strings.HasPrefix(rel, "cmd"+string(filepath.Separator)) {
+			strings.HasPrefix(rel, filepath.Join("cmd", "seed")+string(filepath.Separator)) {
 			return nil
 		}
 		src, err := os.ReadFile(path)
@@ -56,6 +56,11 @@ func checkSeedAs(root string, _ *manifest.Manifest) []finding {
 				if im.Name != nil {
 					name = im.Name.Name
 				}
+				if name == "." {
+					pos := fset.Position(im.Pos())
+					out = append(out, finding{pos.String(), "seed-as", "a dot import of the seed package hides references to seed.As; import it by name"})
+					continue
+				}
 				names[name] = true
 			}
 		}
@@ -67,7 +72,7 @@ func checkSeedAs(root string, _ *manifest.Manifest) []finding {
 				if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
 					pos := fset.Position(sel.Pos())
 					pos.Filename = rel
-					out = append(out, finding{pos.String(), "seed-as", "seed.As makes a context act as a verified team, for an offline seeding command; it may be called only under cmd/ or in a _test.go file, never in the code the server runs"})
+					out = append(out, finding{pos.String(), "seed-as", "seed.As makes a context act as a verified team, for an offline seeding command; it may be called only under cmd/seed or in a _test.go file, never in the code the server runs"})
 				}
 			}
 			return true
