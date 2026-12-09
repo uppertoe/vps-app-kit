@@ -20,6 +20,7 @@ at its next update.
 | [Portability](#portability) | Running the kit without the platform |
 | [Signed identity](#signed-identity) | The gateway's signed assertion, enforcement, key rotation and testing |
 | [Health, readiness and shutdown](#health-readiness-and-shutdown) and [Lifecycle](#lifecycle) | The probes, the five stages and draining |
+| [Recurring work](#recurring-work) | Schedules that survive downtime, and what a missed run becomes |
 | [Work that must run in one place](#work-that-must-run-in-one-place), [Background work](#background-work) and [Email through the job queue](#email-through-the-job-queue) | Leases, the job queue and mail |
 | [Noticeboard events](#noticeboard-events) and [Shown inside the Front desk](#shown-inside-the-front-desk) | Reporting events and framing an app |
 | [Records within a page](#records-within-a-page) | Declaring tables, tenants, records added for someone else and the access matrix |
@@ -53,6 +54,7 @@ app should be built some other way.
 | `wallclock` | Loads the app's time zone from the embedded zone database, reads a date and time a person typed as an instant and refuses a time the clocks skip or repeat unless the app chooses one, gives a day's start and end (23 or 25 hours when the clocks change), and writes UTC stamps that sort as text and UTC times for calendar files. |
 | `webhook` | Verifies signed deliveries (Standard Webhooks and GitHub), refuses stale and replayed ones, and rate-limits refusals. |
 | `lease` | Lets one process at a time run work that must not run twice, such as a scheduled job, when two versions of the app share one database during a deploy. |
+| `schedule` | Recurring work that survives downtime: each occurrence is written to the app's database with a stable key, a stated rule (`coalesce`, `all` or `skip`) decides what a missed run becomes, runs never overlap unless asked, and a restore from an older backup runs an occurrence once. Built on `jobs`, `lease` and `wallclock`. |
 | `jobs` | A small job queue in the app's SQLite database, and the default way to do work outside a request: a fixed number of workers, retries with a growing delay, recovery of jobs a crash left running, and idempotency keys. |
 | `mail` | Sends plain-text email through SES over SMTP with STARTTLS, to a demonstration's capture listener, or prints it to the log in development, chosen with `FromEnv`; `NewQueue` sends through the job queue. Refuses line breaks in any header. |
 | `device` | Keeps a small, signed value in a cookie on the visitor's device, for an app that must tell devices apart when nobody is signed in. It is the only way an app reads or writes a cookie, and it can read an older itsdangerous cookie once so that a device keeps its identity when an app moves from Python. |
@@ -376,6 +378,65 @@ serve.RunWith(ctx, serve.Options{Addr: addr, Handler: lc.Track(rt), Log: log,
 
 Two versions can both be active for a few seconds while the old one drains,
 so work that must run in one place at a time also takes the singleton lease.
+
+## Recurring work
+
+A `time.Ticker` under a lease forgets every run that falls due while the box
+is down or a deploy replaces the container. The `schedule` package keeps a
+record instead. Each time a schedule falls due is an occurrence, named by the
+schedule and the instant it fell due in UTC (`digest@2026-12-01T15:30:00Z`).
+A planner writes each occurrence to the table `sched_run` and enqueues its job
+under that name in one transaction, then moves the schedule's watermark
+forward in the same transaction. The watermark and the occurrences live in the
+app's own database, so a restore from backup moves them back together with the
+data. Each occurrence is an ordinary `jobs` job, so retries, shutdown
+handling and the rule that an old release never claims a new release's job
+are the queue's own.
+
+```go
+sc, err := schedule.New(ctx, db, q, log) // q is the app's jobs.Queue
+daily, _ := schedule.NewDaily("02:30", "Australia/Melbourne")
+err = sc.Add(schedule.Spec{
+	Name:    "digest",
+	Rule:    daily, // or schedule.Every{Interval: 15 * time.Minute}
+	Handler: func(ctx context.Context, r schedule.Run) error {
+		// r.Key is the same on every attempt of this occurrence.
+		return sendDigest(ctx, r.Due, r.Key)
+	},
+})
+l, _ := lease.New(ctx, db, "scheduler", lease.Options{Log: log})
+lc.OnActive("jobs", q.Run)
+lc.OnActive("scheduler", sc.Leased(l))
+```
+
+Declare every schedule with `Add` before the queue starts. The names
+`sched_state` and `sched_run` are part of the package's contract, and the
+package creates them itself.
+
+| Situation | What happens |
+|---|---|
+| First start of a schedule | Nothing is owed for the time before it existed. |
+| Down at the due time, `Missed: schedule.Coalesce` (the default) | The newest missed occurrence within `MaxCatchUp` (36 hours by default) runs once. Older ones are recorded as `skipped: coalesced`, and any beyond `MaxCatchUp` as `skipped: stale`. |
+| `Missed: schedule.All` | Every missed occurrence within `MaxCatchUp` runs, oldest first. Use it with `Overlap: schedule.OverlapQueue`. |
+| `Missed: schedule.Skip` | An occurrence runs only if it is planned within a minute of its due time. |
+| Clocks go forward past a daily time (02:30 in Melbourne, first Sunday of October) | The occurrence is due at the first instant after the gap, so the day still has one and it never runs early. |
+| Clocks go back over a daily time (02:30, first Sunday of April) | The occurrence is due at the first 02:30 only. |
+| `Every` | Instants are multiples of the interval from the Unix epoch, so a restart does not shift them and daylight saving does not touch them. |
+| An occurrence falls due while the last one is unfinished | `OverlapSkip` (the default) records it as `skipped: overlap`; `OverlapQueue` lets it wait its turn. |
+| The handler returns an error | The job retries with a growing delay up to `Attempts` (3 by default), then is `failed`, with the first 300 characters of the error kept. Never put a secret in an error. |
+| A stop or deploy in the middle of a run | The run goes back to the queue without using an attempt, and the next process runs it as attempt 1. |
+| Restore from an older backup | Occurrences after the backup are owed again and the missed rule applies, so a three-day-old backup runs the newest one once. |
+| The clock steps backwards | The watermark only moves forward, so nothing runs twice. |
+
+A handler may run twice after a crash, and a restore can repeat work done
+after the backup was taken. Send `Run.Key` as the idempotency key of any
+outside call, and make any write to the database a replace keyed by `Run.Due`.
+Finished occurrences are kept for 90 days (`Scheduler.Keep`). `Status`
+reports each schedule's watermark, next due instant and recent occurrences
+from the database alone, so another process can print it.
+
+A schedule is code, not configuration, so it is not part of `app.yaml` and the
+declaration does not list it.
 
 ## Work that must run in one place
 
