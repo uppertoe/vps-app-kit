@@ -745,7 +745,7 @@ func (m *Manifest) validateTeams(bad func(string, ...any)) {
 // which tables belong in each team's file and which in the shared one.
 // A check that exempts the kit's tables names these and no prefix, so an
 // app's own table called sched_shifts is never mistaken for one of them.
-var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_team", "kit_webhook_deliveries", "sched_run", "sched_state"}
+var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_team", "kit_team_stats", "kit_team_tombstone", "kit_webhook_deliveries", "sched_run", "sched_state"}
 
 // IsKitTable reports whether name is one of KitTables.
 func IsKitTable(name string) bool {

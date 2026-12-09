@@ -87,3 +87,13 @@ func MarkJob(ctx context.Context) context.Context { return context.WithValue(ctx
 
 // IsJob reports whether ctx is the context of a running job.
 func IsJob(ctx context.Context) bool { v, _ := ctx.Value(jobKey{}).(bool); return v }
+
+// Lifecycle is the key to the team store's operations that take a team
+// identifier as a parameter: counting a team's records, removing its file and
+// burying or reviving it. Only packages under this module can name the type,
+// so an app cannot call them with a team of its choice. ownership and teams
+// hold it for the coordinator's lifecycle handler.
+type Lifecycle struct{ _ struct{} }
+
+// LifecycleKey is the one value of Lifecycle.
+var LifecycleKey = Lifecycle{}

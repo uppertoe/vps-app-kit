@@ -16,6 +16,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 )
 
 // Options configure a Router.
@@ -543,6 +545,12 @@ func (rt *Router) teamFileRefused(w http.ResponseWriter, r *http.Request, team s
 	lg := rt.opts.Log
 	if lg == nil {
 		lg = slog.Default()
+	}
+	if errors.Is(err, teamstore.ErrTombstoned) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("This team has been removed.\n"))
+		return
 	}
 	lg.Error("a team's file could not be opened", "team", team, "err", err)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

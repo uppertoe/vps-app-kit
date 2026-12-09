@@ -2,7 +2,11 @@
 
 package ownership
 
-import "github.com/uppertoe/vps-app-kit/gateway"
+import (
+	"context"
+
+	"github.com/uppertoe/vps-app-kit/gateway"
+)
 
 // mutationBuild is true only in the mutation build.
 const mutationBuild = false
@@ -19,3 +23,6 @@ func noteMutation(string, string, gateway.Identity, bool) {}
 func noteMutationUnder(string, string, gateway.Identity, bool, string) {}
 
 func guardMutation() {}
+
+// mutateFile returns ctx unchanged outside the mutation build.
+func (p *Policy) mutateFile(ctx context.Context, _ table) context.Context { return ctx }
