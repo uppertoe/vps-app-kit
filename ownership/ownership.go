@@ -158,12 +158,15 @@ type Policy struct {
 // unverified request would name no team at all, or one nobody signed.
 // A forgotten change on the server is therefore a refused start rather than
 // an open one. Tests need both too: testkit.SignedIdentity sets them.
-const SettingTeam = "GATEWAY_SENDS_TENANT"
+//
+// The setting was GATEWAY_SENDS_TENANT before the rename. // retired-term-ok: deprecated alias, removed in v0.30.0
+// Either name at "true" turns teams on, until v0.30.0.
+const SettingTeam = gateway.EnvSendsTeam
 
 // teamsSettings refuses to start an app that declares teams unless the
 // server confirms both settings.
 func teamsSettings() error {
-	if os.Getenv(SettingTeam) != "true" {
+	if !gateway.SendsTeams() {
 		return fmt.Errorf("ownership: app.yaml declares teams, so the app starts only once the server confirms that its gateway signs a team claim for this app; then set %s=true", SettingTeam)
 	}
 	if mode, err := gateway.ParseAssertionMode(os.Getenv(gateway.EnvAssertion)); err != nil || mode != gateway.AssertionEnforce {
@@ -183,7 +186,7 @@ var ErrTeamsUndeclared = errors.New("ownership: " + SettingTeam + "=true says th
 // an app that legitimately keeps no teams never has it. testkit's signer sets
 // it for every test app, so a test binary that testkit marks is let through.
 func noTeamsSetting() error {
-	if os.Getenv(SettingTeam) == "true" && !testsigner.Marked() {
+	if gateway.SendsTeams() && !testsigner.Marked() {
 		return ErrTeamsUndeclared
 	}
 	return nil

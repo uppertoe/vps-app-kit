@@ -22,12 +22,14 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/testsigner"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
 )
@@ -113,6 +115,8 @@ type Router struct {
 	// sealed is set by the first request; registering a route after that
 	// panics. Atomic, because requests are served concurrently.
 	sealed atomic.Bool
+	// teamless makes the refusal for a teamless app log once.
+	teamless sync.Once
 	// shed bounds the requests answered at once; nil when switched off.
 	shed *shedder
 	// assert checks the signed identity assertion; its mode may be off.
@@ -271,6 +275,22 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 		// ownership.New records with gateway.RequireTeams; there is no
 		// option to forget. The dev stand-in carries its own team.
 		teamScoped := gateway.TeamsRequired()
+		if !teamScoped && gateway.SendsTeams() && !testsigner.Marked() {
+			// The server says its gateway signs a team claim for this app,
+			// yet no manifest declared teams, so every team's records would
+			// be served alike. The router is built before ownership.New
+			// has run, so the refusal comes with the first gated request;
+			// ownership.New refuses at start-up for an app that calls it.
+			rt.teamless.Do(func() {
+				lg := rt.opts.Log
+				if lg == nil {
+					lg = slog.Default()
+				}
+				lg.Error("router: " + gateway.EnvSendsTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every gated request is refused. Add a teams: section and a team: column to each table under records, or remove the setting from the app's settings on the server")
+			})
+			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
+			return
+		}
 		if !id.Dev || !teamScoped {
 			id.Team = ""
 		}

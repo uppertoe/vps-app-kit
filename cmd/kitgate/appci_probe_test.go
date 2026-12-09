@@ -5,7 +5,7 @@ package main
 // design before the build. They run the step's own script with stand-ins
 // for docker and curl, in a directory laid out as an app's checkout:
 //
-//   - a team-scoped app is started with GATEWAY_SENDS_TENANT=true,
+//   - a team-scoped app is started with GATEWAY_SENDS_TEAM=true,
 //     GATEWAY_ASSERTION=enforce and GATEWAY_SIGNING_KEYS_FILE naming the dev
 //     key set, which is mounted into the container;
 //   - without testdata/dev-signing-keys.pub the step fails, naming the file,
@@ -175,8 +175,8 @@ func TestProbeStartsATeamScopedAppWithTheSettings(t *testing.T) {
 	if !r.ok {
 		t.Fatalf("the probe failed on a team-scoped app with the dev key set:\n%s", r.out)
 	}
-	if v, _ := r.env("GATEWAY_SENDS_TENANT"); v != "true" {
-		t.Errorf("GATEWAY_SENDS_TENANT is %q, want true: %q", v, r.runArgs)
+	if v, _ := r.env("GATEWAY_SENDS_TEAM"); v != "true" {
+		t.Errorf("GATEWAY_SENDS_TEAM is %q, want true: %q", v, r.runArgs)
 	}
 	if v, _ := r.env("GATEWAY_ASSERTION"); v != "enforce" {
 		t.Errorf("GATEWAY_ASSERTION is %q, want enforce: %q", v, r.runArgs)
@@ -208,7 +208,7 @@ func TestProbeWithoutTeamsUnchanged(t *testing.T) {
 	if !r.ok {
 		t.Fatalf("the probe failed on an app without teams:\n%s", r.out)
 	}
-	for _, k := range []string{"GATEWAY_SENDS_TENANT", "GATEWAY_ASSERTION", "GATEWAY_SIGNING_KEYS_FILE"} {
+	for _, k := range []string{"GATEWAY_SENDS_TEAM", "GATEWAY_ASSERTION", "GATEWAY_SIGNING_KEYS_FILE"} {
 		if _, ok := r.env(k); ok {
 			t.Errorf("an app without teams was given %s: %q", k, r.runArgs)
 		}
@@ -230,8 +230,8 @@ func TestProbeStartsAnAppThatStillSaysTenancy(t *testing.T) {
 	if !r.ok {
 		t.Fatalf("the probe failed on an app that declares tenancy:\n%s", r.out)
 	}
-	if v, _ := r.env("GATEWAY_SENDS_TENANT"); v != "true" {
-		t.Errorf("GATEWAY_SENDS_TENANT is %q, want true: %q", v, r.runArgs)
+	if v, _ := r.env("GATEWAY_SENDS_TEAM"); v != "true" {
+		t.Errorf("GATEWAY_SENDS_TEAM is %q, want true: %q", v, r.runArgs)
 	}
 	if v, _ := r.env("GATEWAY_ASSERTION"); v != "enforce" {
 		t.Errorf("GATEWAY_ASSERTION is %q, want enforce: %q", v, r.runArgs)

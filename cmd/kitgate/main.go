@@ -282,7 +282,7 @@ type tester struct {
 	key          signedid.Key          // the gateway's signing key
 	appChecks    bool                  // the app reported checking the assertion
 	// teams is true when app.yaml declares teams: the app then starts
-	// only with GATEWAY_SENDS_TENANT=true and in enforce.
+	// only with GATEWAY_SENDS_TEAM=true and in enforce.
 	teams bool
 }
 

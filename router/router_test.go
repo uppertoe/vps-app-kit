@@ -704,3 +704,47 @@ func TestTeamsFollowsTheManifest(t *testing.T) {
 		t.Fatalf("with teams required:\n%s", out)
 	}
 }
+
+// A server that says its gateway signs a team claim for the app, with no
+// manifest declaring teams, gets a router that refuses every gated request,
+// whichever name the setting has, while the health probe still answers.
+func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
+	if gateway.TeamsRequired() {
+		t.Skip("another test required teams in this process")
+	}
+	for _, name := range []string{gateway.EnvSendsTeam, gateway.EnvSendsTenant} { // retired-term-ok: deprecated alias
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "true")
+			rt := New(Options{PublicOrigin: origin, App: "notes"})
+			rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
+			get := func(path string) int {
+				r := httptest.NewRequest("GET", path, nil)
+				r.Header.Set(gateway.HeaderEmail, "u@example.net")
+				r.Header.Set(gateway.HeaderUser, "u@example.net")
+				r.Header.Set(gateway.HeaderRoles, "user")
+				w := httptest.NewRecorder()
+				rt.ServeHTTP(w, r)
+				return w.Code
+			}
+			if got := get("/home"); got != http.StatusServiceUnavailable {
+				t.Errorf("a gated route: %d, want 503", got)
+			}
+			if got := get("/healthz"); got != http.StatusOK {
+				t.Errorf("/healthz: %d, want 200", got)
+			}
+		})
+	}
+	t.Setenv(gateway.EnvSendsTeam, "")
+	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
+	rt := New(Options{PublicOrigin: origin, App: "notes"})
+	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
+	r := httptest.NewRequest("GET", "/home", nil)
+	r.Header.Set(gateway.HeaderEmail, "u@example.net")
+	r.Header.Set(gateway.HeaderUser, "u@example.net")
+	r.Header.Set(gateway.HeaderRoles, "user")
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("no setting: %d, want 200", w.Code)
+	}
+}

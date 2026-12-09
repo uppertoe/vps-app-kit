@@ -1,12 +1,14 @@
 package ownership
 
+import "github.com/uppertoe/vps-app-kit/gateway"
+
 // Names from before tenant was renamed team. Each is the new name under its // retired-term-ok: deprecated alias, removed in v0.30.0
 // old spelling, and is removed in v0.30.0.
 
-// SettingTenant is SettingTeam. // retired-term-ok: deprecated alias, removed in v0.30.0
+// SettingTenant is the server setting's name before the rename, which is still read. // retired-term-ok: deprecated alias, removed in v0.30.0
 //
 // Deprecated: use SettingTeam. Removed in v0.30.0.
-const SettingTenant = SettingTeam // retired-term-ok: deprecated alias, removed in v0.30.0
+const SettingTenant = gateway.EnvSendsTenant // retired-term-ok: deprecated alias, removed in v0.30.0
 
 // ErrNoTenant is ErrNoTeam. // retired-term-ok: deprecated alias, removed in v0.30.0
 //

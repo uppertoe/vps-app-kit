@@ -45,7 +45,7 @@ func (t *tester) keySet() string {
 }
 
 // readTeams reads whether app.yaml declares teams. Such an app starts
-// only with GATEWAY_SENDS_TENANT=true and with the assertion enforced, so
+// only with GATEWAY_SENDS_TEAM=true and with the assertion enforced, so
 // kitgate refuses any other -assertion before it starts anything. The
 // standard gateway signs no team claim, so through Caddy every person
 // kitgate signs in is in no team: the route levels are checked that
