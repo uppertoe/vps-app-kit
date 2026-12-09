@@ -204,6 +204,9 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 	if err := m.Resolve(); err != nil {
 		return nil, err
 	}
+	if m.TeamFiles() {
+		return nil, errors.New("ownership: teams.storage is files, which package teamstore serves; ownership does not read an app whose teams keep their records in files yet")
+	}
 	if m.TeamScoped() {
 		if err := teamsSettings(); err != nil {
 			return nil, err

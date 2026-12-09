@@ -114,6 +114,13 @@ type Teams struct {
 	// Label names one team in plain words, such as "Team", for the
 	// generated records page.
 	Label string `yaml:"label"`
+	// Storage says where each team's records are kept. "files" keeps every
+	// team's records in a SQLite file of its own (package teamstore), so a
+	// table has no team column and a table the whole organisation shares says
+	// scope: app. "rows" or empty keeps all teams in the app's one database,
+	// told apart by a team column on each table, which is the layout before
+	// teamstore and is removed in a later release.
+	Storage string `yaml:"storage"`
 }
 
 // Record declares one table of records that belong to people.
@@ -199,6 +206,52 @@ type Record struct {
 	// starts from, such as the resources a booking app offers, is such a
 	// baseline. Optional; needs Team.
 	Baseline bool `yaml:"baseline"`
+	// Scope is where the table lives when teams keep their records in files
+	// (teams.storage: files). "team", or empty, means each team's file, and is
+	// what a records table is unless it says otherwise. "app" means the
+	// app's one database, shared by every team, and needs a Reason. It is
+	// refused when the app keeps teams in rows.
+	Scope string `yaml:"scope"`
+}
+
+// Storage values for Teams.Storage.
+const (
+	StorageRows  = "rows"
+	StorageFiles = "files"
+)
+
+// Scope values for Record.Scope.
+const (
+	ScopeTeam = "team"
+	ScopeApp  = "app"
+)
+
+// TeamFiles reports whether each team's records are kept in a file of its
+// own.
+func (m *Manifest) TeamFiles() bool {
+	return m.Teams != nil && m.Teams.Storage == StorageFiles
+}
+
+// AppScope reports whether the table is declared scope: app, which is only
+// ever so when teams keep their records in files.
+func (r Record) AppScope() bool { return r.Scope == ScopeApp }
+
+// ScopeOf returns the scope of the declared table: ScopeTeam or ScopeApp when
+// teams keep their records in files, and "" otherwise, or when the table is
+// not declared.
+func (m *Manifest) ScopeOf(table string) string {
+	if !m.TeamFiles() {
+		return ""
+	}
+	for _, r := range m.Records {
+		if r.Table == table {
+			if r.Scope == ScopeApp {
+				return ScopeApp
+			}
+			return ScopeTeam
+		}
+	}
+	return ""
 }
 
 // Singular names one record in plain words: LabelSingular, or Label with its
@@ -640,9 +693,36 @@ func (m *Manifest) validateTeams(bad func(string, ...any)) {
 		if len(m.Records) == 0 {
 			bad("teams is declared, but records declares no table to keep apart")
 		}
+		switch m.Teams.Storage {
+		case "", StorageRows, StorageFiles:
+		default:
+			bad("teams.storage must be files or rows, not %q", m.Teams.Storage)
+		}
 	}
 	for i, r := range m.Records {
 		where := fmt.Sprintf("records[%d]", i)
+		switch {
+		case r.Scope != "" && r.Scope != ScopeTeam && r.Scope != ScopeApp:
+			bad("%s: scope must be team or app, not %q", where, r.Scope)
+			continue
+		case r.Scope != "" && !m.TeamFiles():
+			bad("%s: scope needs teams with storage: files, where each team's records are kept in a file of its own", where)
+			continue
+		case m.TeamFiles() && r.Scope == ScopeApp && strings.TrimSpace(r.Reason) == "":
+			bad("%s: %s is scope: app, so it is kept in the app's one database for every team to share; reason says why, and is published on the records page", where, r.Table)
+			continue
+		case m.TeamFiles() && r.Scope == ScopeApp && ownedByPerson(r):
+			bad("%s: %s is scope: app, so every team shares it, and a private, managed or on_behalf rule keys a record on the person's address alone, which is the same address in every team and would show one team's records to another; use public or role:<name> in an app table, or keep the table in each team's file", where, r.Table)
+			continue
+		case m.TeamFiles() && (r.Team != "" || r.Baseline):
+			bad("%s: teams keep their records in files, so %s has no team column and no baseline: the file is the team. Remove team and baseline; a table every team shares is scope: app with a reason, and rows every team reads are such a table", where, r.Table)
+			continue
+		case m.TeamFiles():
+			if r.ChildOf != "" && m.ScopeOf(r.ChildOf) != m.ScopeOf(r.Table) && m.ScopeOf(r.ChildOf) != "" {
+				bad("%s: %s is a child of %s, which is in another scope, and a key cannot cross from one database file to another", where, r.Table, r.ChildOf)
+			}
+			continue
+		}
 		switch {
 		case m.Teams == nil && r.Team != "":
 			bad("%s: team names a column, but the app declares no teams", where)
@@ -984,4 +1064,16 @@ func (m *Manifest) validateEvents(bad func(string, ...any)) {
 		}
 		seen[e] = true
 	}
+}
+
+// ownedByPerson reports whether any of the table's modes ties a record to the
+// person who added it: private, managed:<role> or on_behalf:<role>.
+func ownedByPerson(r Record) bool {
+	for _, mode := range []string{r.Read, r.Change, r.CreateMode()} {
+		switch kind, _, _ := ParseMode(mode); kind {
+		case ModePrivate, ModeManaged, ModeOnBehalf:
+			return true
+		}
+	}
+	return false
 }

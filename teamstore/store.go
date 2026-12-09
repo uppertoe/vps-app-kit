@@ -378,7 +378,7 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 		if b, bad := s.broken[team]; bad {
 			if time.Now().Before(b.until) {
 				s.mu.Unlock()
-				return nil, nil, fmt.Errorf("%w: %v", ErrBroken, b.err)
+				return nil, nil, fmt.Errorf("%w: %w", ErrBroken, b.err)
 			}
 			delete(s.broken, team)
 		}
@@ -415,8 +415,12 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 			close(op.done)
 			if err != nil {
 				if errors.Is(err, errMigrate) {
+					// Every caller of a team whose migration failed gets
+					// ErrBroken, the first one and the ones refused during
+					// the retry period alike, each wrapping the cause.
 					s.broken[team] = broken{until: time.Now().Add(s.o.Retry), err: err}
 					s.o.Log.Error("team migration failed", "team", team, "err", err)
+					err = fmt.Errorf("%w: %w", ErrBroken, err)
 				}
 				s.broadcast()
 				s.mu.Unlock()
