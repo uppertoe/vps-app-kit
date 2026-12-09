@@ -1024,6 +1024,17 @@ no team, and so reach only baselines. `Seed` must handle every baseline
 table. kitmutate's `-ops` adds a `team`
 run that switches off only the team condition.
 
+The refusal runs the other way too. An app that declares no teams refuses to
+start (`ownership.ErrTeamsUndeclared`) when the server sets
+`GATEWAY_SENDS_TENANT=true`, because with no teams declared a rule such as
+`managed:admin` would cover every team's records. The message names what to
+add: a `teams:` section, a `team:` column on each table under `records`, and the
+migration. Machine sets the setting only for an app whose snippet carries the
+team marker, so an app that keeps no teams never has it; if one does, remove
+the setting from the app's settings on the server. Tests are unaffected:
+`testkit.SignedIdentity` stands in for the gateway and lets an app without
+teams start.
+
 An app that declares teams refuses to start unless the server sets
 `GATEWAY_SENDS_TENANT=true`, which means that the gateway signs a team
 claim for this app, and `GATEWAY_ASSERTION=enforce`. Tests need both too;

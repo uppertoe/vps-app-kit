@@ -65,6 +65,7 @@ import (
 	"sync"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/testsigner"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 )
@@ -171,6 +172,23 @@ func teamsSettings() error {
 	return nil
 }
 
+// ErrTeamsUndeclared means the server says that its gateway signs a team
+// claim for this app, and app.yaml declares no teams. Such an app would serve
+// every team's records alike, so it does not start.
+var ErrTeamsUndeclared = errors.New("ownership: " + SettingTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every team's records would be served alike. Add a teams: section to app.yaml, give each table in records: a team: column, and add the column in a migration; or, if this app keeps no teams, remove " + SettingTeam + " from the app's settings on the server")
+
+// noTeamsSetting refuses to start an app that declares no teams on a server
+// that says its gateway signs team claims for the app. Machine sets the
+// setting for an app only when the app's snippet carries the team marker, so
+// an app that legitimately keeps no teams never has it. testkit's signer sets
+// it for every test app, so a test binary that testkit marks is let through.
+func noTeamsSetting() error {
+	if os.Getenv(SettingTeam) == "true" && !testsigner.Marked() {
+		return ErrTeamsUndeclared
+	}
+	return nil
+}
+
 // New builds the policy from app.yaml's records and checks it against the
 // database: every declared table and column must exist, and every table an
 // Unrestricted value names must be declared. Call it after the migrations
@@ -187,6 +205,8 @@ func New(ctx context.Context, db *sql.DB, m *manifest.Manifest) (*Policy, error)
 		if err := teamsSettings(); err != nil {
 			return nil, err
 		}
+	} else if err := noTeamsSetting(); err != nil {
+		return nil, err
 	}
 	p := &Policy{db: db, tables: map[string]table{}, cardRoles: map[string]bool{}}
 	for _, r := range m.Roles {

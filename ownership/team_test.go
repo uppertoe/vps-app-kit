@@ -540,3 +540,46 @@ func TestPersonIsTakenFromTheVerifiedValue(t *testing.T) {
 		t.Fatalf("an identity nobody verified acted as %q with %v", got.Email, got.Roles)
 	}
 }
+
+// An app that declares no teams does not start on a server that says its
+// gateway signs a team claim for the app: with no teams declared, a rule such
+// as managed:admin would cover every team's records. An app on a server that
+// sends no team claim starts as before.
+func TestNoTeamsRefusedOnATeamGateway(t *testing.T) {
+	db, p := func() (*sql.DB, *manifest.Manifest) {
+		db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		if _, err := db.Exec(schema); err != nil {
+			t.Fatal(err)
+		}
+		m, err := manifest.Parse([]byte(testManifest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, m
+	}()
+	ctx := context.Background()
+
+	t.Setenv(SettingTeam, "true")
+	_, err := New(ctx, db, p)
+	if !errors.Is(err, ErrTeamsUndeclared) {
+		t.Fatalf("on a team gateway: %v, want ErrTeamsUndeclared", err)
+	}
+	for _, want := range []string{"teams:", "team:", SettingTeam} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message %q does not name %q", err, want)
+		}
+	}
+
+	// A server that sends no team claim leaves the app as it was, whether
+	// the setting is unset, empty or anything but exactly "true".
+	for _, v := range []string{"", "false", "1", "TRUE"} {
+		t.Setenv(SettingTeam, v)
+		if _, err := New(ctx, db, p); err != nil {
+			t.Errorf("%s=%q: %v, want the app to start", SettingTeam, v, err)
+		}
+	}
+}

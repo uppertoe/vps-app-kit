@@ -10,6 +10,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
+	"github.com/uppertoe/vps-app-kit/internal/testsigner"
 )
 
 // Signer signs each request testkit sends with an assertion, as the gateway
@@ -43,6 +44,10 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 	// testkit's signer signs each identity's team, so an app that
 	// declares teams may start (ownership.SettingTeam).
 	t.Setenv("GATEWAY_SENDS_TENANT", "true")
+	// An app that declares no teams still runs against this signer; the
+	// refusal that ownership.New makes for such an app on a team gateway is
+	// for a server, so it stands aside while testkit is the gateway.
+	t.Cleanup(testsigner.Mark())
 	return &Signer{key: k, app: app}
 }
 
