@@ -1121,7 +1121,7 @@ their own (package `teamstore`); the default, `rows`, is the layout with a team 
 table. With `files` a table under `records` lives in each team's file unless it says
 `scope: app` and gives a `reason:`, which puts it in the app's one database for every team to
 share. A table has no `team:` column and no `baseline:` then, because the file is the team, and
-a child table must be in the same scope as its parent, since a key cannot cross between files.
+a child table must be in the same scope as its parent, since a key cannot cross between files. A `scope: app` table may not use `private`, `managed:` or `on_behalf:`, which key a record on the person's address alone, the same in every team; only `public` and `role:<name>` are allowed, and `change: role:X` lets the holder of X in any one team change what every team sees.
 Where a table lives follows from the migration directory: the tables that the team migrations
 make are in the team files, and those that the app's own migrations make are in the app's
 database. `Store.CheckScope` runs at start-up, after the migrations, and refuses an app whose

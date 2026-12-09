@@ -39,6 +39,8 @@ records:
 
 A table of `scope: team` has no `team:` column. The column is what the current design uses to separate teams, and the file now does that. The `baseline` feature, rows with a NULL team that every team reads, becomes an ordinary `scope: app` table with `read: public`. A join between a team table and an app table is not possible in one statement, and the app does it in two.
 
+A table of `scope: app` is shared by every team, so its rules must not key a record on the person. `private`, `managed:` and `on_behalf:` identify the person by address alone, which is the same address in every team, whereas Interlock keys a person on (team, `sub`), so the manifest refuses those three modes on an app table. Only `public` and `role:<name>` are admitted, and `change: role:X` on an app table lets the holder of X in any one team change what every team sees, which is what an app table is, and the reason the declaration needs a written `reason:`.
+
 ### Where a table lives is checked, not trusted
 
 The location of a table follows from the migration directory: a table created by a migration in `migrations/team/` is in the team files, and one created in `migrations/` is in `app.db`. The manifest says only the exception, `scope: app` with its `reason:`, so the directory and the manifest are the only two places the fact appears and the start-up check compares them. At start-up, after the migrations, the kit reads the schema of `app.db` and refuses to start when any of these holds.

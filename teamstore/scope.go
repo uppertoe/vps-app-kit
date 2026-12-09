@@ -15,9 +15,25 @@ import (
 	"github.com/uppertoe/vps-app-kit/sqlitex"
 )
 
-// teamColumn matches a column name that holds a team: team, team_id,
-// tenant_key and the like, but not a word that merely contains one.
-var teamColumn = regexp.MustCompile(`(^|_)(team|tenant)(_id|_key)?($|_)`)
+// teamColumn matches, in a column's name once camel case is split into words
+// and lower-cased, a word that says whose records a row holds: team, teams,
+// teamid, team_id, team_key, tenant and workspace, with anything after the
+// last three. A word that merely contains one, such as teamwork or steam, is
+// not matched.
+var teamColumn = regexp.MustCompile(`(^|_)(teams?(_?(id|key))?|tenant[a-z0-9]*|workspace[a-z0-9]*)($|_)`)
+
+// looksLikeATeam reports whether a column is named for a team: teamId and
+// TeamID as well as team_id.
+func looksLikeATeam(column string) bool {
+	var b strings.Builder
+	for i, r := range column {
+		if i > 0 && r >= 'A' && r <= 'Z' && column[i-1] >= 'a' && column[i-1] <= 'z' {
+			b.WriteByte('_')
+		}
+		b.WriteRune(r)
+	}
+	return teamColumn.MatchString(strings.ToLower(b.String()))
+}
 
 // CheckScope compares the tables that app.yaml declares, and where each lives,
 // with the tables that exist, and returns every disagreement. Run it at
@@ -83,7 +99,7 @@ func (s *Store) CheckScope(ctx context.Context, appDB *sql.DB, m *manifest.Manif
 			}
 		default:
 			for _, c := range appTables[t] {
-				if teamColumn.MatchString(c) {
+				if looksLikeATeam(c) {
 					add("%s is scope: app, so every team shares it, and its column %s looks like a team; a record of one team does not belong in the shared database, so move the table to the team migrations", t, c)
 				}
 			}
@@ -157,7 +173,7 @@ func tablesOf(ctx context.Context, db *sql.DB) (map[string][]string, error) {
 				cols.Close()
 				return nil, err
 			}
-			out[n] = append(out[n], strings.ToLower(c))
+			out[n] = append(out[n], c)
 		}
 		cols.Close()
 		if err := cols.Err(); err != nil {

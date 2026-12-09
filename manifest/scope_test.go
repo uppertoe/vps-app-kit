@@ -55,14 +55,17 @@ func TestScopeInAnAppWithTeamFiles(t *testing.T) {
 
 func TestScopeRefusals(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
-		"app scope needs a reason": {"    reason: The categories are the same list for every team\n", "", "reason says why"},
-		"a team column with files": {"    owner: author_email\n    read: managed:admin", "    owner: author_email\n    team: team\n    read: managed:admin", "no team column"},
-		"a baseline with files":    {"    scope: app\n", "    scope: app\n    baseline: true\n", "no team column and no baseline"},
-		"an unknown scope":         {"    scope: app\n", "    scope: shared\n", "scope must be team or app"},
-		"an unknown storage":       {"  storage: files\n", "  storage: cloud\n", "teams.storage must be files or rows"},
-		"scope with storage rows":  {"  storage: files\n", "  storage: rows\n", "scope needs teams with storage: files"},
-		"scope with no teams":      {"teams:\n  label: Team\n  storage: files\n", "", "scope needs teams"},
-		"a child in another scope": {"    child_of: requests\n    parent: request_id\n", "    child_of: categories\n    parent: category_id\n", "cannot cross from one database file to another"},
+		"app scope needs a reason":        {"    reason: The categories are the same list for every team\n", "", "reason says why"},
+		"a team column with files":        {"    owner: author_email\n    read: managed:admin", "    owner: author_email\n    team: team\n    read: managed:admin", "no team column"},
+		"a baseline with files":           {"    scope: app\n", "    scope: app\n    baseline: true\n", "no team column and no baseline"},
+		"an unknown scope":                {"    scope: app\n", "    scope: shared\n", "scope must be team or app"},
+		"an unknown storage":              {"  storage: files\n", "  storage: cloud\n", "teams.storage must be files or rows"},
+		"scope with storage rows":         {"  storage: files\n", "  storage: rows\n", "scope needs teams with storage: files"},
+		"scope with no teams":             {"teams:\n  label: Team\n  storage: files\n", "", "scope needs teams"},
+		"app scope with a private read":   {"    read: public\n    change: role:admin\n", "    read: private\n    change: role:admin\n", "keys a record on the person's address alone"},
+		"app scope with a managed change": {"    read: public\n    change: role:admin\n", "    read: public\n    change: managed:admin\n", "private, managed or on_behalf"},
+		"app scope with on_behalf create": {"    read: public\n    change: role:admin\n", "    read: public\n    change: role:admin\n    create: on_behalf:admin\n    recorded_by: who\n", "private, managed or on_behalf"},
+		"a child in another scope":        {"    child_of: requests\n    parent: request_id\n", "    child_of: categories\n    parent: category_id\n", "cannot cross from one database file to another"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text := strings.Replace(scopeBase, c.from, c.to, 1)
@@ -74,5 +77,14 @@ func TestScopeRefusals(t *testing.T) {
 				t.Errorf("%v, want a refusal saying %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestAppScopeAdmitsPublicAndRoleModes(t *testing.T) {
+	for _, modes := range []string{"    read: public\n    change: role:admin\n", "    read: role:admin\n    change: role:admin\n    create: role:admin\n", "    read: public\n    change: public\n"} {
+		text := strings.Replace(scopeBase, "    read: public\n    change: role:admin\n", modes, 1)
+		if _, err := Parse([]byte(text)); err != nil {
+			t.Errorf("%q: %v", modes, err)
+		}
 	}
 }

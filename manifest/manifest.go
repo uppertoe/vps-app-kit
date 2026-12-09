@@ -711,6 +711,9 @@ func (m *Manifest) validateTeams(bad func(string, ...any)) {
 		case m.TeamFiles() && r.Scope == ScopeApp && strings.TrimSpace(r.Reason) == "":
 			bad("%s: %s is scope: app, so it is kept in the app's one database for every team to share; reason says why, and is published on the records page", where, r.Table)
 			continue
+		case m.TeamFiles() && r.Scope == ScopeApp && ownedByPerson(r):
+			bad("%s: %s is scope: app, so every team shares it, and a private, managed or on_behalf rule keys a record on the person's address alone, which is the same address in every team and would show one team's records to another; use public or role:<name> in an app table, or keep the table in each team's file", where, r.Table)
+			continue
 		case m.TeamFiles() && (r.Team != "" || r.Baseline):
 			bad("%s: teams keep their records in files, so %s has no team column and no baseline: the file is the team. Remove team and baseline; a table every team shares is scope: app with a reason, and rows every team reads are such a table", where, r.Table)
 			continue
@@ -1061,4 +1064,16 @@ func (m *Manifest) validateEvents(bad func(string, ...any)) {
 		}
 		seen[e] = true
 	}
+}
+
+// ownedByPerson reports whether any of the table's modes ties a record to the
+// person who added it: private, managed:<role> or on_behalf:<role>.
+func ownedByPerson(r Record) bool {
+	for _, mode := range []string{r.Read, r.Change, r.CreateMode()} {
+		switch kind, _, _ := ParseMode(mode); kind {
+		case ModePrivate, ModeManaged, ModeOnBehalf:
+			return true
+		}
+	}
+	return false
 }

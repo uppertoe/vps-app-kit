@@ -96,7 +96,7 @@ func TestCheckScopeRefuses(t *testing.T) {
 		{
 			name:   "a team id column in an app-scope table",
 			app:    []string{`CREATE TABLE categories (id TEXT PRIMARY KEY, Team_ID TEXT)`},
-			wantIn: []string{"categories", "team_id"},
+			wantIn: []string{"categories", "Team_ID"},
 		},
 		{
 			name:   "a declared team table made in the app's database",
@@ -170,5 +170,30 @@ func TestTheScratchFileIsGone(t *testing.T) {
 	}
 	if got, _ := s.Teams(); len(got) != 0 {
 		t.Errorf("the check made a team: %v", got)
+	}
+}
+
+func TestWhichColumnsLookLikeATeam(t *testing.T) {
+	for _, c := range []string{"team", "Team", "teams", "TEAMS", "team_id", "Team_ID", "teamid", "teamId", "TeamID", "team_key", "teamkey",
+		"authorTeam", "author_team", "my_team_id", "tenant", "tenant_id", "tenantKey", "Tenant", "tenants", "workspace", "workspace_id", "workspaceId", "Workspace", "workspace_name"} {
+		if !looksLikeATeam(c) {
+			t.Errorf("%q is not taken for a team", c)
+		}
+	}
+	for _, c := range []string{"id", "label", "body", "teamwork", "steam", "teamster", "teamsheet", "title", "author_email", "estate", "tenancy_note_text", "networkspace"} {
+		if looksLikeATeam(c) {
+			t.Errorf("%q is taken for a team", c)
+		}
+	}
+}
+
+func TestCheckScopeRefusesEachSpellingOfATeamColumn(t *testing.T) {
+	s := newStore(t, func(o *Options) { o.Migrations = teamMigrations })
+	for _, col := range []string{"teamId", "TEAMID", "teams", "tenant_key", "workspace", "WorkspaceId"} {
+		db := appDB(t, `CREATE TABLE categories (id TEXT PRIMARY KEY, `+col+` TEXT)`)
+		err := s.CheckScope(context.Background(), db, parse(t, filesManifest))
+		if err == nil || !strings.Contains(err.Error(), "column "+col) {
+			t.Errorf("column %s: %v", col, err)
+		}
 	}
 }
