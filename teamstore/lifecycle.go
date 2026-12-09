@@ -34,6 +34,15 @@ func (s *Store) SetDead(_ verified.Lifecycle, teams []string) {
 	s.mu.Unlock()
 }
 
+// SetTombstoneCheck gives the store a way to ask the shared database whether a
+// team has a tombstone, which Ensure does before it creates a file, since
+// another process may have deleted the team since this one loaded the set.
+func (s *Store) SetTombstoneCheck(_ verified.Lifecycle, f func(ctx context.Context, team string) (bool, error)) {
+	s.mu.Lock()
+	s.tombstoned = f
+	s.mu.Unlock()
+}
+
 // Revive removes the team's tombstone in memory, so that the router may create
 // its file again.
 func (s *Store) Revive(_ verified.Lifecycle, team string) {

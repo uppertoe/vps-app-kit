@@ -427,3 +427,70 @@ func TestFilesEnqueueEachTeamListsTheFolders(t *testing.T) {
 		t.Errorf("after expiring ws-b: %d", n)
 	}
 }
+
+// A second process sharing the data directory, such as the other release in a
+// deploy overlap, must not recreate a team that the first deleted.
+func TestFilesTombstoneHoldsAcrossProcesses(t *testing.T) {
+	p, st, db := filesSetup(t, "ws-a")
+	if _, err := p.Expire(context.Background(), "ws-a"); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := teamstore.New(teamstore.Options{DataDir: st.DataDir(), Migrations: filesMigrations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	m, _ := manifest.Parse([]byte(filesManifest))
+	p2, err := NewWithStore(context.Background(), db, st2, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As if it had loaded its set of dead teams before the expiry.
+	st2.SetDead(verified.LifecycleKey, nil)
+	if err := st2.Ensure(as(ownerA)); !errors.Is(err, teamstore.ErrTombstoned) {
+		t.Errorf("the second process recreated the team: %v", err)
+	}
+	if teams, _ := st2.Teams(); len(teams) != 0 {
+		t.Errorf("a file exists: %v", teams)
+	}
+	if _, err := p2.Clear(context.Background(), "ws-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.Ensure(as(ownerA)); err != nil {
+		t.Errorf("after clear: %v", err)
+	}
+}
+
+func TestFilesExpireDeletesJobsQueuedWhileItWaited(t *testing.T) {
+	p, st, db := filesSetup(t, "ws-a")
+	q, err := jobs.New(context.Background(), db, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- st.Read(as(ownerA), func(r teamstore.Reader) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+	expired := make(chan error, 1)
+	go func() { _, err := p.Expire(context.Background(), "ws-a"); expired <- err }()
+	time.Sleep(150 * time.Millisecond)
+	// The request that still holds the file queues a job.
+	if _, _, err := q.Enqueue(verified.Mark(context.Background(), "ws-a"), "late", nil); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if err := <-expired; err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM kit_jobs`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("jobs left: %d, %v", n, err)
+	}
+}

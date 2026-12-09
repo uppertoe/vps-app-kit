@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
@@ -47,6 +48,14 @@ func (p *Policy) startTombstones(ctx context.Context) error {
 		return err
 	}
 	p.store.SetDead(verified.LifecycleKey, dead)
+	// A second process sharing the directory, such as the other release
+	// during a deploy overlap, learns of a tombstone written by the first
+	// from the table, when a request asks to create the file.
+	p.store.SetTombstoneCheck(verified.LifecycleKey, func(ctx context.Context, team string) (bool, error) {
+		var n int
+		err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM `+tombstoneTable+` WHERE team = ?`, team).Scan(&n)
+		return n > 0, err
+	})
 	for _, t := range dead {
 		if err := p.store.Remove(verified.LifecycleKey, ctx, t); err != nil {
 			slog.Error("a tombstoned team's folder could not be removed", "team", t, "err", err)
@@ -105,6 +114,11 @@ func (p *Policy) filesExpire(ctx context.Context, team string) (Usage, error) {
 	}
 	if err := p.store.Remove(verified.LifecycleKey, ctx, team); err != nil {
 		return Usage{}, fmt.Errorf("ownership: removing the team's file: %w", err)
+	}
+	// A request that held the file while the team was removed may have queued
+	// a job since the first delete.
+	if _, err := p.db.ExecContext(ctx, `DELETE FROM kit_jobs WHERE tenant = ?`, team); err != nil && !strings.Contains(err.Error(), "no such") && !strings.Contains(err.Error(), "no column") {
+		return Usage{}, fmt.Errorf("ownership: expiring the team's jobs: %w", err)
 	}
 	return u, p.runHooks(ctx, team)
 }
