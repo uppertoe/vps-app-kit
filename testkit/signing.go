@@ -50,6 +50,7 @@ func SignedIdentity(t *testing.T, app string) *Signer {
 		sends = "true"
 	}
 	t.Setenv(gateway.EnvSendsTeam, sends)
+	//lint:ignore SA1019 the old name is cleared as well, until v0.30.0
 	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
 	return &Signer{key: k, app: app}
 }
