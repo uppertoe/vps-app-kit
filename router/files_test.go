@@ -174,3 +174,14 @@ func TestTeamFilesOnTheRouter(t *testing.T) {
 		t.Errorf("a request with no team made a file: %q", teams())
 	}
 }
+
+func TestBindWriterUnwrapsAndEscapes(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w := &bindWriter{ResponseWriter: rec}
+	if w.Unwrap() != http.ResponseWriter(rec) {
+		t.Error("Unwrap does not return the underlying writer")
+	}
+	if got := string(bindHTML([]byte(`<form method="post"></form>`), `a"><b`)); strings.Contains(got, `"><b`) {
+		t.Errorf("team not escaped: %s", got)
+	}
+}

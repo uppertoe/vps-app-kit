@@ -729,3 +729,43 @@ func TestTwoStoresCreatingOneFileWriteOneName(t *testing.T) {
 		t.Errorf("%d team rows, %v", n, err)
 	}
 }
+
+func TestEnsureRefusesBeyondMaxTeams(t *testing.T) {
+	dir := t.TempDir()
+	open := func(max int) *Store {
+		s, err := New(Options{DataDir: dir, MaxTeams: max})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	ctx := func(team string) context.Context { return verified.Mark(context.Background(), team) }
+	s := open(2)
+	for _, team := range []string{"ws-a", "ws-b"} {
+		if err := s.Ensure(ctx(team)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Ensure(ctx("ws-c")); !errors.Is(err, ErrTooManyTeams) {
+		t.Fatalf("third team: %v", err)
+	}
+	if teams, _ := s.Teams(); len(teams) != 2 {
+		t.Errorf("teams %v, want two", teams)
+	}
+	// An existing team is still served, and the count survives a restart.
+	if err := s.Ensure(ctx("ws-a")); err != nil {
+		t.Errorf("existing team: %v", err)
+	}
+	s.Close()
+	if err := open(2).Ensure(ctx("ws-c")); !errors.Is(err, ErrTooManyTeams) {
+		t.Errorf("after restart: %v", err)
+	}
+	if err := open(3).Ensure(ctx("ws-c")); err != nil {
+		t.Errorf("with the limit raised: %v", err)
+	}
+	t.Setenv("KIT_TEAM_MAX", "7")
+	if s, _ := New(Options{DataDir: t.TempDir()}); s.o.MaxTeams != 7 {
+		t.Errorf("KIT_TEAM_MAX not read: %d", s.o.MaxTeams)
+	}
+}

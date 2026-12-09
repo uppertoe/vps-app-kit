@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +68,9 @@ var (
 	// ErrJobCreate means a job asked for its team's file to be created. Only
 	// the router creates a file, from a verified request.
 	ErrJobCreate = errors.New("teamstore: a job cannot create a team's file")
+	// ErrTooManyTeams means Ensure refused to create a file because the store
+	// already holds the most that Options.MaxTeams allows.
+	ErrTooManyTeams = errors.New("teamstore: the store already holds the most team files it is allowed, so no new team's file is created")
 	// ErrNotRegular means the team's folder or file is a link or something
 	// other than a plain folder and file.
 	ErrNotRegular = errors.New("teamstore: the team's folder or file is not a plain folder and file")
@@ -84,6 +88,11 @@ type Options struct {
 	// Migrations holds the team migrations, numbered as sqlitex.Migrate
 	// reads them. Nil means none.
 	Migrations fs.FS
+	// MaxTeams is the most team files Ensure will create. Default 1000, or
+	// the number in the environment variable KIT_TEAM_MAX when that is set.
+	// The files already present are counted whenever a new one is asked for,
+	// so the limit holds across restarts.
+	MaxTeams int
 	// OpenMax is the most handles open at once. Default 16.
 	OpenMax int
 	// JobMax is the most handles that running jobs may hold between them, so
@@ -105,8 +114,9 @@ type Options struct {
 
 // Store opens, caches and closes the team files in one folder.
 type Store struct {
-	o   Options
-	dir string
+	createMu sync.Mutex
+	o        Options
+	dir      string
 
 	mu      sync.Mutex
 	handles map[string]*handle
@@ -144,6 +154,12 @@ type broken struct {
 func New(o Options) (*Store, error) {
 	if o.DataDir == "" {
 		return nil, errors.New("teamstore: Options.DataDir is empty")
+	}
+	if o.MaxTeams <= 0 {
+		o.MaxTeams = 1000
+		if n, err := strconv.Atoi(os.Getenv("KIT_TEAM_MAX")); err == nil && n > 0 {
+			o.MaxTeams = n
+		}
 	}
 	if o.OpenMax <= 0 {
 		o.OpenMax = 16
@@ -283,6 +299,20 @@ func (s *Store) Read(ctx context.Context, fn func(Reader) error) error {
 func (s *Store) Ensure(ctx context.Context) error {
 	if verified.IsJob(ctx) {
 		return ErrJobCreate
+	}
+	if team, ok := verified.Team(ctx); ok {
+		if st, err := os.Lstat(filepath.Join(s.dir, team, fileName)); err != nil && errors.Is(err, fs.ErrNotExist) {
+			// A file is about to be made: count the files, and make this one
+			// under the same lock, so that two new teams cannot both pass.
+			s.createMu.Lock()
+			defer s.createMu.Unlock()
+			if teams, terr := s.Teams(); terr == nil && len(teams) >= s.o.MaxTeams {
+				s.o.Log.Error("a new team's file was refused because the limit is reached", "team", team, "limit", s.o.MaxTeams, "files", len(teams))
+				return ErrTooManyTeams
+			}
+		} else if err == nil && !st.Mode().IsRegular() {
+			// acquire reports it
+		}
 	}
 	_, release, err := s.acquire(ctx, true)
 	if err != nil {

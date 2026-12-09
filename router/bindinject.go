@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"html"
 	"net/http"
 	"regexp"
 	"strings"
@@ -31,6 +32,9 @@ type bindWriter struct {
 	buf    bytes.Buffer
 	mode   int // 0 undecided, 1 buffering, 2 passing through
 }
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *bindWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *bindWriter) decide() {
 	if w.mode != 0 {
@@ -118,6 +122,7 @@ func (w *bindWriter) finish() {
 // because the author used TeamField, keeps its own forms: two fields would be
 // refused as a duplicate.
 func bindHTML(page []byte, team string) []byte {
+	team = html.EscapeString(team)
 	s := string(page)
 	field := `<input type="hidden" name="` + BindField + `" value="` + team + `">`
 	if !strings.Contains(s, `name="`+BindField+`"`) {

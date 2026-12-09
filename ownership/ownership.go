@@ -271,11 +271,13 @@ func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manif
 		if err != nil {
 			return nil, err
 		}
+		// The router is told first, so that no request is served between the
+		// two without its team's file created and its writes bound.
+		teamfiles.Set(store)
 		gateway.RequireTeams()
 		for team, err := range store.MigrateAll(ctx) {
 			slog.Error("a team's file could not be migrated, so the team is refused until it can be", "team", team, "err", err)
 		}
-		teamfiles.Set(store)
 		return pol, nil
 	}
 	return p.build(ctx, db, nil, m)
