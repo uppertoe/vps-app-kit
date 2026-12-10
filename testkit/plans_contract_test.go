@@ -475,3 +475,28 @@ func TestCheckChangesNothing(t *testing.T) {
 		t.Errorf("CheckPlans changed the database:\nbefore %s\nafter  %s", before, after)
 	}
 }
+
+func TestMainQualifiedPlanTargets(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup []string
+		query string
+		want  string
+	}{
+		{"guard on a known kit table", nil, "SELECT id FROM main.big WHERE id = 1 AND EXISTS (SELECT 1 FROM main.kit_jobs WHERE id = 1)", ""},
+		{"qualified user table scan", nil, "SELECT body FROM main.big WHERE n = 1", "fail:big"},
+		{"schema spelling and indexed lookup", nil, "SELECT body FROM MaIn.big WHERE id = 1", ""},
+		{"temp shadow has fewer rows", []string{"CREATE TEMP TABLE big(n INTEGER, body TEXT)"}, "SELECT body FROM main.big WHERE n = 1", "fail:big"},
+		{"attached target", []string{"ATTACH ':memory:' AS other", "CREATE TABLE other.kit_jobs(id INTEGER)"}, "SELECT id FROM other.kit_jobs", "fail:other.kit_jobs"},
+		{"literal dotted name", []string{`CREATE TABLE "main.kit_jobs" AS SELECT * FROM big`}, `SELECT n FROM "main.kit_jobs" WHERE n = 1`, "fail:main.kit_jobs"},
+		{"quoted dotted alias beside real qualifier", nil, `SELECT n FROM big AS "main.kit_jobs" WHERE n = 1 AND EXISTS (SELECT 1 FROM main.kit_jobs WHERE id = 1)`, "fail:main.kit_jobs"},
+		{"dotted alias and source-like text", nil, `SELECT n FROM big AS [main.kit_jobs] WHERE body != 'FROM main.kit_jobs' /* FROM main.kit_jobs */`, "fail:main.kit_jobs"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := levels(one(t, c.setup, c.query)); got != c.want {
+				t.Errorf("findings %q, want %q", got, c.want)
+			}
+		})
+	}
+}
