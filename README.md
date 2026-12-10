@@ -35,6 +35,8 @@ at its next update.
 | [Versions](#versions) | Semantic versioning and cutting a release |
 
 The explanatory pages are in [design-docs](design-docs/_index.md).
+The [feature register guide](register/README.md) explains how to search existing
+capabilities and freeze the source commits for a reproducible run.
 
 [Why this stack](design-docs/why-this-stack.md) explains why apps are
 written in Go with SQLite, htmx and HTML rendered on the server, and when an

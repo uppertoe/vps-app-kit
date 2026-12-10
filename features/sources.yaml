@@ -1,6 +1,6 @@
-# The components the generated register reads, each pinned to a commit. An app
-# needs no sources file: kitregister reads the repository it is run in. This
-# file is for a group of components, as Backbar has.
+# The combined register catalogue. External defaults are pinned; self HEAD
+# follows this repository. kitregister pin resolves every row into a per-run
+# lock. An app needs no catalogue: the tool reads its own repository.
 schema: 1
 components:
   - name: Circuit
@@ -14,5 +14,11 @@ components:
     repo: vps-base-template
     github: uppertoe/vps-base-template
     ci_workflow: ci.yml
-    ref: 19dfb2408341fbc6f40b881c872a2b2eacbd49a8
+    ref: b4e848fad3c1d25bc03d05ee8732f36820010feb
+    manifest: capabilities.yaml
+  - name: Label
+    repo: vps-site-brands
+    github: uppertoe/vps-site-brands
+    ci_workflow: ci.yml
+    ref: e5687fc00b7a02f9a2ec5df58725333ef58aed71
     manifest: capabilities.yaml
