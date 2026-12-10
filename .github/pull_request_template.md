@@ -4,7 +4,7 @@
 
 ## Feature impact
 
-<!-- Routine changes can leave this section blank. Add or extend the manifest entry for a new capability. If a new unit is a helper with no capability of its own, describe it in the manifest or write a line such as `Feature impact: none, a shared helper`. To name a capability already accounted for in the manifest, use a line such as `Feature impact: adds circuit.job-queue`. -->
+<!-- Routine changes can leave this section blank. Add or extend the manifest entry for a new capability. If a new unit is a helper with no capability of its own, describe it in the manifest or write a line such as `Feature impact: none, a shared helper`. To name a capability already accounted for in the manifest, use a line such as `Feature impact: adds circuit.job-queue`. If you declare Feature impact, link the intake proposal. -->
 
 ## Prediction
 

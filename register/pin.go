@@ -101,7 +101,7 @@ func Pin(sourcesFile, dir, checkouts, out string, overrides map[string]string) e
 	if err != nil {
 		return err
 	}
-	return writeNewPin(out, data)
+	return writeNewFile(out, data)
 }
 
 // A short ref must identify one branch or tag. Revision expressions and
@@ -182,8 +182,8 @@ func pinGitEnv() []string {
 // Publish only complete bytes, and never replace a file that another invocation
 // has created. The temporary file and output share a filesystem. Link is atomic
 // and fails if the destination exists, including a symbolic link.
-func writeNewPin(out string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(out), ".kitregister-pin-*")
+func writeNewFile(out string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(out), ".kitregister-*")
 	if err != nil {
 		return err
 	}
@@ -200,7 +200,7 @@ func writeNewPin(out string, data []byte) error {
 		return err
 	}
 	if err := os.Link(f.Name(), out); err != nil {
-		return fmt.Errorf("cannot create new pin output %s: %w", out, err)
+		return fmt.Errorf("cannot create new output %s: %w", out, err)
 	}
 	return nil
 }

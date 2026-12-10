@@ -6,11 +6,12 @@
 // capabilities.yaml that names its capabilities and the code, tests and
 // decisions that belong to each; kitregister reads the repository at a
 // commit and derives the status of every capability. It writes no status,
-// no manifest and no decision record.
+// no manifest and no decision record. Intake writes a new proposal draft.
 //
 //	kitregister generate [-out FILE]      write the register as Markdown
 //	kitregister check [-base REF]         reconcile manifest and repository
 //	kitregister find WORDS...             search capabilities, decisions and notes
+//	kitregister intake [-request FILE] [-out FILE]  draft a proposal from the request
 //	kitregister impact [-base REF]        judge a change (PR body on standard input)
 //	kitregister pin -sources FILE -out NEW_FILE [-ref COMPONENT=REF]
 //	                                     freeze explicitly selected local refs
@@ -21,7 +22,8 @@
 // checkout for each repository), -snapshot FILE, -deployed COMPONENT=TAG.
 //
 // Exit status: 0 when nothing is wrong, 1 when check finds an error (or a
-// warning with -strict) or impact finds an undeclared change, 2 on a usage
+// warning with -strict), intake records an incomplete search or impact finds
+// an invalid declaration or proposal link, 2 on a usage
 // or setup error.
 package main
 
@@ -67,7 +69,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kitregister generate|check|find|impact|refresh|pin [flags] [words]")
+		fmt.Fprintln(stderr, "usage: kitregister generate|check|find|intake|impact|refresh|pin [flags] [words]")
 		return 2
 	}
 	cmd := args[0]
@@ -85,6 +87,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	n := fs.Int("n", 6, "how many results find prints")
 	deployed := multi{}
 	fs.Var(deployed, "deployed", "COMPONENT=TAG from a server's version manifest")
+	var requestFile string
+	var publicProposal bool
+	if cmd == "impact" {
+		fs.BoolVar(&publicProposal, "public-proposal", false, "allow a read-only HTTPS lookup of an immutable proposal in a base-catalogued public repository")
+	}
+	if cmd == "intake" {
+		fs.StringVar(&requestFile, "request", "", "read the request from a UTF-8 text file instead of stdin")
+	}
 	refs := pinRefs{}
 	if cmd == "pin" {
 		fs.Var(refs, "ref", "COMPONENT=REF to resolve from a local checkout")
@@ -104,13 +114,28 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Pinned local source commits in", *out)
 		return 0
 	}
+	if cmd == "intake" {
+		if fs.NArg() != 0 || *n < 1 {
+			fmt.Fprintln(stderr, "kitregister: intake takes flags only and -n must be positive")
+			return 2
+		}
+		return intake(*dir, *sources, *checkouts, *snapFile, deployed, requestFile, *out, *n, *controls, stdin, stdout, stderr)
+	}
 	if cmd == "impact" {
-		body, _ := io.ReadAll(stdin)
+		body, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, "kitregister: cannot read PR body:", err)
+			return 2
+		}
 		b := *base
 		if b == "" {
 			b = "origin/main"
 		}
 		msgs, failed := register.Impact(*dir, b, string(body))
+		if err := register.CheckIntakeLink(*dir, b, string(body), *sources, *checkouts, publicProposal); err != nil {
+			msgs = append(msgs, "error: "+err.Error())
+			failed = true
+		}
 		if len(msgs) == 0 {
 			msgs = []string{"info: no capability is touched"}
 		}

@@ -167,6 +167,10 @@ func readSources(file string) ([]Source, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseSources(b)
+}
+
+func parseSources(b []byte) ([]Source, error) {
 	var f struct {
 		Schema     int      `yaml:"schema"`
 		Components []Source `yaml:"components"`

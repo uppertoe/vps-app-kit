@@ -98,7 +98,13 @@ type Doc struct {
 
 // Documents lists what a search covers.
 func Documents(cs []*Component) []*Doc {
+	docs, _ := searchDocuments(cs)
+	return docs
+}
+
+func searchDocuments(cs []*Component) ([]*Doc, []string) {
 	var docs []*Doc
+	var problems []string
 	for _, c := range cs {
 		if c.Repo == nil || c.Manifest == nil {
 			continue
@@ -123,7 +129,12 @@ func Documents(cs []*Component) []*Doc {
 		sort.Strings(want)
 		texts := c.Repo.ReadMany(want)
 		for _, f := range want {
-			fm := FrontMatter(texts[f])
+			text, read := texts[f]
+			if !read {
+				problems = append(problems, fmt.Sprintf("Source page %s:%s was not read.", c.Repo.Name, f))
+				continue
+			}
+			fm := FrontMatter(text)
 			title := str(fm["title"])
 			if title == "" {
 				if m := regexp.MustCompile(`(?m)^#+ (.+)$`).FindStringSubmatch(texts[f]); m != nil {
@@ -135,7 +146,7 @@ func Documents(cs []*Component) []*Doc {
 			docs = append(docs, &Doc{Kind: kindOf(f, dd, c.Manifest.NoteDirs), ID: f, Title: title, Text: str(fm["summary"]), Source: c.Repo.Name + ":" + f, PageStatus: str(fm["status"]), PageDate: str(fm["date"])})
 		}
 	}
-	return docs
+	return docs, problems
 }
 
 func kindOf(f string, decisionDirs, noteDirs []string) string {
@@ -234,6 +245,10 @@ func Search(docs []*Doc, query string, n int) []Hit {
 // Find searches, then derives the status of the capabilities it found.
 func Find(cs []*Component, snap *Snapshot, deployed map[string]string, query string, n int, includeControls bool) []Hit {
 	docs := Documents(cs)
+	return findDocuments(cs, snap, deployed, query, n, includeControls, docs)
+}
+
+func findDocuments(cs []*Component, snap *Snapshot, deployed map[string]string, query string, n int, includeControls bool, docs []*Doc) []Hit {
 	if !includeControls {
 		capabilitiesAndPages := docs[:0]
 		for _, d := range docs {

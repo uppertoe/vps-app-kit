@@ -391,16 +391,21 @@ capabilities:
   - id: circuit.feature-register
     name: Derived feature register
     kind: capability
-    summary: A tool reads small capability manifests and the repository, derives decision, implementation, verification, availability and deployment, and can freeze explicitly selected local source refs for a reproducible run.
+    summary: Derives capability status, checks pinned external sources in CI, and drafts proposals with the original request and search results.
     aka: [kitregister, feature register, capability list, what already exists, duplicate proposal check]
     code:
       - register
       - cmd/kitregister
+      - scripts/prepare-register-sources
+      - features/sources.yaml
     tests:
       - register/register_test.go
       - cmd/kitregister/main_test.go
       - register/pin_test.go
       - cmd/kitregister/pin_test.go
+      - scripts/prepare-register-sources/main_test.go
+      - register/intake_test.go
+      - cmd/kitregister/intake_test.go
     docs: [register/README.md]
     decision: [design-docs/decisions/derived-feature-register.md]
 
