@@ -255,17 +255,17 @@ func TestNoCrossTeam(t *testing.T) {
 	r := fixture.NewRig(t, fixture.AllEvents, fixture.Behaviour{}, 4)
 	fixture.Start(t, r.Q)
 	want := map[string]int{}
-	names := []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused}
+	names := []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused, events.LoanMade}
 	for i := range 60 {
-		team := fmt.Sprintf("ws-%02d", i%12)
-		want[team+"/"+fmt.Sprint(i%5)]++
-		if err := fixture.Emit(fixture.Member(team), r.E, names[i%5]); err != nil {
+		team := fmt.Sprintf("ws-%02d", i%11)
+		want[team+"/"+fmt.Sprint(i%len(names))]++
+		if err := fixture.Emit(fixture.Member(team), r.E, names[i%len(names)]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r.Settled(t)
 	fixture.Eventually(t, 5*time.Second, "60 requests", func() bool { return len(r.EP.Requests()) == 60 })
-	wire := map[string]int{"booking.made": 0, "booking.cancelled": 1, "request.submitted": 2, "request.resolved": 3, "access.refused": 4}
+	wire := map[string]int{"booking.made": 0, "booking.cancelled": 1, "request.submitted": 2, "request.resolved": 3, "access.refused": 4, "loan.made": 5}
 	got := map[string]int{}
 	for _, q := range r.EP.Requests() {
 		b := body(t, q.Body)

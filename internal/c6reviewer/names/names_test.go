@@ -3,7 +3,7 @@
 // "There is no function from a string to a Name" (design, "The vocabulary
 // is fixed in the kit"), and Emit refuses a Name app.yaml does not
 // declare. These tests check every way an app could hold a Name that is
-// not one of the five: a composite literal, a conversion, a zero value, a
+// not one of the six: a composite literal, a conversion, a zero value, a
 // decoder, a method that writes into a Name, an exported function, and
 // reassigning the exported variables. unsafe and reflect are out of scope.
 package names_test
@@ -231,7 +231,7 @@ func TestNoDecoderFillsAName(t *testing.T) {
 	}
 }
 
-// The five values are distinct and none is the zero Name.
+// The six values are distinct and none is the zero Name.
 func TestVocabularyValuesDistinct(t *testing.T) {
 	seen := map[events.Name]string{}
 	for wire, n := range fixture.Vocabulary() {
@@ -243,8 +243,8 @@ func TestVocabularyValuesDistinct(t *testing.T) {
 		}
 		seen[n] = wire
 	}
-	if len(seen) != 5 {
-		t.Errorf("vocabulary has %d values, want 5", len(seen))
+	if len(seen) != 6 {
+		t.Errorf("vocabulary has %d values, want 6", len(seen))
 	}
 }
 
@@ -270,7 +270,7 @@ func TestZeroNameRefused(t *testing.T) {
 }
 
 // A Name app.yaml does not declare is refused, with nothing enqueued, for
-// each of the five; the declared one is accepted.
+// each of the six; the declared one is accepted.
 func TestUndeclaredRefused(t *testing.T) {
 	for wire := range fixture.Vocabulary() {
 		t.Run(wire, func(t *testing.T) {
@@ -302,14 +302,14 @@ func TestUndeclaredRefused(t *testing.T) {
 // fixed vocabulary, and the zero Name stays refused: the kit's check must
 // not read the variables it exports.
 func TestReassignedVariablesCannotWidenTheVocabulary(t *testing.T) {
-	saved := []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused}
+	saved := []events.Name{events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused, events.LoanMade}
 	t.Cleanup(func() {
-		events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused =
-			saved[0], saved[1], saved[2], saved[3], saved[4]
+		events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused, events.LoanMade =
+			saved[0], saved[1], saved[2], saved[3], saved[4], saved[5]
 	})
 	// Every variable set to the zero Name, before the emitter is built.
-	events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused =
-		events.Name{}, events.Name{}, events.Name{}, events.Name{}, events.Name{}
+	events.BookingMade, events.BookingCancelled, events.RequestSubmitted, events.RequestResolved, events.AccessRefused, events.LoanMade =
+		events.Name{}, events.Name{}, events.Name{}, events.Name{}, events.Name{}, events.Name{}
 	r := fixture.NewRig(t, fixture.AllEvents, fixture.Behaviour{}, 1)
 	fixture.Start(t, r.Q)
 	if err := fixture.Emit(fixture.Member("alpha"), r.E, events.Name{}); err == nil {
@@ -328,8 +328,8 @@ func TestReassignedVariablesCannotWidenTheVocabulary(t *testing.T) {
 			t.Errorf("sent event %q, outside the fixed vocabulary", w)
 		}
 	}
-	if got := len(r.EP.Requests()); got != 5 {
-		t.Errorf("the five original values sent %d events, want 5", got)
+	if got := len(r.EP.Requests()); got != 6 {
+		t.Errorf("the six original values sent %d events, want 6", got)
 	}
 }
 

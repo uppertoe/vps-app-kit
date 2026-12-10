@@ -75,7 +75,7 @@ func TeamScopedWith(t *testing.T, eventsYAML string) *manifest.Manifest {
 }
 
 // AllEvents is an events: line declaring the whole vocabulary.
-const AllEvents = "events: [booking.made, booking.cancelled, request.submitted, request.resolved, access.refused]\n"
+const AllEvents = "events: [booking.made, booking.cancelled, request.submitted, request.resolved, access.refused, loan.made]\n"
 
 // LogBuf records everything a logger writes.
 type LogBuf struct {

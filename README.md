@@ -560,7 +560,7 @@ An app that declares teams may report that something happened in a
 team, for a public noticeboard, with package `events`. It declares its
 events in `app.yaml` from a fixed vocabulary (`booking.made`,
 `booking.cancelled`, `request.submitted`, `request.resolved`,
-`access.refused`), and optionally the resources a line may name, as fixed
+`access.refused`, `loan.made`), and optionally the resources a line may name, as fixed
 words:
 
 ```yaml
