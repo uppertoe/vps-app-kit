@@ -238,6 +238,7 @@ func run(t *testing.T, leaky bool) {
 func TestTwoFilesPassesACorrectApp(t *testing.T) { run(t, false) }
 
 func TestTwoFilesCatchesALeak(t *testing.T) {
+	testkit.SkipInMutationRun(t)
 	if os.Getenv("FILESEXAMPLE_LEAK") == "1" {
 		run(t, true)
 		return

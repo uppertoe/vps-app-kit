@@ -84,6 +84,7 @@ func TestFilesMatrix(t *testing.T) {
 }
 
 func TestFilesMatrixDiagnosesMistakes(t *testing.T) {
+	testkit.SkipInMutationRun(t)
 	for _, tc := range []struct{ bug, subtests, want string }{
 		{"store", "", "matrix fixture: pass the team store"},
 		{"scope", "/category.list/owner", "matrix fixture: reading seeded categories record"},
