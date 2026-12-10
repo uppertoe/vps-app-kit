@@ -112,16 +112,13 @@ func TestAsSeedsAFilesApp(t *testing.T) {
 
 func TestAsUsesTheGatewayTeam(t *testing.T) {
 	for _, tc := range []struct {
-		name, team, old, want string
+		name, team, want string
 	}{
-		{"empty", "", "", ""},
-		{"current only", "ws-a", "", "ws-a"},
-		{"old only", "", "ws-a", "ws-a"},
-		{"agree", "ws-a", "ws-a", "ws-a"},
-		{"conflict", "ws-a", "ws-b", ""},
+		{"empty", "", ""},
+		{"current", "ws-a", "ws-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := seed.As(context.Background(), gateway.Identity{Team: tc.team, Tenant: tc.old}) // retired-term-ok: deprecated alias
+			ctx := seed.As(context.Background(), gateway.Identity{Team: tc.team})
 			id, present := gateway.From(ctx)
 			team, marked := verified.Team(ctx)
 			if !present || !marked || id.Team != tc.want || team != tc.want {

@@ -272,7 +272,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	if o.Manifest.TeamScoped() {
 		for k, id := range r.ids {
 			if id.Named() && k != Outsider {
-				id.Team, id.Tenant = TeamA, TeamA
+				id.Team = TeamA
 				r.ids[k] = id
 			}
 		}
@@ -412,7 +412,7 @@ func outsider(o Options) Identity {
 			roles = append(roles, r.Name)
 		}
 	}
-	return Identity{Key: Outsider, Email: "outsider@example.org", Roles: roles, Team: TeamB, Tenant: TeamB}
+	return Identity{Key: Outsider, Email: "outsider@example.org", Roles: roles, Team: TeamB}
 }
 
 // checkOutsiderColumn fails a matrix that leaves out the administrator in

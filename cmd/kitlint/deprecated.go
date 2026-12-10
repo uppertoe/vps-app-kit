@@ -14,9 +14,8 @@ import (
 )
 
 // The names that the rename from tenant and workspace to team retired. The
-// kit keeps each as a deprecated alias for one version, so an app that still
-// uses one builds and runs, and kitlint warns, and does not fail, so that the
-// app moves before the aliases go in v0.30.0.
+// kit removed these aliases in v0.30.0. Diagnostics still name replacements
+// for apps upgrading from an earlier version; Go compilation enforces removal.
 //
 // kitlint has no type information, so the checks go by names and imports. A
 // name of the kit's own packages is matched exactly. A method or field is
@@ -35,6 +34,7 @@ var retiredPackages = map[string]string{
 	"manifest":  kitModule + "/manifest",
 	"seed":      kitModule + "/seed",
 	"testkit":   kitModule + "/testkit",
+	"teams":     kitModule + "/teams",
 }
 
 // retiredNames are the retired exported names of each package, with what
@@ -42,13 +42,14 @@ var retiredPackages = map[string]string{
 var retiredNames = map[string]map[string]string{
 	kitModule + "/gateway": {
 		"ValidTenant": "ValidTeam", "TenantRe": "TeamRe", "ErrBadTenant": "ErrBadTeam", "ErrNoTenantKey": "ErrNoTeamKey",
-		"RequireTenancy": "RequireTeams", "TenancyRequired": "TeamsRequired",
+		"RequireTenancy": "RequireTeams", "TenancyRequired": "TeamsRequired", "EnvSendsTenant": "EnvSendsTeam",
 	},
 	kitModule + "/ownership": {"SettingTenant": "SettingTeam", "ErrNoTenant": "ErrNoTeam", "ErrNotTenanted": "ErrNotTeamScoped"},
 	kitModule + "/jobs":      {"CancelTenant": "CancelTeam"},
 	kitModule + "/mail":      {"HeaderTenant": "HeaderTeam"},
 	kitModule + "/manifest":  {"Tenancy": "Teams"},
 	kitModule + "/testkit":   {"TenantA": "TeamA", "TenantB": "TeamB"},
+	kitModule + "/teams":     {"EnvTokenTenant": "EnvToken", "PathUsageTenant": "PathUsage", "PathExpireTenant": "PathExpire"},
 }
 
 // retiredMethods are the retired methods, by name on any value.
@@ -69,9 +70,9 @@ func checkDeprecated(root string, m *manifest.Manifest) ([]finding, error) {
 	for _, k := range m.Deprecated {
 		switch k {
 		case "tenancy":
-			out = append(out, finding{"app.yaml", "deprecated", "the key tenancy is now teams; change it before " + retiredIn + ", which stops reading tenancy"})
+			out = append(out, finding{"app.yaml", "deprecated", "tenancy was removed in " + retiredIn + "; use teams"})
 		case "tenant":
-			out = append(out, finding{"app.yaml", "deprecated", "a record's key tenant is now team; change it before " + retiredIn + ", which stops reading tenant"})
+			out = append(out, finding{"app.yaml", "deprecated", "a record's tenant key was removed in " + retiredIn + "; use team"})
 		}
 	}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -112,7 +113,7 @@ func lintDeprecatedFile(path, rel string) ([]finding, error) {
 	add := func(n ast.Node, old, now string) {
 		pos := fset.Position(n.Pos())
 		pos.Filename = rel
-		out = append(out, finding{pos.String(), "deprecated", old + " is now " + now + "; the old name goes in " + retiredIn})
+		out = append(out, finding{pos.String(), "deprecated", old + " is now " + now + "; the old name was removed in " + retiredIn})
 	}
 	names := map[string]string{} // local name to import path, for the kit's packages
 	usesKit := false

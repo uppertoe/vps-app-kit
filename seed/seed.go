@@ -58,10 +58,6 @@ type Plan struct {
 	Owners int
 	// Teams is the number of teams, at least 1. 1 means no teams.
 	Teams int
-	// Tenants is Teams under its old name. The larger of the two counts.
-	//
-	// Deprecated: use Teams. Removed in v0.30.0.
-	Tenants int
 	// Skew is the Zipf exponent from 0 to 3: owner (or team) n holds a
 	// share proportional to 1/n^Skew, so owner 1 holds the most. 0 is
 	// uniform.
@@ -83,7 +79,7 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("seed: the size %d is outside 1 to %d", p.Size, MaxSize)
 	case p.Owners < 1:
 		return errors.New("seed: a plan needs at least one owner")
-	case p.teamCount() < 1:
+	case p.Teams < 1:
 		return errors.New("seed: a plan needs at least one team")
 	case !(p.Skew >= 0 && p.Skew <= 3):
 		return fmt.Errorf("seed: the skew %v is outside 0 to 3", p.Skew)
@@ -184,11 +180,7 @@ func (p Plan) Owner(i int) string {
 // Team is the team of record i, from 1 to Teams, team 1 the most
 // frequent.
 // The draw is named "tenant", as it was before the rename, so that a seed gives the same data.
-func (p Plan) Team(i int) int { return p.rank("tenant", i, p.teamCount()) }
-
-// teamCount is the number of teams: Teams, or the deprecated Tenants when
-// that is larger.
-func (p Plan) teamCount() int { return max(p.Teams, p.Tenants) }
+func (p Plan) Team(i int) int { return p.rank("tenant", i, p.Teams) }
 
 // Time is the time of record i: Base plus i seconds.
 func (p Plan) Time(i int) time.Time { return Base.Add(time.Duration(i) * time.Second) }

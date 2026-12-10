@@ -1,5 +1,3 @@
-//lint:file-ignore SA1019 the old name of the setting is read, and tested, until v0.30.0
-
 package ownership
 
 import (
@@ -565,11 +563,10 @@ func TestNoTeamsRefusedOnATeamGateway(t *testing.T) {
 	}()
 	ctx := context.Background()
 
-	// Either name of the setting, or both, says the gateway signs team
-	// claims; the old name is read until v0.30.0.
-	for _, names := range [][]string{{gateway.EnvSendsTeam}, {gateway.EnvSendsTenant}, {gateway.EnvSendsTeam, gateway.EnvSendsTenant}} { // retired-term-ok: deprecated alias
+	// The canonical setting says the gateway signs team claims.
+	for _, names := range [][]string{{gateway.EnvSendsTeam}} {
 		t.Setenv(gateway.EnvSendsTeam, "")
-		t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
+		t.Setenv("GATEWAY_SENDS_TENANT", "")
 		for _, n := range names {
 			t.Setenv(n, "true")
 		}
@@ -584,22 +581,28 @@ func TestNoTeamsRefusedOnATeamGateway(t *testing.T) {
 		}
 	}
 	t.Setenv(gateway.EnvSendsTeam, "")
-	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
+	t.Setenv("GATEWAY_SENDS_TENANT", "")
+
+	for _, value := range []string{"true", "false", "1"} {
+		t.Setenv("GATEWAY_SENDS_TENANT", value)
+		if _, err := New(ctx, db, p); err == nil || !strings.Contains(err.Error(), "removed in v0.30.0") || !strings.Contains(err.Error(), gateway.EnvSendsTeam) {
+			t.Fatalf("legacy setting %q: %v", value, err)
+		}
+	}
+	t.Setenv("GATEWAY_SENDS_TENANT", "")
 
 	// A server that sends no team claim leaves the app as it was, whether
 	// the setting is unset, empty or anything but exactly "true".
 	for _, v := range []string{"", "false", "1", "TRUE"} {
 		t.Setenv(gateway.EnvSendsTeam, v)
-		t.Setenv(gateway.EnvSendsTenant, v) // retired-term-ok: deprecated alias
 		if _, err := New(ctx, db, p); err != nil {
 			t.Errorf("%s=%q: %v, want the app to start", SettingTeam, v, err)
 		}
 	}
 }
 
-// A team app starts with either name of the setting, and with neither it is
-// refused.
-func TestTeamsAcceptsEitherNameOfTheSetting(t *testing.T) {
+// A team app needs the canonical setting; removed settings are refused.
+func TestTeamsAcceptsOnlyCanonicalSetting(t *testing.T) {
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -616,9 +619,9 @@ func TestTeamsAcceptsEitherNameOfTheSetting(t *testing.T) {
 	for _, c := range []struct {
 		team, old string
 		ok        bool
-	}{{"true", "", true}, {"", "true", true}, {"true", "true", true}, {"", "", false}, {"false", "", false}} {
+	}{{"true", "", true}, {"", "true", false}, {"true", "true", false}, {"", "", false}, {"false", "", false}} {
 		t.Setenv(gateway.EnvSendsTeam, c.team)
-		t.Setenv(gateway.EnvSendsTenant, c.old) // retired-term-ok: deprecated alias
+		t.Setenv("GATEWAY_SENDS_TENANT", c.old)
 		_, err := New(context.Background(), db, m)
 		if (err == nil) != c.ok {
 			t.Errorf("%s=%q and the old name %q: %v, want ok=%v", gateway.EnvSendsTeam, c.team, c.old, err, c.ok)

@@ -1,26 +1,22 @@
-//lint:file-ignore SA1019 this file proves that the deprecated names still work
-
 package handler_test
 
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
 	"github.com/uppertoe/vps-app-kit/teams"
 )
 
-// A coordinator written before the rename posts to /_kit/tenant/usage and
-// /_kit/tenant/expire with the form field tenant. The handler still answers
-// it exactly as it answers the team paths, and every answer names the team
-// as both team and tenant.
-func TestTheOldPathsAndFieldStillWork(t *testing.T) {
+// Canonical routes retain the legacy payload field and duplicate response field.
+func TestCanonicalPathsKeepTheLegacyPayload(t *testing.T) {
 	e := setup(t)
 	before := fixture.Rows(t, e.db)
 	want, wantTotal := fixture.Expected(before, fixture.Target)
 
-	w := e.do(post(teams.PathUsageTenant, "tenant="+fixture.Target))
+	w := e.do(post(teams.PathUsage, "tenant="+fixture.Target))
 	if w.Code != http.StatusOK {
 		t.Fatalf("usage: %d %q", w.Code, w.Body.String())
 	}
@@ -30,7 +26,7 @@ func TestTheOldPathsAndFieldStillWork(t *testing.T) {
 	}
 	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "the usage request")
 
-	w = e.do(post(teams.PathExpireTenant, "tenant="+fixture.Target))
+	w = e.do(post(teams.PathExpire, "tenant="+fixture.Target))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expire: %d %q", w.Code, w.Body.String())
 	}
@@ -56,18 +52,32 @@ func TestOnlyOneOfTheTwoFieldsIsAccepted(t *testing.T) {
 	}
 }
 
-// KIT_TENANT_TOKEN still starts the handler when KIT_TEAM_TOKEN is unset,
-// and KIT_TEAM_TOKEN wins when both are set.
-func TestTheOldTokenSettingStillStartsTheHandler(t *testing.T) {
+// The removed route names no longer dispatch lifecycle work.
+func TestRemovedPathsDoNotChangeData(t *testing.T) {
+	e := setup(t)
+	before := fixture.Rows(t, e.db)
+	for _, path := range []string{"/_kit/tenant/usage", "/_kit/tenant/expire"} {
+		w := e.do(post(path, "team="+fixture.Target))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+	}
+	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "removed routes")
+}
+
+func TestRemovedTokenSettingIsRefused(t *testing.T) {
 	p, _ := fixture.Setup(t)
-	t.Setenv(teams.EnvToken, "")
-	t.Setenv(teams.EnvTokenTenant, token)
+	for _, canonical := range []string{"", token} {
+		t.Setenv(teams.EnvToken, canonical)
+		t.Setenv("KIT_TENANT_TOKEN", token)
+		h, err := teams.FromEnv(p, slog.Default())
+		if h != nil || err == nil || !strings.Contains(err.Error(), "use KIT_TEAM_TOKEN") {
+			t.Fatalf("removed setting: %v, %v", h, err)
+		}
+	}
+	t.Setenv("KIT_TENANT_TOKEN", "")
 	h, err := teams.FromEnv(p, slog.Default())
 	if err != nil || h == nil {
-		t.Fatalf("FromEnv with only the old setting: %v, %v", h, err)
-	}
-	t.Setenv(teams.EnvToken, "short")
-	if _, err := teams.FromEnv(p, slog.Default()); err == nil {
-		t.Error("FromEnv used the old setting although the new one is set")
+		t.Fatalf("canonical setting: %v, %v", h, err)
 	}
 }
