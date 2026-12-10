@@ -1037,8 +1037,8 @@ team marker, so an app that keeps no teams never has it; if one does, remove
 the setting from the app's settings on the server. The router backstops this for an app that never calls `ownership.New`: its
 `/healthz` answers 503, so a deploy keeps the previous release, and every gated
 request answers 503, when the setting is true and no manifest declared teams.
-The setting is `GATEWAY_SENDS_TEAM`; the older `GATEWAY_SENDS_TENANT` is read as
-well until v0.30.0, and either at `true` turns teams on. Tests see what a server
+The setting is `GATEWAY_SENDS_TEAM`. A nonempty `GATEWAY_SENDS_TENANT` is
+refused with a migration message; it no longer enables teams. Tests see what a server
 would: `testkit.SignedIdentity` sets the setting only when the app's `app.yaml`
 declares teams, so plain `go test` of an app without teams is unaffected.
 
@@ -1579,6 +1579,27 @@ reviewer sees every one. The declaration covers that statement only, and a
 comment without a reason fails. The kit's own tables are skipped. Findings
 hold the statement with its literals replaced by `'?'`, never an argument.
 
+For an app with team files, compile the plan test with `-tags kittest` and
+open the store normally. After seeding, run its signed journeys inside
+`testkit.ObserveQueries(t, policy, fixtureTeams, testkit.PlanOptions{}, run)`.
+The policy comes from `ownership.NewWithStore`. Pass the fixture identities
+in the order you want their reports. Use an isolated store and join work
+started by the journey before returning. Capture freezes before analysis and
+the handles stay reserved until analysis finishes, so another observer cannot
+count the analysis queries. Every requested team and the app
+database must execute an eligible statement. The result covers those journeys.
+
+`report.App` and `report.Teams[i]` give execution and distinct statement
+counts. Each finding gives its level and the first-seen statement number,
+starting at one within that scope. The plan uses the most recent argument
+sample for that statement. Reports contain no SQL or values. Only single
+SELECT, WITH, INSERT, UPDATE, DELETE and REPLACE statements are planned.
+Transaction control and PRAGMAs are excluded. An incomplete capture returns
+an error, including unexpected teams, unsupported SQL or an exceeded bound.
+The limits are eight teams, 128 distinct statements per database, 16 KiB of
+SQL per statement, 128 parameters, 32 KiB per parameter, a shared 1 MiB
+capture budget and 256 findings. The observer cannot open a missing team file.
+
 #### Tests outside the matrix in the mutation run
 
 kitmutate runs every test in the app with one ownership check switched off,
@@ -1709,6 +1730,32 @@ keep the promise declares `incompatible` in that release, and kitcompat then
 says so and passes; the server holds a failed deploy instead of rolling it
 back. Set the label back to `compatible` in the next release.
 
+## Upgrading to v0.30.0
+
+The deprecated team-rename aliases have been removed as announced. Use the
+canonical names in the table under "Upgrading from v0.28". Package `tenancy`
+and the old Go fields and methods no longer compile. Rename `tenancy:` to
+`teams:` and each record's `tenant:` key to `team:` in `app.yaml`; the parser
+refuses the old keys and still refuses unknown fields.
+
+Remove `GATEWAY_SENDS_TENANT` and use `GATEWAY_SENDS_TEAM` where the gateway
+signs team claims. A nonempty old setting stops ownership startup and makes
+the router's health and gated routes refuse requests, even when no manifest
+declares teams. This prevents a forgotten rename silently unscoping an app.
+An app with no team settings remains supported.
+
+Rename `KIT_TENANT_TOKEN` to `KIT_TEAM_TOKEN`, and change coordinator requests
+to `/_kit/team/usage` and `/_kit/team/expire`. The old token setting is refused;
+the two old routes return 404. Verify the coordinator's actual settings and
+routes before adopting the release on a deployment.
+
+The signed `tenant` claim fallback and conflicting-claim refusal remain, as do
+`Remote-Tenant` stripping, `X-Backbar-Workspace`, and `kit_jobs.tenant`. Canonical
+lifecycle routes still accept a single `tenant` form field and return both
+`team` and `tenant`. Team-key encoding and deterministic seed streams also stay
+the same. No stored-data migration is required. Unmarked `Manifest.Resolve`
+and `Manifest.Deprecated` remain available.
+
 ## Upgrading from v0.29.0
 
 If the performance seeder uses `seed.As`, keep the call in `cmd/seed` and run
@@ -1726,9 +1773,8 @@ and in CI. Only a build with that tag lets `testkit` attach a verified team, and
 a test that asks for one without the tag stops with a message that says so.
 
 Second, rename the server setting `GATEWAY_SENDS_TENANT` to
-`GATEWAY_SENDS_TEAM`. The old name is still read as a deprecated fallback and is
-removed in v0.30.0, so an app that has not renamed it will stop receiving team
-claims then.
+`GATEWAY_SENDS_TEAM`. The fallback was retained in v0.29 and removed in
+v0.30.0. The old setting now produces a refusal that names its replacement.
 
 Third, declare the app's teams in `app.yaml`. An app that has no `teams:`
 section refuses to start when the server sets `GATEWAY_SENDS_TEAM=true`, and the
@@ -1760,30 +1806,29 @@ short allowlist (`gopkg.in/yaml.v3`, `golang.org/x/`, the brand packs). The
 checks go by name and import, so they are a backstop and not a proof.
 `manifest.KitTables` lists, exactly, the tables the kit creates.
 
-Tenant and workspace are now called team throughout the kit, as Backbar's
-glossary has it. Every renamed name keeps its old spelling for this version,
-as a thin alias marked `// Deprecated: use X. Removed in v0.30.0.`, so an app
-builds unchanged and moves at its own pace. `kitlint all` warns, and does not
-fail, on each use of an old name or an old `app.yaml` key, and names the
-replacement. Move each app to the new names before v0.30.0, which removes the
-aliases.
+Tenant and workspace were renamed team in v0.29. That version kept deprecated
+aliases for one release; v0.30.0 removes them. `kitlint all` still names the
+replacement when it recognises an old Go spelling, while the compiler rejects
+the removed API and manifest parsing rejects removed YAML keys.
 
 | Before | Now |
 | --- | --- |
 | package `tenancy` | package `teams` |
 | `gateway.Identity.Tenant`, `Assertion.Tenant()`, `Identity.TenantKey` | `Identity.Team`, `Assertion.Team()`, `Identity.TeamKey` |
 | `gateway.ValidTenant`, `TenantRe`, `ErrBadTenant`, `ErrNoTenantKey` | `ValidTeam`, `TeamRe`, `ErrBadTeam`, `ErrNoTeamKey` |
-| `gateway.RequireTenancy`, `TenancyRequired` | `RequireTeams`, `TeamsRequired` |
+| `gateway.RequireTenancy`, `TenancyRequired`, `EnvSendsTenant` | `RequireTeams`, `TeamsRequired`, `EnvSendsTeam` |
 | `ownership.SettingTenant`, `ErrNoTenant`, `ErrNotTenanted` | `SettingTeam`, `ErrNoTeam`, `ErrNotTeamScoped` |
 | `Policy.Tenanted()`, `Manifest.Tenanted()` | `TeamScoped()` |
+| `manifest.Tenancy`, `Manifest.Tenancy`, `Record.Tenant` | `Teams`, `Manifest.Teams`, `Record.Team` |
 | `CreateForTenant`, `CreateUnderForTenant`, `Grant.Tenant` | `CreateForTeam`, `CreateUnderForTeam`, `Grant.Team` |
 | `jobs.CancelTenant`, `Queue.ExpireTenant`, `Job.Tenant` | `CancelTeam`, `ExpireTeam`, `Job.Team` |
 | `mail.HeaderTenant`, `seed.Plan.Tenant` and `Tenants` | `mail.HeaderTeam`, `Plan.Team` and `Teams` |
-| `testkit.Identity.Tenant` | `Identity.Team` |
+| `testkit.Identity.Tenant`, `TenantA`, `TenantB` | `Identity.Team`, `TeamA`, `TeamB` |
 | `tenancy:` and a record's `tenant:` in `app.yaml` | `teams:` and `team:` |
-| `KIT_TENANT_TOKEN` | `KIT_TEAM_TOKEN` |
+| `KIT_TENANT_TOKEN` / `teams.EnvTokenTenant` | `KIT_TEAM_TOKEN` / `teams.EnvToken` |
+| `teams.PathUsageTenant`, `PathExpireTenant` | `PathUsage`, `PathExpire` |
 
-testkit's failure messages now say team where they said tenant, so a test that matches the wording of one must change. The sentinel errors keep their identity, since each old name is the same value as its replacement, so `errors.Is` is unaffected.
+testkit's failure messages say team where they once said tenant. Update tests that match the old wording, and use the canonical sentinel errors with `errors.Is`.
 
 Three things on the wire do not change, because Interlock and the Front desk
 define them: the `Remote-Tenant` header, which the kit still deletes on every
@@ -1791,9 +1836,9 @@ route beside `Remote-Team`; the `tenant` claim, which Interlock signs beside
 `team` for its own transition, and which the kit reads only when `team` is
 absent; and `X-Backbar-Workspace` on captured mail. Interlock sends no team
 header, so the kit reads none. The internal lifecycle listener answers
-`/_kit/team/usage` and `/_kit/team/expire`, and still answers the
-`/_kit/tenant/` paths, the form field `tenant`, and `KIT_TENANT_TOKEN`; its
-answer carries the team as both `team` and `tenant`. The kit's own `kit_jobs`
+`/_kit/team/usage` and `/_kit/team/expire`. It retains the form field `tenant`
+and carries the team as both `team` and `tenant` in its answer. The old route
+names and `KIT_TENANT_TOKEN` were removed in v0.30.0. The kit's own `kit_jobs`
 table keeps its `tenant` column, so no migration runs.
 
 Interlock signs both a `team` and a `tenant` claim, with the same value, for a

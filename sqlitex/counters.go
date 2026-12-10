@@ -56,11 +56,12 @@ var busyRetries atomic.Int64
 
 // txState is what sqlitex keeps about one database it opened.
 type txState struct {
-	path    string
-	mu      sync.Mutex
-	longest time.Duration
-	slow    atomic.Int64
-	stmts   atomic.Int64
+	observer queryObserver
+	path     string
+	mu       sync.Mutex
+	longest  time.Duration
+	slow     atomic.Int64
+	stmts    atomic.Int64
 }
 
 // count adds one statement unless query is transaction control or a
@@ -267,6 +268,7 @@ func (c *timingConn) ExecContext(ctx context.Context, query string, args []drive
 		r, err := e.ExecContext(ctx, query, args)
 		if err != driver.ErrSkip {
 			c.st.count(query)
+			c.st.observer.record(query, args)
 		}
 		return r, err
 	}
@@ -278,6 +280,7 @@ func (c *timingConn) QueryContext(ctx context.Context, query string, args []driv
 		r, err := q.QueryContext(ctx, query, args)
 		if err != driver.ErrSkip {
 			c.st.count(query)
+			c.st.observer.record(query, args)
 		}
 		return r, err
 	}
@@ -345,16 +348,19 @@ func (s *countedStmt) NumInput() int { return s.s.NumInput() }
 
 func (s *countedStmt) Exec(args []driver.Value) (driver.Result, error) {
 	s.st.count(s.query)
+	s.st.observer.recordValues(s.query, args)
 	return s.s.Exec(args) //lint:ignore SA1019 forwarded as is
 }
 
 func (s *countedStmt) Query(args []driver.Value) (driver.Rows, error) {
 	s.st.count(s.query)
+	s.st.observer.recordValues(s.query, args)
 	return s.s.Query(args) //lint:ignore SA1019 forwarded as is
 }
 
 func (s *countedStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	s.st.count(s.query)
+	s.st.observer.record(s.query, args)
 	if e, ok := s.s.(driver.StmtExecContext); ok {
 		return e.ExecContext(ctx, args)
 	}
@@ -367,6 +373,7 @@ func (s *countedStmt) ExecContext(ctx context.Context, args []driver.NamedValue)
 
 func (s *countedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	s.st.count(s.query)
+	s.st.observer.record(s.query, args)
 	if q, ok := s.s.(driver.StmtQueryContext); ok {
 		return q.QueryContext(ctx, args)
 	}

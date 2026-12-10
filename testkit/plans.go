@@ -135,6 +135,15 @@ var notAlias = map[string]bool{
 // CheckPlans never changes db. Findings are sorted fail, warn, declared,
 // then by table and SQL.
 func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]PlanFinding, error) {
+	return checkPlans(ctx, db, p, o)
+}
+
+type planReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]PlanFinding, error) {
 	growing := o.GrowingRows
 	if growing <= 0 {
 		growing = 1000
@@ -164,7 +173,7 @@ func CheckPlans(ctx context.Context, db *sql.DB, p *Plans, o PlanOptions) ([]Pla
 			return 0, false, nil
 		}
 		var n int64
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "`+t+`"`).Scan(&n); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "`+strings.ReplaceAll(t, `"`, `""`)+`"`).Scan(&n); err != nil {
 			return 0, false, err
 		}
 		rows[t] = n
@@ -340,7 +349,7 @@ func topLevel(sql string) string {
 }
 
 // explain returns the detail lines of the statement's query plan.
-func explain(ctx context.Context, db *sql.DB, q string, args []driver.NamedValue) ([]string, error) {
+func explain(ctx context.Context, db planReader, q string, args []driver.NamedValue) ([]string, error) {
 	vals := make([]any, len(args))
 	for i, a := range args {
 		if a.Name != "" {

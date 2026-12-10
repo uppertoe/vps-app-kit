@@ -1,5 +1,3 @@
-//lint:file-ignore SA1019 the old name of the setting is read, and tested, until v0.30.0
-
 package router
 
 import (
@@ -714,7 +712,7 @@ func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
 	if gateway.TeamsRequired() {
 		t.Skip("another test required teams in this process")
 	}
-	for _, name := range []string{gateway.EnvSendsTeam, gateway.EnvSendsTenant} { // retired-term-ok: deprecated alias
+	for _, name := range []string{gateway.EnvSendsTeam, "GATEWAY_SENDS_TENANT"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "true")
 			rt := New(Options{PublicOrigin: origin, App: "notes"})
@@ -737,7 +735,7 @@ func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
 		})
 	}
 	t.Setenv(gateway.EnvSendsTeam, "")
-	t.Setenv(gateway.EnvSendsTenant, "") // retired-term-ok: deprecated alias
+	t.Setenv("GATEWAY_SENDS_TENANT", "")
 	rt := New(Options{PublicOrigin: origin, App: "notes"})
 	rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {})
 	r := httptest.NewRequest("GET", "/home", nil)
@@ -748,5 +746,45 @@ func TestTeamlessAppOnATeamGatewayIsRefused(t *testing.T) {
 	rt.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("no setting: %d, want 200", w.Code)
+	}
+}
+
+// Exercise both global-manifest states in independent processes so another
+// router test cannot make this migration guard skip its unscoped case.
+func TestRemovedGatewaySettingRefusesBeforeGatedWork(t *testing.T) {
+	mode := os.Getenv("ROUTER_RETIRED_SETTING_CHILD")
+	if mode == "" {
+		for _, state := range []string{"plain", "teams"} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRemovedGatewaySettingRefusesBeforeGatedWork$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "ROUTER_RETIRED_SETTING_CHILD="+state)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", state, err, out)
+			}
+		}
+		return
+	}
+	if mode == "teams" {
+		gateway.RequireTeams()
+	}
+	for _, canonical := range []string{"", "false", "true"} {
+		t.Setenv(gateway.EnvSendsTeam, canonical)
+		t.Setenv("GATEWAY_SENDS_TENANT", "true")
+		rt := New(Options{PublicOrigin: origin, App: "notes"})
+		called := false
+		rt.HandleFunc("GET /home", access.Role("user"), func(w http.ResponseWriter, r *http.Request) { called = true })
+		for _, path := range []string{"/home", "/healthz"} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set(gateway.HeaderEmail, "u@example.net")
+			r.Header.Set(gateway.HeaderUser, "u@example.net")
+			r.Header.Set(gateway.HeaderRoles, "user")
+			w := httptest.NewRecorder()
+			rt.ServeHTTP(w, r)
+			if w.Code != http.StatusServiceUnavailable || called {
+				t.Fatalf("%s canonical=%q: %d, called=%t", path, canonical, w.Code, called)
+			}
+		}
+		if gateway.SendsTeams() != (canonical == "true") {
+			t.Fatal("removed setting still enables teams")
+		}
 	}
 }

@@ -36,6 +36,11 @@ const origin = "https://example.example.org"
 // has read in a package variable and shows them all, which is the mistake the
 // check exists to catch.
 func build(t *testing.T, leaky bool) testkit.Options {
+	o, _ := buildWithPolicy(t, leaky, 0)
+	return o
+}
+
+func buildWithPolicy(t *testing.T, leaky bool, openMax int) (testkit.Options, *ownership.Policy) {
 	signer := testkit.SignedIdentity(t, "example")
 	db, err := sqlitex.Open(filepath.Join(t.TempDir(), "app.db"))
 	if err != nil {
@@ -45,7 +50,7 @@ func build(t *testing.T, leaky bool) testkit.Options {
 	if _, err := db.Exec(`CREATE TABLE categories (id TEXT PRIMARY KEY, body TEXT NOT NULL);`); err != nil {
 		t.Fatal(err)
 	}
-	st, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: fstest.MapFS{
+	st, err := teamstore.New(teamstore.Options{OpenMax: openMax, DataDir: t.TempDir(), Migrations: fstest.MapFS{
 		"0001_requests.sql": {Data: []byte(`CREATE TABLE requests (id TEXT PRIMARY KEY, author_email TEXT NOT NULL, entered_by TEXT NOT NULL, body TEXT NOT NULL);
  CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id), body TEXT NOT NULL);`)},
 	}})
@@ -195,7 +200,7 @@ func build(t *testing.T, leaky bool) testkit.Options {
 		}
 		respond(w, err)
 	})
-	return testkit.Options{Handler: rt, Origin: origin, Signer: signer, DB: db, TeamStore: st, Manifest: m}
+	return testkit.Options{Handler: rt, Origin: origin, Signer: signer, DB: db, TeamStore: st, Manifest: m}, p
 }
 
 func run(t *testing.T, leaky bool) {

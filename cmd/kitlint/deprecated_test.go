@@ -10,8 +10,7 @@ import (
 )
 
 // An app that still uses a name from before tenant was renamed team gets a
-// warning for it, naming the replacement, and no finding: the kit keeps the
-// old name as a deprecated alias for one version.
+// migration diagnostic naming its replacement. The compiler refuses removed Go names.
 func TestRetiredNamesWarnAndNeverFail(t *testing.T) {
 	for name, c := range map[string]struct{ src, want string }{
 		"a function": {`import "github.com/uppertoe/vps-app-kit/gateway"
@@ -76,18 +75,10 @@ func g(x t) string { return x.Tenant }`,
 	}
 }
 
-// A manifest that still says tenancy and tenant is read, moved to teams and
-// team, and warned about.
-func TestRetiredManifestKeysWarn(t *testing.T) {
-	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\ntenancy: {label: Team}\nrecords:\n  - {table: a, label: A, owner: o, tenant: w, read: private, change: private}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !m.TeamScoped() || m.Records[0].Team != "w" {
-		t.Fatalf("the old keys were not moved: %+v", m)
-	}
-	got, err := checkDeprecated(t.TempDir(), m)
-	if err != nil || len(got) != 2 {
-		t.Fatalf("%v, %v", got, err)
+// Removed manifest keys are refused before linting can treat the app as unscoped.
+func TestRetiredManifestKeysAreRefused(t *testing.T) {
+	_, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\ntenancy: {label: Team}\nrecords:\n  - {table: a, label: A, owner: o, tenant: w, read: private, change: private}\n"))
+	if err == nil || !strings.Contains(err.Error(), "use teams") {
+		t.Fatalf("%v", err)
 	}
 }

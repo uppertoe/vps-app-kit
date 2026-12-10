@@ -29,6 +29,7 @@ func (s *Store) SetDead(_ verified.Lifecycle, teams []string) {
 	s.dead = map[string]bool{}
 	for _, t := range teams {
 		s.dead[t] = true
+		s.observer.invalidate(t)
 	}
 	s.broadcast()
 	s.mu.Unlock()
@@ -103,6 +104,7 @@ func (s *Store) Remove(_ verified.Lifecycle, ctx context.Context, team string) e
 		s.dead = map[string]bool{}
 	}
 	s.dead[team] = true
+	s.observer.invalidate(team)
 	s.broadcast()
 	for {
 		h, opening := s.handles[team], s.opening[team]

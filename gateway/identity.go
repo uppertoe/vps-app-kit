@@ -116,12 +116,6 @@ type Identity struct {
 	// team, or "" when it names none. It comes only from the gateway;
 	// package ownership confines a team-scoped table's records to it.
 	Team string
-	// Tenant is Team under its old name. WithIdentity makes the two agree:
-	// an identity that sets only one has both, and one that sets two
-	// different values names no team.
-	//
-	// Deprecated: use Team. Removed in v0.30.0.
-	Tenant string
 	// Dev is true when the identity came from the local dev stand-in, which
 	// exists only in binaries built with the "dev" tag.
 	Dev bool
@@ -277,16 +271,10 @@ var teams atomic.Bool
 // snippet carries the team marker.
 const EnvSendsTeam = "GATEWAY_SENDS_TEAM"
 
-// EnvSendsTenant is the setting's name before the rename, read as well as
-// EnvSendsTeam. // retired-term-ok: deprecated alias, removed in v0.30.0
-//
-// Deprecated: use EnvSendsTeam. Removed in v0.30.0.
-const EnvSendsTenant = "GATEWAY_SENDS_TENANT" // retired-term-ok: deprecated alias, removed in v0.30.0
-
 // SendsTeams reports whether the server says its gateway signs a team claim
-// for this app: either name of the setting holds exactly "true".
+// for this app: GATEWAY_SENDS_TEAM holds exactly "true".
 func SendsTeams() bool {
-	return os.Getenv(EnvSendsTeam) == "true" || os.Getenv(EnvSendsTenant) == "true" // retired-term-ok: deprecated alias, removed in v0.30.0
+	return os.Getenv(EnvSendsTeam) == "true"
 }
 
 // RequireTeams records that the app declares teams, so that the router
@@ -315,7 +303,6 @@ var ErrNoTeamKey = errors.New("gateway: the identity names no team to key the ca
 // identifier, answers ErrNoTeamKey rather than a key every such identity
 // would share.
 func (id Identity) TeamKey(parts ...string) (string, error) {
-	id = id.resolved()
 	if !ValidTeam(id.Team) {
 		return "", ErrNoTeamKey
 	}
@@ -371,7 +358,7 @@ type ctxKey struct{}
 // WithIdentity returns a context carrying id. The router calls it; handlers
 // read the identity back with From.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
-	return context.WithValue(ctx, ctxKey{}, id.resolved())
+	return context.WithValue(ctx, ctxKey{}, id)
 }
 
 // From returns the identity the router attached. ok is false on public and

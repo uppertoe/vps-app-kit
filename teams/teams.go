@@ -7,8 +7,7 @@
 // The handler is never mounted on the app's router. It runs on a listener
 // of its own (serve.Options.Internal), which Caddy does not proxy, so it is
 // reachable only from the server's internal network. Each request must carry
-// the coordinator's credential, a bearer token from KIT_TEAM_TOKEN, or KIT_TENANT_TOKEN as it
-// was called before the rename. The
+// the coordinator's credential, a bearer token from KIT_TEAM_TOKEN. The
 // handler is not a browser API: a request that carries anything a browser or
 // the proxy would add is refused. It never creates, changes or grants
 // anything; its only input is a team identifier.
@@ -17,8 +16,7 @@
 //	POST /_kit/team/expire  team=<id>   deletes them, and its jobs
 //
 // Both answer 200 with JSON: {"team": "...", "tenant": "...", "tables": {...},
-// "total": N}. The handler still answers the paths /_kit/tenant/usage and
-// /_kit/tenant/expire, reads the form field tenant in place of team, and
+// "total": N}. The handler still reads the form field tenant in place of team, and
 // repeats the team as tenant in its answer, for a coordinator written before
 // the rename.
 package teams
@@ -45,12 +43,6 @@ import (
 // unset, the app serves no lifecycle handler at all.
 const EnvToken = "KIT_TEAM_TOKEN"
 
-// EnvTokenTenant is the setting's name before the rename, read when EnvToken // retired-term-ok: deprecated alias, removed in v0.30.0
-// is unset.
-//
-// Deprecated: use EnvToken. Removed in v0.30.0.
-const EnvTokenTenant = "KIT_TENANT_TOKEN" // retired-term-ok: deprecated alias, removed in v0.30.0
-
 // MinToken is the shortest token accepted, in bytes.
 const MinToken = 32
 
@@ -62,15 +54,6 @@ const (
 	// whose teams keep their records in files, so that the team can be created
 	// again. Expire writes the tombstone, and only this path clears it.
 	PathClear = "/_kit/team/clear"
-)
-
-// The paths the handler answered before the rename. It still answers them,
-// exactly as it answers PathUsage and PathExpire.
-//
-// Deprecated: use PathUsage and PathExpire. Removed in v0.30.0.
-const (
-	PathUsageTenant  = "/_kit/tenant/usage"  // retired-term-ok: deprecated alias, removed in v0.30.0
-	PathExpireTenant = "/_kit/tenant/expire" // retired-term-ok: deprecated alias, removed in v0.30.0
 )
 
 // maxBody caps a request's body.
@@ -93,15 +76,14 @@ type Options struct {
 // the handler cannot be served.
 var ErrNoToken = errors.New("teams: " + EnvToken + " must hold at least 32 bytes and no white space")
 
-// FromEnv builds the handler with the token from KIT_TEAM_TOKEN, or from
-// KIT_TENANT_TOKEN when that is unset. It
+// FromEnv builds the handler with the token from KIT_TEAM_TOKEN. It
 // returns nil and no error when the setting is unset, so the app serves no
 // lifecycle handler, and an error when it is set but too short.
 func FromEnv(p *ownership.Policy, log *slog.Logger) (http.Handler, error) {
-	tok, ok := os.LookupEnv(EnvToken)
-	if !ok || tok == "" {
-		tok, ok = os.LookupEnv(EnvTokenTenant) // retired-term-ok: deprecated alias, removed in v0.30.0
+	if os.Getenv("KIT_TENANT_TOKEN") != "" {
+		return nil, errors.New("teams: KIT_TENANT_TOKEN was removed in v0.30.0; use KIT_TEAM_TOKEN")
 	}
+	tok, ok := os.LookupEnv(EnvToken)
 	if !ok || tok == "" {
 		if log != nil {
 			log.Info("team lifecycle: off", "reason", EnvToken+" is not set")
@@ -153,9 +135,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	var op func(context.Context, string) (ownership.Usage, error)
 	switch r.URL.Path {
-	case PathUsage, PathUsageTenant:
+	case PathUsage:
 		op = h.p.Usage
-	case PathExpire, PathExpireTenant:
+	case PathExpire:
 		op = h.p.Expire
 	case PathClear:
 		op = h.p.Clear

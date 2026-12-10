@@ -70,10 +70,6 @@ type Job struct {
 	// Team is the team of the person whose request enqueued the job,
 	// or "" for none. The handler's context carries it as the identity.
 	Team string
-	// Tenant is Team under its old name.
-	//
-	// Deprecated: use Team. Removed in v0.30.0.
-	Tenant string
 	// ephemeral is true for a job enqueued with Ephemeral.
 	ephemeral bool
 }
@@ -466,7 +462,6 @@ func (q *Queue) claim(ctx context.Context, worker string, kinds []string) (Job, 
 	j.Key = key.String
 	if team.String != "" {
 		j.Team = team.String
-		j.Tenant = j.Team
 		j.Key = strings.TrimPrefix(j.Key, j.Team+teamSep)
 	}
 	if j.Attempt > maxAttempts {

@@ -35,6 +35,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/frame"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
+	"github.com/uppertoe/vps-app-kit/internal/teamsetting"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/secure"
 	"github.com/uppertoe/vps-app-kit/teamstore"
@@ -182,6 +183,10 @@ func New(opts Options) *Router {
 	}
 	rt.HandleFunc("GET /healthz", access.Public("container health check"), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if err := teamsetting.Check(); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if !gateway.TeamsRequired() && gateway.SendsTeams() {
 			// The server says the gateway signs team claims, and no manifest
 			// declared teams: fail the health check, so that a deploy keeps
@@ -289,6 +294,17 @@ func stripIdentity(h http.Handler) http.Handler {
 
 func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := teamsetting.Check(); err != nil {
+			rt.teamless.Do(func() {
+				lg := rt.opts.Log
+				if lg == nil {
+					lg = slog.Default()
+				}
+				lg.Error("router: " + err.Error())
+			})
+			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
+			return
+		}
 		id, err := gateway.FromRequest(r)
 		if err != nil {
 			rt.opts.Deny(w, r, http.StatusUnauthorized)

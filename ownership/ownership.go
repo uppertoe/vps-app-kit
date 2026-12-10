@@ -67,6 +67,7 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
+	"github.com/uppertoe/vps-app-kit/internal/teamsetting"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/teamstore"
@@ -173,9 +174,6 @@ type Policy struct {
 // unverified request would name no team at all, or one nobody signed.
 // A forgotten change on the server is therefore a refused start rather than
 // an open one. Tests need both too: testkit.SignedIdentity sets them.
-//
-// The setting was GATEWAY_SENDS_TENANT before the rename. // retired-term-ok: deprecated alias, removed in v0.30.0
-// Either name at "true" turns teams on, until v0.30.0.
 const SettingTeam = gateway.EnvSendsTeam
 
 // teamsSettings refuses to start an app that declares teams unless the
@@ -249,6 +247,9 @@ func NewWithStore(ctx context.Context, db *sql.DB, store *teamstore.Store, m *ma
 }
 
 func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manifest.Manifest) (*Policy, error) {
+	if err := teamsetting.Check(); err != nil {
+		return nil, err
+	}
 	guardMutation()
 	if db == nil || m == nil {
 		return nil, errors.New("ownership: New needs the database and the manifest")
@@ -735,8 +736,6 @@ func identity(ctx context.Context) gateway.Identity {
 	default:
 		id.Team = team
 	}
-	//lint:ignore SA1019 the deprecated field follows Team for one version
-	id.Tenant = id.Team
 	return id
 }
 
