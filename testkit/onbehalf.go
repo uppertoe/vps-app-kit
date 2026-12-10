@@ -87,7 +87,7 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	rec, _ := r.o.Manifest.RecordFor(a.table)
 	checkRecordedBy(t, what, rec, saved, who.Email)
 	if r.inTeamFile(a.table) {
-		r.tampered(t, what, who, a.table, func() *http.Request { return a.onBehalf(address, r.newMarker()) })
+		r.tampered(t, what, who, a, address)
 	}
 
 	// A name that is not a plain address must be refused, and nothing saved.

@@ -26,8 +26,10 @@ func form(path, body string) *http.Request {
 func TestFilesMatrix(t *testing.T) {
 	o := build(t, os.Getenv("MATRIX_FILES_BUG") == "leak")
 	st := o.TeamStore
+	var seededMarker string
 	o.Seed = func(t *testing.T, table string, owner testkit.Identity, marker string) string {
 		key := teamstore.NewID()
+		seededMarker = marker
 		if table == "categories" {
 			if _, err := o.DB.Exec(`INSERT INTO categories VALUES (?, ?)`, key, marker); err != nil {
 				t.Fatal(err)
@@ -63,6 +65,8 @@ func TestFilesMatrix(t *testing.T) {
 		o.TeamStore = new(teamstore.Store)
 	case "queries":
 		o.Queries = new(testkit.Queries)
+	case "stale-write", "unsigned-write", "signature-child", "signature-onbehalf", "stale-edit", "stale-close", "stale-body", "stale-error", "signature-error":
+		o.Handler = brokenRefusal(t, o, &seededMarker, os.Getenv("MATRIX_FILES_BUG"))
 	}
 	get := func(path string) *http.Request { return httptest.NewRequest("GET", path, nil) }
 	testkit.Run(t, "access-matrix.md", o, map[string]testkit.Action{
@@ -91,6 +95,15 @@ func TestFilesMatrixDiagnosesMistakes(t *testing.T) {
 		{"queries", "", "matrix fixture: Options.Queries counts only the app database"},
 		{"binding", "/request.add/admin", "matrix fixture: POST /requests as admin answered 409"},
 		{"duplicate", "/request.add/admin", "access matrix: a write saved its requests record in both tenant-a and tenant-b"},
+		{"stale-write", "/request.add/admin", "with a page opened for another team answered 409 but saved the record in requests"},
+		{"unsigned-write", "/request.add/admin", "but saved the record in requests"},
+		{"signature-child", "/comment.add/owner", "with a forged signature on its assertion answered 401 but saved the record in comments"},
+		{"signature-onbehalf", "/request.onbehalf/admin", "with a forged signature on its assertion answered 401 but saved the record in requests"},
+		{"stale-close", "/request.close/owner", "with a page opened for another team answered 409 but changed the record in requests"},
+		{"stale-edit", "/request.close/owner", "with a page opened for another team answered 409 but changed the record in requests"},
+		{"stale-body", "/request.close/owner", "with a page opened for another team answered 409 with a record of"},
+		{"stale-error", "/request.add/admin", "matrix fixture: `request.add` by admin with a page opened for another team answered 500"},
+		{"signature-error", "/request.add/admin", "matrix fixture: `request.add` by admin with a forged signature on its assertion answered 500"},
 		{"recorder", "/request.onbehalf/admin", "in requests.entered_by instead of"},
 		{"leak", "/(category.list|request.list)", "access matrix: `request.list` by outsider answered 200 with a record of"},
 	} {
@@ -98,6 +111,9 @@ func TestFilesMatrixDiagnosesMistakes(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestFilesMatrix$"+tc.subtests)
 			cmd.Env = append(os.Environ(), "MATRIX_FILES_BUG="+tc.bug)
 			out, err := cmd.CombinedOutput()
+			if strings.HasPrefix(tc.want, "matrix fixture:") && strings.Contains(string(out), "access matrix: ") {
+				t.Fatalf("a fixture failure was reported as an access failure:\n%s", out)
+			}
 			if err == nil || !strings.Contains(string(out), tc.want) {
 				t.Fatalf("wanted %q, got %v:\n%s", tc.want, err, out)
 			}

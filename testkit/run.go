@@ -588,7 +588,7 @@ func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, m
 	rec, _ := r.o.Manifest.RecordFor(table)
 	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.seededTeam(t, table, key, owner)}
 	if m.parent != nil && (rec.Team != "" || r.inTeamFile(table)) && m.parent.team != m.team {
-		t.Fatalf("access matrix: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
+		t.Fatalf("matrix fixture: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
 	}
 	r.markers[marker] = m
 	r.info[table+"\x00"+key] = &m
@@ -1005,7 +1005,8 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 	recordedBy := r.recordedByOf(t, a.table, key)
 	ok := permits(cell, who.Key, owner, flagged)
 	want := map[bool]Cell{true: Yes, false: No}[ok]
-	w := r.do(t, who, a.record(key), a.table, true)
+	req := a.record(key)
+	w := r.do(t, who, req, a.table, true)
 	if otherFile.Team != "" && r.rowIn(t, a.table, key, otherFile) != "" {
 		fail(t, "%s put the record in %s, outside its team", what, otherFile.Team)
 	}
@@ -1018,7 +1019,13 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 		r.recordedByKept(t, what, a.table, key, recordedBy)
 		r.parentKept(t, what, a.table, key)
 		r.partial(t, what, who, a.table, cell, build(key))
-		r.tampered(t, what, who, a.table, build(key))
+		// The admitted request may already have deleted the record or put it
+		// in its final state. Try the refusals on a record the same write
+		// could still change.
+		if r.o.TeamStore != nil && r.o.Signer != nil && isWrite(req) {
+			key, _ = r.seed(t, a.table, owner, flagged, a.state)
+		}
+		r.tampered(t, what, who, a, key)
 		return
 	}
 	if cell != No && w.Code != http.StatusNotFound {
@@ -1050,6 +1057,9 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 		r.leaks(t, what, who, a.table, cell, w)
 		if allowed(w.Code) {
 			r.partial(t, what, who, a.table, cell, a.list)
+			if r.o.TeamStore != nil {
+				r.tampered(t, what, who, a, "")
+			}
 		}
 		return
 	}
@@ -1059,7 +1069,7 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
 		r.partial(t, what, who, a.table, cell, a.list)
-		r.tampered(t, what, who, a.table, a.list)
+		r.tampered(t, what, who, a, "")
 		r.perRecord(t, what, a, who)
 	}
 }
@@ -1145,7 +1155,7 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	default:
 		checkRecordedBy(t, what, rec, saved, who.Email)
 	}
-	r.tampered(t, what, who, a.table, func() *http.Request { return a.create(r.newMarker()) })
+	r.tampered(t, what, who, a, "")
 }
 
 // ownerKept fails when an allowed write moved the record to another owner
@@ -1287,7 +1297,13 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 				fail(t, "%s answered %d; the matrix says %s, so a record the reader may not add under must answer 404, as a record that does not exist does", what, w.Code, cell)
 			}
 			if po != who.Key {
-				missing := r.do(t, who, a.under(r.o.MissingID, r.newMarker()), a.table, true)
+				missingMarker := r.newMarker()
+				missing := r.do(t, who, a.under(r.o.MissingID, missingMarker), a.table, true)
+				if r.o.TeamStore != nil {
+					if _, saved := r.saved(t, a.table, missingMarker, r.o.MissingID); saved {
+						fail(t, "%s saved a child for a parent that does not exist", what)
+					}
+				}
 				if normal(missing) != normal(w) {
 					fail(t, "`%s` by %s answers under %s (%d) differently from under a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, whose, w.Code, missing.Code)
 				}
@@ -1311,24 +1327,33 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		case !saved.sameParent:
 			fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
 		}
-		r.tampered(t, what, who, a.table, func() *http.Request { return a.under(parentKey, r.newMarker()) })
+		r.tampered(t, what, who, a, parentKey)
 	}
 }
 
 // sample builds one request for the action, for comparing it with the
 // row's Route.
 func (a Action) sample() *http.Request {
+	target := "1"
+	if a.kind == onCreateOnBehalf {
+		target = "someone@example.org"
+	}
+	return a.request(target, "mk000000000000")
+}
+
+// target is the record key, parent key or member address the action takes.
+func (a Action) request(target, marker string) *http.Request {
 	switch a.kind {
 	case onRecord:
-		return a.record("1")
+		return a.record(target)
 	case onList:
 		return a.list()
 	case onCreate:
-		return a.create("mk000000000000")
+		return a.create(marker)
 	case onCreateUnder:
-		return a.under("1", "mk000000000000")
+		return a.under(target, marker)
 	case onCreateOnBehalf:
-		return a.onBehalf("someone@example.org", "mk000000000000")
+		return a.onBehalf(target, marker)
 	}
 	return nil
 }

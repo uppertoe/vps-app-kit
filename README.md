@@ -1299,7 +1299,11 @@ testkit.Run(t, "access-matrix.md", testkit.Options{
 
 Write requests get the fixture person's team binding. After a create, the
 matrix looks for the marker in both files, including when the app refused
-the request. The **Another team** cell stays `no`. That administrator may
+the request. The runner repeats admitted actions with invalid assertions and
+writes with a stale team binding. A refusal must keep seeded records out of
+the response. Refused file-mode writes must leave the addressed record
+unchanged and save no new record with the request marker.
+The **Another team** cell stays `no`. That administrator may
 list and add records in their own team. On an action for a shared app table
 they hold all the ordinary roles, so the runner checks the permissions those
 roles have in the row. The [files example](testkit/filesexample) exercises a

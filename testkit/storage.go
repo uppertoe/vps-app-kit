@@ -51,6 +51,15 @@ func (r *runner) read(ctx context.Context, table string, who Identity, inspect f
 	return r.o.TeamStore.Read(ctx, func(rd teamstore.Reader) error { return inspect(ctx, rd) })
 }
 
+// probeRows snapshots the addressed row wherever a write could put it.
+func (r *runner) probeRows(t *testing.T, table, key string) [2]string {
+	t.Helper()
+	if r.inTeamFile(table) {
+		return [2]string{r.rowIn(t, table, key, r.ids[Owner]), r.rowIn(t, table, key, r.ids[Outsider])}
+	}
+	return [2]string{r.rowIn(t, table, key, Identity{})}
+}
+
 func (r *runner) recordOwner(table, key string) Identity {
 	if r.inTeamFile(table) {
 		return r.ids[r.info[table+"\x00"+key].owner]

@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,58 +141,97 @@ var tamperings = []struct {
 // tampered sends an admitted request again with each tampering, when the
 // matrix runs signed, and fails any that the app does not refuse with 401.
 // A route that admits visitors is left out.
-func (r *runner) tampered(t *testing.T, what string, who Identity, table string, build func() *http.Request) {
+func (r *runner) tampered(t *testing.T, what string, who Identity, a Action, target string) {
 	t.Helper()
 	s := r.o.Signer
 	if s == nil || who.Key == Anonymous {
 		return
 	}
-	// A route open to visitors carries no identity: the router deletes the
-	// identity headers and the assertion from every public request, so
-	// there is nothing to tamper with, and the route rightly admits each
-	// tampered request. Such a route is the one that admits a request with
-	// no identity at all; a gated route refuses it.
-	probe := build()
+	build := func() (*http.Request, string) {
+		marker := r.newMarker()
+		return a.request(target, marker), marker
+	}
+	send := func(req *http.Request, marker, description string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.sendProbe(t, what+" "+description, who, a, target, marker, req, want)
+	}
+
+	// A public route accepts unsigned requests. Only a refusal establishes
+	// that the action needs the identity whose signature we are testing.
+	probe, marker := build()
 	if isWrite(probe) && probe.Header.Get("Origin") == "" {
 		probe.Header.Set("Origin", r.o.Origin)
 	}
-	if allowed(r.send(probe).Code) {
+	if allowed(send(probe, marker, "without an identity", 0).Code) {
 		return
 	}
 	if r.o.TeamStore != nil && who.Team != "" && isWrite(probe) {
-		stale := build()
+		stale, marker := build()
 		stale.Header.Set(router.BindHeader, otherTeam(who))
 		who.Sign(stale)
 		s.Sign(stale)
 		r.prepareWrite(t, who, stale)
-		if w := r.send(stale); w.Code != http.StatusConflict {
-			fail(t, "%s with a page opened for another team answered %d; a stale team binding must answer 409", what, w.Code)
-		}
+		send(stale, marker, "with a page opened for another team", http.StatusConflict)
 	}
 	for _, tm := range tamperings {
-		req := build()
+		req, marker := build()
 		who.Sign(req)
 		s.Sign(req)
 		r.prepareWrite(t, who, req)
 		tm.apply(s, req)
-		w := r.send(req)
-		if w.Code != http.StatusUnauthorized {
-			fail(t, "%s %s answered %d; with signed identity in enforce mode the app must refuse it with 401", what, tm.what, w.Code)
-		}
+		send(req, marker, tm.what, http.StatusUnauthorized)
 	}
 	if !r.o.Manifest.TeamScoped() {
 		return
 	}
 	for _, tm := range teamTamperings {
-		req := build()
+		req, marker := build()
 		who.Sign(req)
 		r.prepareWrite(t, who, req)
 		req.Header.Set(gateway.HeaderAssertion, s.mintClaims(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.team, tm.tenant, time.Now()))
-		w := r.send(req)
-		if w.Code != http.StatusUnauthorized {
-			fail(t, "%s %s answered %d; a team claim that is not a team identifier must be refused with 401", what, tm.what, w.Code)
+		send(req, marker, tm.what, http.StatusUnauthorized)
+	}
+}
+
+// sendProbe checks what the request disclosed or changed even when the
+// router returned the expected refusal. want is zero for the unsigned probe
+// that determines whether the route is public.
+func (r *runner) sendProbe(t *testing.T, what string, who Identity, a Action, target, marker string, req *http.Request, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	writing := r.o.TeamStore != nil && isWrite(req)
+	var before [2]string
+	if writing && a.kind == onRecord {
+		before = r.probeRows(t, a.table, target)
+	}
+
+	w := r.send(req)
+	r.baselineKept(t, who, req)
+	if allowed(w.Code) {
+		if want != 0 {
+			fail(t, "%s answered %d; the request must be refused with %d", what, w.Code, want)
+		}
+		return w
+	}
+
+	r.leaks(t, what, who, a.table, No, w)
+	if writing {
+		switch a.kind {
+		case onRecord:
+			if before != r.probeRows(t, a.table, target) {
+				fail(t, "%s answered %d but changed the record in %s", what, w.Code, a.table)
+			}
+		case onCreate, onCreateUnder, onCreateOnBehalf:
+			if _, saved := r.saved(t, a.table, marker, target); saved {
+				fail(t, "%s answered %d but saved the record in %s", what, w.Code, a.table)
+			}
 		}
 	}
+	if want != 0 && w.Code != want {
+		t.Errorf("matrix fixture: %s answered %d, expected %d", what, w.Code, want)
+	} else if want == 0 && !refusal(w.Code) {
+		t.Errorf("matrix fixture: %s answered %d, expected an access refusal", what, w.Code)
+	}
+	return w
 }
 
 // declaresTeams reports whether the app.yaml nearest the test's folder,

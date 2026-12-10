@@ -204,6 +204,12 @@ func run(t *testing.T, leaky bool) {
 		Handler: o.Handler, Origin: origin, Signer: o.Signer, Roles: []string{"user", "admin"},
 		Create: func(t *testing.T, do func(*http.Request) *http.Response, team string) string {
 			marker := "record-of-" + team
+			if os.Getenv("MATRIX_FILES_BUG") == "overlap" {
+				marker = "item-1"
+				if team == testkit.TeamB {
+					marker = "item-10"
+				}
+			}
 			r, _ := http.NewRequest(http.MethodPost, "/requests", strings.NewReader(url.Values{"body": {marker}, "kit_team": {team}}.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			resp := do(r)
