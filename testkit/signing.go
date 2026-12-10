@@ -11,6 +11,7 @@ import (
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/router"
 )
 
 // Signer signs each request testkit sends with an assertion, as the gateway
@@ -157,13 +158,21 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 	if allowed(r.send(probe).Code) {
 		return
 	}
+	if r.o.TeamStore != nil && who.Team != "" && isWrite(probe) {
+		stale := build()
+		stale.Header.Set(router.BindHeader, otherTeam(who))
+		who.Sign(stale)
+		s.Sign(stale)
+		r.prepareWrite(t, who, stale)
+		if w := r.send(stale); w.Code != http.StatusConflict {
+			fail(t, "%s with a page opened for another team answered %d; a stale team binding must answer 409", what, w.Code)
+		}
+	}
 	for _, tm := range tamperings {
 		req := build()
 		who.Sign(req)
 		s.Sign(req)
-		if isWrite(req) && req.Header.Get("Origin") == "" {
-			req.Header.Set("Origin", r.o.Origin)
-		}
+		r.prepareWrite(t, who, req)
 		tm.apply(s, req)
 		w := r.send(req)
 		if w.Code != http.StatusUnauthorized {
@@ -176,9 +185,7 @@ func (r *runner) tampered(t *testing.T, what string, who Identity, table string,
 	for _, tm := range teamTamperings {
 		req := build()
 		who.Sign(req)
-		if isWrite(req) && req.Header.Get("Origin") == "" {
-			req.Header.Set("Origin", r.o.Origin)
-		}
+		r.prepareWrite(t, who, req)
 		req.Header.Set(gateway.HeaderAssertion, s.mintClaims(s.app, req.Header.Get(gateway.HeaderUser), req.Header.Get(gateway.HeaderRoles), tm.team, tm.tenant, time.Now()))
 		w := r.send(req)
 		if w.Code != http.StatusUnauthorized {

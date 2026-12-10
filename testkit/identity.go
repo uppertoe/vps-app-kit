@@ -74,7 +74,7 @@ type Identity struct {
 	// CardLabel is the break-glass card's label, for Card.
 	CardLabel string
 	// Team is the team the gateway names, or "" for none. Seed must
-	// store it in the record's team column.
+	// use its verified context for a team file, or store it in the team column for rows.
 	Team string
 	// Tenant is Team under its old name. Sign, Gateway and Context read
 	// whichever of the two is set, and testkit sets both on the identities

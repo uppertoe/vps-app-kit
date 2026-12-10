@@ -82,7 +82,7 @@ func TwoFiles(t *testing.T, o TwoFilesOptions) {
 			resp.Body.Close()
 			body := string(b)
 			if strings.Contains(body, markers[other]) {
-				t.Errorf("two files: GET %s as %s shows %s's record %q", route, team, other, markers[other])
+				fail(t, "two files: GET %s as %s shows %s's record %q", route, team, other, markers[other])
 			}
 			if strings.Contains(body, markers[team]) {
 				sawOwn = true

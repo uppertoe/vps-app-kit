@@ -1285,6 +1285,28 @@ person's record, a record that does not exist (which must answer exactly as
 another person's does), forged owner fields, the same requests as htmx
 fragments, and searches every response for a record its reader may not see.
 
+For `teams.storage: files`, give `Run` the same team store that you passed to
+`ownership.NewWithStore`. It opens both fixture teams before the first seed.
+In `Seed`, `SeedUnder` and `State`, pass `owner.Context(t.Context())` to the
+app's store. Use `DB` for a table declared `scope: app`.
+
+```go
+testkit.Run(t, "access-matrix.md", testkit.Options{
+	Handler: rt, Origin: origin, Manifest: m, Signer: signer,
+	DB: appDB, TeamStore: store, Seed: seed, SeedUnder: seedUnder,
+}, actions)
+```
+
+Write requests get the fixture person's team binding. After a create, the
+matrix looks for the marker in both files, including when the app refused
+the request. The **Another team** cell stays `no`. That administrator may
+list and add records in their own team. On an action for a shared app table
+they hold all the ordinary roles, so the runner checks the permissions those
+roles have in the row. The [files example](testkit/filesexample) exercises a
+page that shows shared categories alongside the current team's requests.
+`Options.Queries` counts statements on the app database. The runner reports
+an error if asked to use it to measure lists with team files.
+
 On a table with a `read_flag`, two more cells apply to reading. `flagged`
 allows the action on any flagged record and refuses it, with 404, on every
 unflagged one, the reader's own included. `own or flagged` allows it on the
