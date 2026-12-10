@@ -1,0 +1,383 @@
+# Circuit's capability manifest. Author a capability here once, beside the code
+# it describes; kitregister derives every status from the repository, and
+# design-docs/decisions/derived-feature-register.md explains the schema. A
+# status is never written in this file.
+schema: 1
+component: Circuit
+slug: circuit
+
+roots:
+  - "*/"
+  - cmd/*
+  - internal/*
+
+not_capabilities:
+  - path: design-docs
+    reason: Documentation.
+  - path: scripts
+    reason: Holds the estate-names check, listed as a control below.
+  - path: features
+    reason: The register's sources file for Backbar components.
+  - path: internal/deprecated
+    reason: The tests that keep the deprecated aliases working, covered by circuit.team-rename-aliases.
+  - path: internal/c1reviewer
+    reason: Review regression tests, which are evidence for other capabilities.
+  - path: internal/c4reviewer
+    reason: Review regression tests, which are evidence for other capabilities.
+  - path: internal/c5reviewer
+    reason: Review regression tests, which are evidence for other capabilities.
+  - path: internal/c6reviewer
+    reason: Review regression tests, which are evidence for other capabilities.
+  - path: internal/c7reviewer
+    reason: Review regression tests, which are evidence for other capabilities.
+  - path: sqlitex
+    reason: Covered by circuit.sqlite-hardening, claimed by directory below.
+  - path: provisional
+    reason: Covered by circuit.provisional-markers.
+
+capabilities:
+  - id: circuit.verified-identity
+    name: Identity from the gateway
+    kind: capability
+    summary: An app trusts only the identity the gateway signs, verifying each assertion, its key and its team before it reads the user.
+    aka: [signed assertion, remote-user, gateway headers, signing key rotation, ML-DSA]
+    code:
+      - gateway/identity.go
+      - gateway/assertion.go
+      - internal/signedid
+      - internal/verified
+    tests:
+      - gateway/assertion_test.go
+      - gateway/assertion_keys_test.go
+      - gateway/assertion_vectors_test.go
+    docs: [vps-scaffold-auth:security/app-identity-contract.md]
+    assurance: [App kit]
+
+  - id: circuit.access-levels
+    name: Five access levels enforced by the router
+    kind: capability
+    summary: Each route declares one of five access levels, and the router refuses a request that does not hold it before any handler runs.
+    aka: [roles, access matrix, permissions, who can see a page]
+    code:
+      - access
+      - router/router.go
+    tests:
+      - access/access_test.go
+      - router/router_test.go
+      - testkit/matrix_test.go
+    docs: [design-docs/who-can-reach-each-page.md]
+    assurance: [App kit]
+
+  - id: circuit.teams
+    name: Teams
+    kind: capability
+    summary: An app can serve more than one team, and a record, a job and a mail belongs to the verified team of the request that made it.
+    aka: [team, tenant, workspace, multi team, team lifecycle, team expiry] # retired-term-ok: old names kept so a search finds the capability
+    code:
+      - teams
+      - ownership/eachteam.go
+      - ownership/expire.go
+    tests:
+      - teams/teams_test.go
+      - ownership/eachteam_test.go
+      - ownership/expire_fk_test.go
+    decision: [vps-base-template:design-docs/decisions/team-model.md]
+
+  - id: circuit.team-rename-aliases
+    name: Team rename with deprecated aliases
+    kind: feature
+    summary: The retired names for a team still work as deprecated aliases of the team names, so that an older app keeps running.
+    aka: [workspace, tenant, rename, deprecated alias] # retired-term-ok: old names kept so a search finds the capability
+    code:
+      - tenancy/tenancy.go
+      - jobs/deprecated.go
+      - mail/deprecated.go
+    tests:
+      - internal/deprecated/deprecated_test.go
+    decision: [vps-base-template:design-docs/decisions/name-for-a-team-first-rename.md]
+    parent: circuit.teams
+
+  - id: circuit.team-files
+    name: One SQLite file per team
+    kind: capability
+    summary: Each team's records live in a SQLite file of their own, and a request or job receives only the handle of its own team's file.
+    aka: [file per team, teamstore, team storage, data separation, row level scoping]
+    code:
+      - teamstore
+      - internal/teamfiles
+    tests:
+      - teamstore/teamstore_test.go
+      - teamstore/scope_test.go
+      - teams/files_test.go
+    decision: [vps-base-template:design-docs/decisions/team-storage.md]
+    parent: circuit.teams
+
+  - id: circuit.record-ownership
+    name: Record ownership checks
+    kind: capability
+    summary: A record belongs to the person or team that made it, a lint and a mutation run check that every query respects that, and child records inherit it.
+    aka: [ownership, child records, on behalf of, row owner, read flags]
+    code:
+      - ownership
+      - cmd/kitlint/ownership.go
+      - cmd/kitlint/onbehalf.go
+      - manifest/manifest.go
+    tests:
+      - ownership/child_test.go
+      - ownership/create_test.go
+      - manifest/onbehalf_test.go
+      - cmd/kitlint/ownership_test.go
+    assurance: [App kit]
+
+  - id: circuit.sqlite-hardening
+    name: Hardened SQLite with query counts
+    kind: capability
+    summary: Every app database opens with safe settings, counts its queries for the performance checks, refuses unsafe migrations and tolerates a second replica.
+    aka: [sqlite, wal, busy timeout, query count, migration readiness, replica safety]
+    code:
+      - sqlitex
+    tests:
+      - sqlitex/hardening_test.go
+      - sqlitex/counters_contract_test.go
+      - sqlitex/busy_test.go
+      - sqlitex/ready_test.go
+    decision: [vps-base-template:design-docs/decisions/replica-safety-without-scaling.md]
+
+  - id: circuit.job-queue
+    name: Job queue on SQLite
+    kind: capability
+    summary: Background jobs run from a durable queue in the app's own SQLite database, with a singleton lease and a job for each team.
+    aka: [jobs, background work, worker, lease, singleton, each team]
+    code:
+      - jobs
+      - lease
+    tests:
+      - jobs/jobs_test.go
+      - lease/lease_test.go
+      - jobs/team_test.go
+
+  - id: circuit.schedules
+    name: Durable schedules
+    kind: capability
+    summary: An app declares recurring work, and the schedule survives a restart and a second replica.
+    aka: [cron, recurring jobs, scheduled tasks, headless]
+    code:
+      - schedule
+    tests:
+      - schedule/schedule_test.go
+    decision: [vps-base-template:design-docs/decisions/headless-gas.md]
+
+  - id: circuit.mail
+    name: Mail through the queue
+    kind: capability
+    summary: An app sends mail through the job queue, with capture in tests and a declared sender.
+    aka: [email, send mail, smtp, ses]
+    code:
+      - mail
+    tests:
+      - mail/mail_test.go
+      - mail/team_test.go
+
+  - id: circuit.webhooks
+    name: Webhook handling
+    kind: capability
+    summary: An app receives a webhook only after its signature verifies.
+    aka: [webhook signature, callback]
+    code:
+      - webhook
+    tests:
+      - webhook/webhook_test.go
+
+  - id: circuit.outbound-egress
+    name: Declared outbound hosts
+    kind: capability
+    summary: An app's outbound requests go only to hosts its declaration names, through a restricted client.
+    aka: [egress, outbound client, allow list, ssrf]
+    code:
+      - egress
+    tests:
+      - egress/egress_test.go
+    assurance: [App containment]
+
+  - id: circuit.web-security
+    name: Security headers, same-origin writes and rate limits
+    kind: capability
+    summary: Every response carries security headers and a content security policy, a write must come from the same origin, and a client address limiter slows abuse.
+    aka: [csp, csrf, headers, rate limit, client address, cookies]
+    code:
+      - secure
+      - device
+    tests:
+      - secure/secure_test.go
+      - secure/limit_test.go
+      - device/device_test.go
+    assurance: [Web layer]
+
+  - id: circuit.load-shedding
+    name: Load shedding and the generated Caddy snippet
+    kind: capability
+    summary: The router sheds load before an app falls over, and generates the Caddy snippet that routes to it.
+    aka: [shed, overload, caddy snippet, 503]
+    code:
+      - router/shed.go
+      - router/caddy.go
+    tests:
+      - router/shed_test.go
+      - router/router_test.go
+
+  - id: circuit.static-assets
+    name: Hashed static assets
+    kind: capability
+    summary: Static files are served with a content hash in the name so that they can be cached for a year.
+    aka: [cache, fingerprint, immutable assets]
+    code:
+      - assets
+    tests:
+      - assets/assets_test.go
+
+  - id: circuit.app-declaration
+    name: App declaration and manifest
+    kind: capability
+    summary: An app declares its access, data class, outbound hosts and teams in one file that Machine's deploy reads and checks.
+    aka: [declaration, app.yaml, manifest, data class]
+    code:
+      - declaration
+      - manifest
+    tests:
+      - declaration/declaration_test.go
+      - manifest/manifest_test.go
+    docs: [design-docs/what-the-author-decides.md]
+
+  - id: circuit.lifecycle-header
+    name: Lifecycle stages and the release header
+    kind: capability
+    summary: An app states its lifecycle stage and release, and the router reports both so that Machine can see which version runs.
+    aka: [release header, stage, version]
+    code:
+      - lifecycle
+      - release
+    tests:
+      - lifecycle/lifecycle_test.go
+      - release/release_test.go
+
+  - id: circuit.provisional-markers
+    name: Provisional markers
+    kind: capability
+    summary: A decision an author is unsure of is marked provisional in code, and a lint lists each marker so that none is forgotten.
+    aka: [provisional, todo decisions]
+    code:
+      - provisional
+      - cmd/kitlint/provisional.go
+    tests:
+      - provisional/provisional_test.go
+      - cmd/kitlint/provisional_test.go
+
+  - id: circuit.kit-linter
+    name: Kit linter
+    kind: capability
+    summary: A linter checks an app's code, repository and team declarations against the kit's rules, including polling, vendored scripts and the privacy page.
+    aka: [kitlint, lint, polling rule, privacy page, vendored scripts]
+    code:
+      - cmd/kitlint
+    tests:
+      - cmd/kitlint/all_test.go
+      - cmd/kitlint/main_test.go
+      - cmd/kitlint/poll_test.go
+
+  - id: circuit.kit-compat-and-gate
+    name: Kit compatibility and gate commands
+    kind: capability
+    summary: Commands check an app against a newer kit before an upgrade and refuse a change that breaks the kit's contract.
+    aka: [kitcompat, kitgate, upgrade check, migration compatibility]
+    code:
+      - cmd/kitcompat
+      - cmd/kitgate
+    tests: []
+
+  - id: circuit.mutation-testing
+    name: Ownership mutation testing
+    kind: capability
+    summary: A command mutates each ownership check in turn and fails when an app's tests still pass, which shows an ownership test that tests nothing.
+    aka: [kitmutate, mutation, test the tests]
+    code:
+      - cmd/kitmutate
+      - testkit/mutation_on.go
+      - .github/workflows/mutation.yml
+      - .github/workflows/app-mutation.yml
+    tests:
+      - cmd/kitmutate/main_test.go
+
+  - id: circuit.testkit
+    name: Test kit for apps
+    kind: capability
+    summary: A test kit forges a gateway identity, runs an access matrix over every route and checks migrations against seeded data.
+    aka: [testkit, test helpers, forge identity, access matrix test, migration test]
+    code:
+      - testkit
+      - seed
+    tests:
+      - testkit/matrix_test.go
+      - testkit/migrations_test.go
+      - testkit/forge_test.go
+
+  - id: circuit.app-ci
+    name: Reusable app CI workflow
+    kind: capability
+    summary: An app calls one reusable workflow that runs the kit's linter, tests, mutation run and release guard.
+    aka: [app ci, reusable workflow, release guard]
+    code:
+      - .github/workflows/app-ci.yml
+      - .github/workflows/release-guard.yml
+    tests: []
+
+  - id: circuit.server-helpers
+    name: Server run helpers and noticeboard events
+    kind: capability
+    summary: Helpers start an app's server with graceful shutdown and keys from the environment, and publish events to a noticeboard.
+    aka: [serve, shutdown, events, noticeboard, framing]
+    code:
+      - serve
+      - events
+      - frame
+      - wallclock
+    tests:
+      - serve/serve_test.go
+      - serve/shutdown_test.go
+      - wallclock/wallclock_test.go
+
+  - id: circuit.offline-test-data
+    name: Synthetic data for offline testing
+    kind: feature
+    parent: circuit.testkit
+    summary: An app can seed repeatable synthetic data for performance tests, using offline team identities for team-owned records.
+    aka: [seed, seeder, test data, offline seeding, kitseed]
+    code:
+      - seed
+    tests:
+      - seed/as_on_test.go
+      - seed/as_test.go
+      - seed/contract_test.go
+      - serve/buildtags_test.go
+
+  - id: circuit.feature-register
+    name: Derived feature register
+    kind: capability
+    summary: A tool reads small capability manifests and the repository, and derives each capability's decision, implementation, verification, availability and deployment, for an app or for Backbar's own components.
+    aka: [kitregister, feature register, capability list, what already exists, duplicate proposal check]
+    code:
+      - register
+      - cmd/kitregister
+    tests:
+      - register/register_test.go
+      - cmd/kitregister/main_test.go
+    decision: [design-docs/decisions/derived-feature-register.md]
+
+  - id: circuit.estate-names-check
+    name: Estate-names CI check
+    kind: control
+    summary: CI refuses a change that adds a private server, organisation or person name.
+    aka: [estate terms, private names]
+    code:
+      - scripts/check-estate-terms.py
+    tests:
+      - scripts/tests/test_check_estate_terms.py
