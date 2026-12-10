@@ -14,7 +14,7 @@ jobs:
     env:
       # The analysers must be built with the same Go as the kit (go.mod's
       # toolchain line), or they cannot read its standard library.
-      GOTOOLCHAIN: go1.27.4
+      GOTOOLCHAIN: go1.27.5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
