@@ -117,6 +117,7 @@ func (s *Store) DataDir() string { return s.o.DataDir }
 
 // Store opens, caches and closes the team files in one folder.
 type Store struct {
+	observer queryObserver
 	createMu sync.Mutex
 	o        Options
 	dir      string
@@ -207,6 +208,7 @@ func (s *Store) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.observer.invalidate("")
 	hs := s.handles
 	s.handles = map[string]*handle{}
 	s.broadcast()
@@ -482,7 +484,11 @@ func (s *Store) acquire(ctx context.Context, create bool) (*handle, func(), erro
 					// ErrBroken, the first one and the ones refused during
 					// the retry period alike, each wrapping the cause.
 					s.broken[team] = broken{until: time.Now().Add(s.o.Retry), err: err}
-					s.o.Log.Error("team migration failed", "team", team, "err", err)
+					if analyzingTestQueries(ctx) {
+						s.o.Log.Error("query observation: team database unavailable for analysis")
+					} else {
+						s.o.Log.Error("team migration failed", "team", team, "err", err)
+					}
 					err = fmt.Errorf("%w: %w", ErrBroken, err)
 				}
 				s.broadcast()
@@ -630,7 +636,11 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 		if err == nil || !strings.Contains(err.Error(), "database is locked") {
 			break
 		}
-		s.o.Log.Warn("team file open retried", "team", team, "try", try+1, "err", err)
+		if analyzingTestQueries(ctx) {
+			s.o.Log.Warn("query observation: retrying team database for analysis")
+		} else {
+			s.o.Log.Warn("team file open retried", "team", team, "try", try+1, "err", err)
+		}
 		select {
 		case <-time.After(25 * time.Millisecond):
 		case <-ctx.Done():
@@ -650,7 +660,12 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 			return nil, fmt.Errorf("%w: %w", errMigrate, err)
 		}
 	}
-	return &handle{team: team, db: db, last: time.Now()}, nil
+	h := &handle{team: team, db: db, last: time.Now()}
+	if err := s.observer.bind(h); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return h, nil
 }
 
 // identify writes the team's name into a new file and refuses a file that

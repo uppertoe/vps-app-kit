@@ -334,11 +334,14 @@ capabilities:
     aka: [testkit, test helpers, forge identity, access matrix test, migration test]
     code:
       - testkit
+      - internal/querycapture
       - seed
     tests:
       - testkit/matrix_test.go
       - testkit/migrations_test.go
       - testkit/forge_test.go
+      - testkit/filesexample/observation_test.go
+      - internal/querycapture/capture_test.go
 
   - id: circuit.app-ci
     name: Reusable app CI workflow

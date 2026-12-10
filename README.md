@@ -1579,6 +1579,27 @@ reviewer sees every one. The declaration covers that statement only, and a
 comment without a reason fails. The kit's own tables are skipped. Findings
 hold the statement with its literals replaced by `'?'`, never an argument.
 
+For an app with team files, compile the plan test with `-tags kittest` and
+open the store normally. After seeding, run its signed journeys inside
+`testkit.ObserveQueries(t, policy, fixtureTeams, testkit.PlanOptions{}, run)`.
+The policy comes from `ownership.NewWithStore`. Pass the fixture identities
+in the order you want their reports. Use an isolated store and join work
+started by the journey before returning. Capture freezes before analysis and
+the handles stay reserved until analysis finishes, so another observer cannot
+count the analysis queries. Every requested team and the app
+database must execute an eligible statement. The result covers those journeys.
+
+`report.App` and `report.Teams[i]` give execution and distinct statement
+counts. Each finding gives its level and the first-seen statement number,
+starting at one within that scope. The plan uses the most recent argument
+sample for that statement. Reports contain no SQL or values. Only single
+SELECT, WITH, INSERT, UPDATE, DELETE and REPLACE statements are planned.
+Transaction control and PRAGMAs are excluded. An incomplete capture returns
+an error, including unexpected teams, unsupported SQL or an exceeded bound.
+The limits are eight teams, 128 distinct statements per database, 16 KiB of
+SQL per statement, 128 parameters, 32 KiB per parameter, a shared 1 MiB
+capture budget and 256 findings. The observer cannot open a missing team file.
+
 #### Tests outside the matrix in the mutation run
 
 kitmutate runs every test in the app with one ownership check switched off,
