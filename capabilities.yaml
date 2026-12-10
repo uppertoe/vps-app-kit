@@ -18,8 +18,6 @@ not_capabilities:
     reason: Holds the estate-names check, listed as a control below.
   - path: features
     reason: The register's sources file for Backbar components.
-  - path: internal/deprecated
-    reason: The tests that keep the deprecated aliases working, covered by circuit.team-rename-aliases.
   - path: internal/c1reviewer
     reason: Review regression tests, which are evidence for other capabilities.
   - path: internal/c4reviewer
@@ -74,6 +72,7 @@ capabilities:
     summary: An app can serve more than one team, and a record, a job and a mail belongs to the verified team of the request that made it.
     aka: [team, tenant, workspace, multi team, team lifecycle, team expiry] # retired-term-ok: old names kept so a search finds the capability
     code:
+      - internal/teamsetting
       - teams
       - ownership/eachteam.go
       - ownership/expire.go
@@ -86,15 +85,16 @@ capabilities:
   - id: circuit.team-rename-aliases
     name: Team rename with deprecated aliases
     kind: feature
-    summary: The retired names for a team still work as deprecated aliases of the team names, so that an older app keeps running.
+    summary: The team rename aliases supported the v0.29 transition and were removed as announced for v0.30.0.
     aka: [workspace, tenant, rename, deprecated alias] # retired-term-ok: old names kept so a search finds the capability
-    code:
-      - tenancy/tenancy.go
-      - jobs/deprecated.go
-      - mail/deprecated.go
     tests:
-      - internal/deprecated/deprecated_test.go
+      - internal/teamsetting/retirement_test.go
+      - manifest/retired_test.go
+      - internal/c4reviewer/handler/legacy_test.go
     decision: [vps-base-template:design-docs/decisions/name-for-a-team-first-rename.md]
+    retired:
+      reason: The published one-version transition ended with the promised v0.30.0 removal; canonical team interfaces remain.
+      decision: design-docs/decisions/remove-team-rename-aliases.md
     parent: circuit.teams
 
   - id: circuit.team-files

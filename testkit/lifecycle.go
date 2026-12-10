@@ -38,7 +38,7 @@ func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 	r.ids[Outsider] = outsider(o)
 	for k, id := range r.ids {
 		if id.Named() && k != Outsider {
-			id.Team, id.Tenant = TeamA, TeamA
+			id.Team = TeamA
 			r.ids[k] = id
 		}
 	}

@@ -157,7 +157,7 @@ func (r *runner) checkOwnFile(t *testing.T, id string, a Action, who Identity, c
 		return
 	}
 	other := who
-	other.Team, other.Tenant = TeamB, TeamB
+	other.Team = TeamB
 	other.Key = TeamB + "/" + who.Key
 	r.ids[other.Key] = other
 	r.onOne(t, id, a, other, cell, other.Key, false, other.Email)

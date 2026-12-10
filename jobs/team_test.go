@@ -45,7 +45,7 @@ func TestAJobKeepsItsTeam(t *testing.T) {
 	}
 	eventually(t, "both jobs", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })
 	ga := got[a]
-	if ga.job.Team != "ws-a" || ga.job.Tenant != "ws-a" || !ga.hadID || ga.id.Team != "ws-a" || ga.id.Email != "" || len(ga.id.Roles) != 0 || ga.id.Named() {
+	if ga.job.Team != "ws-a" || !ga.hadID || ga.id.Team != "ws-a" || ga.id.Email != "" || len(ga.id.Roles) != 0 || ga.id.Named() {
 		t.Errorf("a job enqueued in ws-a ran with %+v (identity %+v)", ga.job, ga.id)
 	}
 	gn := got[none]

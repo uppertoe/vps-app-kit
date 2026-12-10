@@ -76,24 +76,6 @@ type Identity struct {
 	// Team is the team the gateway names, or "" for none. Seed must
 	// use its verified context for a team file, or store it in the team column for rows.
 	Team string
-	// Tenant is Team under its old name. Sign, Gateway and Context read
-	// whichever of the two is set, and testkit sets both on the identities
-	// it builds.
-	//
-	// Deprecated: use Team. Removed in v0.30.0.
-	Tenant string
-}
-
-// team is Team, or Tenant when only that is set. When both are set and differ
-// the identity names no team, so that it fails closed.
-func (i Identity) team() string {
-	switch {
-	case i.Tenant == "" || i.Tenant == i.Team:
-		return i.Team
-	case i.Team == "":
-		return i.Tenant
-	}
-	return ""
 }
 
 // Named reports whether the identity is a signed-in person, who can own
@@ -115,7 +97,7 @@ func (i Identity) Sign(r *http.Request) {
 	if len(i.Roles) > 0 {
 		r.Header.Set(gateway.HeaderRoles, strings.Join(i.Roles, ","))
 	}
-	if team := i.team(); team != "" {
+	if team := i.Team; team != "" {
 		r.Header.Set(gateway.HeaderTenant, team)
 	}
 }
@@ -123,7 +105,7 @@ func (i Identity) Sign(r *http.Request) {
 // Gateway returns the identity as the router would attach it, for seeding
 // records through the app's own store.
 func (i Identity) Gateway() gateway.Identity {
-	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Team: i.team()}
+	return gateway.Identity{Email: i.Email, Name: i.Email, Card: i.CardLabel, Roles: append([]string(nil), i.Roles...), Team: i.Team}
 }
 
 // Context returns ctx carrying the identity, as a handler would receive it.
@@ -159,11 +141,3 @@ func Identities(userRoles []string, adminRole, cardRole string) map[string]Ident
 		Card:      {Key: Card, CardLabel: "Test card", Roles: []string{cardRole}},
 	}
 }
-
-// TenantA and TenantB are TeamA and TeamB.
-//
-// Deprecated: use TeamA and TeamB. Removed in v0.30.0.
-const (
-	TenantA = TeamA
-	TenantB = TeamB
-)
