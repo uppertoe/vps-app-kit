@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/uppertoe/vps-app-kit/manifest"
 )
 
 // CreateOnBehalf is an action that adds a record to table in the name of
@@ -41,9 +43,14 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	// The address is sent as a person might type it, in capitals with
 	// spaces around it; the record must belong to it in lower case.
 	w := r.do(t, who, a.onBehalf("  "+strings.ToUpper(address)+" ", marker), a.table, true)
-	owner, found := r.byMarker(t, a.table, marker)
-	team := r.lastTeam
-	if who.Key == Outsider {
+	saved, found := r.saved(t, a.table, marker, "")
+	owner, team := saved.owner, saved.team
+	if who.Key == Outsider && r.inTeamFile(a.table) {
+		cell = No
+		if allowed(w.Code) {
+			cell = Yes
+		}
+	} else if who.Key == Outsider {
 		// The outsider holds the role in their own team, and names a
 		// person of the other team: the record must stay in the
 		// outsider's team.
@@ -77,59 +84,25 @@ func (r *runner) onCreateOnBehalf(t *testing.T, id string, a Action, who Identit
 	case team != who.Team:
 		fail(t, "%s saved the team %q instead of %q, the team of the person who added it; take the team from ownership's CreateOnBehalf grant", what, team, who.Team)
 	}
-	r.recordedBy(t, what, a.table, marker, who.Email)
+	rec, _ := r.o.Manifest.RecordFor(a.table)
+	checkRecordedBy(t, what, rec, saved, who.Email)
+	if r.inTeamFile(a.table) {
+		r.tampered(t, what, who, a, address)
+	}
 
 	// A name that is not a plain address must be refused, and nothing saved.
 	bad := r.newMarker()
 	w = r.do(t, who, a.onBehalf(notAnAddress, bad), a.table, false)
-	if _, saved := r.byMarker(t, a.table, bad); allowed(w.Code) || saved {
+	if _, saved := r.saved(t, a.table, bad, ""); allowed(w.Code) || saved {
 		fail(t, "`%s` by %s in the name of %q answered %d and saved=%v; a name that is not a plain address must be refused with nothing saved, which ownership's CreateOnBehalf does when the app uses it", id, who.Key, notAnAddress, w.Code, saved)
 	}
 }
 
-// recordedBy fails when the table declares recorded_by and the record that
-// holds marker does not name want there.
-func (r *runner) recordedBy(t *testing.T, what, table, marker, want string) {
+func checkRecordedBy(t *testing.T, what string, rec manifest.Record, saved savedRecord, want string) {
 	t.Helper()
-	rec, _ := r.o.Manifest.RecordFor(table)
-	if rec.RecordedBy == "" {
-		return
+	if rec.RecordedBy != "" && saved.recordedBy != want {
+		fail(t, "%s saved %q in %s.%s instead of %q, the person signed in; take it from the grant's RecordedBy, never from the form", what, saved.recordedBy, rec.Table, rec.RecordedBy, want)
 	}
-	got, ok := r.columnByMarker(t, table, rec.RecordedBy, marker)
-	if ok && got != want {
-		fail(t, "%s saved %q in %s.%s instead of %q, the person signed in; take it from the grant's RecordedBy, never from the form", what, got, table, rec.RecordedBy, want)
-	}
-}
-
-// columnByMarker returns col of the record of table that holds marker in
-// any column.
-func (r *runner) columnByMarker(t *testing.T, table, col, marker string) (string, bool) {
-	t.Helper()
-	rows, err := r.o.DB.Query(`SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
-	}
-	var conds []string
-	var args []any
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			rows.Close()
-			t.Fatalf("access matrix: reading %s: %v", table, err)
-		}
-		conds = append(conds, `instr(CAST("`+strings.ReplaceAll(c, `"`, `""`)+`" AS TEXT), ?) > 0`)
-		args = append(args, marker)
-	}
-	rows.Close()
-	var v sql.NullString
-	err = r.o.DB.QueryRow(`SELECT "`+col+`" FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&v)
-	if err == sql.ErrNoRows {
-		return "", false
-	}
-	if err != nil {
-		t.Fatalf("access matrix: reading %s.%s: %v", table, col, err)
-	}
-	return v.String, true
 }
 
 // recordedByOf returns the table's recorded_by column for the record whose
@@ -141,9 +114,9 @@ func (r *runner) recordedByOf(t *testing.T, table, key string) string {
 		return ""
 	}
 	var v sql.NullString
-	err := r.o.DB.QueryRow(`SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&v)
+	err := r.scan(t, table, key, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
 	if err != nil && err != sql.ErrNoRows {
-		t.Fatalf("access matrix: reading %s.%s: %v", table, rec.RecordedBy, err)
+		t.Fatalf("matrix fixture: reading %s.%s: %v", table, rec.RecordedBy, err)
 	}
 	return v.String
 }
@@ -157,12 +130,12 @@ func (r *runner) recordedByKept(t *testing.T, what, table, key, was string) {
 		return
 	}
 	var v sql.NullString
-	err := r.o.DB.QueryRow(`SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&v)
+	err := r.scan(t, table, key, `SELECT "`+rec.RecordedBy+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&v})
 	if err == sql.ErrNoRows {
 		return // deleted
 	}
 	if err != nil {
-		t.Fatalf("access matrix: reading %s.%s: %v", table, rec.RecordedBy, err)
+		t.Fatalf("matrix fixture: reading %s.%s: %v", table, rec.RecordedBy, err)
 	}
 	if v.String != was {
 		fail(t, "%s changed %s.%s from %q to %q; who added a record is set once, when it is added, and an UPDATE never writes it", what, table, rec.RecordedBy, was, v.String)

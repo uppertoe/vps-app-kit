@@ -175,6 +175,9 @@ func TestClassify(t *testing.T) {
 		says   string
 	}{
 		"caught":             {whole, fail, matrixFail, []reached{{"read", "peer@example.org", true, "", ""}}, caught, "1 matrix failures"},
+		"two files leak":     {mutation{table: "requests", op: "team"}, fail, "files_test.go:12: access matrix: two files: GET /requests as tenant-b shows tenant-a's record", nil, caught, "shows tenant-a's record"},
+		"two files fixture":  {op, fail, "files_test.go:12: two files: no route showed tenant-a its own record", nil, missed, "not on the access matrix"},
+		"team store fixture": {op, fail, "files_test.go:12: matrix fixture: POST /requests as owner answered 409", nil, missed, "not on the access matrix"},
 		"failed elsewhere":   {whole, fail, "panic: boom\n", nil, missed, "not on the access matrix"},
 		"never reached":      {whole, nil, "ok\n", nil, missed, "register an Action"},
 		"operation unused":   {op, nil, "ok\n", nil, unused, "no page that does it"},

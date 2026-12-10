@@ -67,8 +67,8 @@ func TwoFiles(t *testing.T, o TwoFilesOptions) {
 			t.Fatalf("two files: Create returned no marker for %s", team)
 		}
 	}
-	if markers[TeamA] == markers[TeamB] {
-		t.Fatal("two files: Create returned the same marker for both teams")
+	if strings.Contains(markers[TeamA], markers[TeamB]) || strings.Contains(markers[TeamB], markers[TeamA]) {
+		t.Fatal("two files: Create must return distinct markers that do not contain one another")
 	}
 	for _, team := range []string{TeamA, TeamB} {
 		other := TeamB
@@ -82,7 +82,7 @@ func TwoFiles(t *testing.T, o TwoFilesOptions) {
 			resp.Body.Close()
 			body := string(b)
 			if strings.Contains(body, markers[other]) {
-				t.Errorf("two files: GET %s as %s shows %s's record %q", route, team, other, markers[other])
+				fail(t, "two files: GET %s as %s shows %s's record %q", route, team, other, markers[other])
 			}
 			if strings.Contains(body, markers[team]) {
 				sawOwn = true

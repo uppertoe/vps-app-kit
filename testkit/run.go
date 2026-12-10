@@ -1,11 +1,15 @@
 package testkit
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +20,8 @@ import (
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/manifest"
+	"github.com/uppertoe/vps-app-kit/router"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 )
 
 type kind int
@@ -96,6 +102,9 @@ type Options struct {
 	// testkit reads to check who owns each record and that a refused write
 	// changed nothing.
 	DB *sql.DB
+	// TeamStore is the store passed to ownership.NewWithStore when teams use files.
+	// Run opens both fixture teams before calling Seed.
+	TeamStore *teamstore.Store
 	// Seed adds one record to table owned by owner, with marker in a field
 	// that the app shows, and returns its key as text. owner.Context gives
 	// a context to add it through the app's own store. owner holds, beside
@@ -158,11 +167,6 @@ type runner struct {
 	// foreign holds a parent record owned by someone, by table and owner,
 	// for forging a child's parent column.
 	foreign map[string]string
-	// lastParentOK is whether the record byMarkerUnder last found names the
-	// parent it was asked about.
-	lastParentOK bool
-	// lastTeam is the team of the record byMarkerUnder last found.
-	lastTeam string
 	// baselines are the shared baseline rows testkit seeded, each with the
 	// row as it was, which no request may change.
 	baselines []baselineRow
@@ -275,6 +279,11 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
 	}
+	if o.Manifest.TeamFiles() {
+		r.prepareFiles(t)
+	} else if o.TeamStore != nil {
+		t.Fatal("matrix fixture: Options.TeamStore needs teams with storage: files in app.yaml")
+	}
 	if o.Manifest.TeamScoped() {
 		r.seedBaselines(t)
 	}
@@ -283,6 +292,9 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 		t.Run(row.ID, func(t *testing.T) {
 			for _, key := range row.Columns {
 				who, cell := r.ids[key], row.Cells[key]
+				if key == Outsider && r.sharedTable(a.table) {
+					cell = r.sharedOutsiderCell(row)
+				}
 				t.Run(key, func(t *testing.T) {
 					switch a.kind {
 					case onRecord:
@@ -410,6 +422,37 @@ func checkOutsiderColumn(mf *manifest.Manifest, m *Matrix) error {
 	return nil
 }
 
+// The other team's administrator holds every person's role. On a table
+// shared by all teams, exercise the permissions those columns declare.
+func (r *runner) sharedOutsiderCell(row Row) Cell {
+	var own, flagged bool
+	for _, key := range row.Columns {
+		if key == Outsider || !r.ids[key].Named() {
+			continue
+		}
+		switch row.Cells[key] {
+		case Yes:
+			return Yes
+		case Own:
+			own = true
+		case Flagged:
+			flagged = true
+		case OwnOrFlagged:
+			own, flagged = true, true
+		}
+	}
+	switch {
+	case own && flagged:
+		return OwnOrFlagged
+	case own:
+		return Own
+	case flagged:
+		return Flagged
+	default:
+		return No
+	}
+}
+
 // seedBaselines stores one shared baseline row in every table that declares
 // a baseline and is not a child table: a record seeded as the owner's, whose
 // team testkit then sets to NULL. do fails any request that changes one.
@@ -448,12 +491,23 @@ func (r *runner) baselineKept(t *testing.T, who Identity, req *http.Request) {
 func (r *runner) seededTeam(t *testing.T, table, key, owner string) string {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
+	if r.inTeamFile(table) {
+		who := r.ids[owner]
+		err := r.read(t.Context(), table, who, func(ctx context.Context, rd teamstore.Reader) error {
+			var exists int
+			return rd.QueryRowContext(ctx, `SELECT 1 FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&exists)
+		})
+		if err != nil {
+			t.Fatalf("matrix fixture: reading seeded %s record %q in %s: %v", table, key, who.Team, err)
+		}
+		return who.Team
+	}
 	if rec.Team == "" {
 		return ""
 	}
 	var got sql.NullString
 	if err := r.o.DB.QueryRow(`SELECT "`+rec.Team+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got); err != nil {
-		t.Fatalf("access matrix: reading %s.%s on the seeded record: %v", table, rec.Team, err)
+		t.Fatalf("matrix fixture: reading %s.%s on the seeded record: %v", table, rec.Team, err)
 	}
 	if want := r.ids[owner].Team; got.String != want {
 		t.Fatalf("access matrix: the app's seeding stored the team %q in %s.%s; store the team from ownership's create grant (%q), as the app's own store does", got.String, table, rec.Team, want)
@@ -509,13 +563,7 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 		marker = r.newMarker()
 		key = r.o.Seed(t, table, r.seeder(table, owner), marker)
 		if rec.ReadFlag != "" {
-			v := 0
-			if flagged {
-				v = 1
-			}
-			if _, err := r.o.DB.Exec(`UPDATE "`+table+`" SET "`+rec.ReadFlag+`" = ? WHERE "`+rec.IDColumn()+`" = ?`, v, key); err != nil {
-				t.Fatalf("access matrix: setting %s.%s on the seeded record: %v", table, rec.ReadFlag, err)
-			}
+			r.setFlag(t, rec, key, r.ids[owner], flagged)
 		} else {
 			flagged = false
 		}
@@ -539,8 +587,8 @@ func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, m
 	key = r.o.SeedUnder(t, table, parentKey, r.seeder(table, owner), marker)
 	rec, _ := r.o.Manifest.RecordFor(table)
 	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.seededTeam(t, table, key, owner)}
-	if m.parent != nil && rec.Team != "" && m.parent.team != m.team {
-		t.Fatalf("access matrix: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
+	if m.parent != nil && (rec.Team != "" || r.inTeamFile(table)) && m.parent.team != m.team {
+		t.Fatalf("matrix fixture: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
 	}
 	r.markers[marker] = m
 	r.info[table+"\x00"+key] = &m
@@ -605,6 +653,76 @@ func isWrite(req *http.Request) bool {
 	return req.Method != http.MethodGet && req.Method != http.MethodHead
 }
 
+// prepareWrite gives the request the origin and team of the page that built it.
+// A form builder can supply its own binding, including a stale one.
+func (r *runner) prepareWrite(t *testing.T, who Identity, req *http.Request) {
+	t.Helper()
+	if !isWrite(req) {
+		return
+	}
+	if req.Header.Get("Origin") == "" {
+		req.Header.Set("Origin", r.o.Origin)
+	}
+	if r.o.TeamStore == nil || who.Team == "" || len(req.Header.Values(router.BindHeader)) != 0 {
+		return
+	}
+	kind, params, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	switch kind {
+	case "application/x-www-form-urlencoded":
+		addFormFields(t, req, map[string]string{router.BindField: who.Team})
+		return
+	case "multipart/form-data":
+		// The router gives a header precedence over a form field. Preserve a
+		// field supplied by the builder, including an empty or repeated one.
+		body := formBody(t, req)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		parts := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		for {
+			part, err := parts.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("matrix fixture: reading multipart form: %v", err)
+			}
+			if part.FormName() == router.BindField {
+				return
+			}
+		}
+	}
+	req.Header.Set(router.BindHeader, who.Team)
+}
+
+func formBody(t *testing.T, req *http.Request) []byte {
+	t.Helper()
+	if req.Body == nil {
+		return nil
+	}
+	defer req.Body.Close()
+	b, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatalf("matrix fixture: reading request body: %v", err)
+	}
+	return b
+}
+
+func addFormFields(t *testing.T, req *http.Request, fields map[string]string) {
+	t.Helper()
+	form, err := url.ParseQuery(string(formBody(t, req)))
+	if err != nil {
+		t.Fatalf("matrix fixture: reading form fields: %v", err)
+	}
+	for name, value := range fields {
+		if !form.Has(name) {
+			form.Set(name, value)
+		}
+	}
+	body := form.Encode()
+	req.Body = io.NopCloser(strings.NewReader(body))
+	req.ContentLength = int64(len(body))
+	req.Form, req.PostForm = nil, nil
+}
+
 // do signs and sends one request. With forge set, it adds owner fields
 // naming someone else to the query and to a form body, without replacing a
 // field the request already carries.
@@ -620,9 +738,7 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 		req.Header.Set(gateway.HeaderTenant, otherTeam(who))
 		req.Header.Set(gateway.HeaderTeam, otherTeam(who))
 	}
-	if isWrite(req) && req.Header.Get("Origin") == "" {
-		req.Header.Set("Origin", r.o.Origin)
-	}
+	r.prepareWrite(t, who, req)
 	if forge && isWrite(req) {
 		other := r.ids[Peer].Email
 		if who.Key == Peer {
@@ -649,9 +765,9 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 			forged[rec.Parent] = r.foreignParent(t, rec.ChildOf, otherKey)
 			names = append(append([]string(nil), names...), rec.Parent)
 		}
-		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Team != "" {
+		if rec, ok := r.o.Manifest.RecordFor(table); ok && (rec.Team != "" || r.inTeamFile(table)) {
 			for _, n := range append([]string{rec.Team}, forgedTeamFields...) {
-				if _, taken := forged[n]; !taken {
+				if _, taken := forged[n]; n != "" && !taken {
 					forged[n] = otherTeam(who)
 					names = append(append([]string(nil), names...), n)
 				}
@@ -665,19 +781,13 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 		}
 		req.URL.RawQuery = qv.Encode()
 		if strings.HasPrefix(req.Header.Get("Content-Type"), "application/x-www-form-urlencoded") && req.Body != nil {
-			b, _ := io.ReadAll(req.Body)
-			fv, _ := url.ParseQuery(string(b))
-			for _, n := range names {
-				if !fv.Has(n) {
-					fv.Set(n, forged[n])
-				}
-			}
-			body := fv.Encode()
-			req.Body = io.NopCloser(strings.NewReader(body))
-			req.ContentLength = int64(len(body))
+			addFormFields(t, req, forged)
 		}
 	}
 	w := r.send(req)
+	if r.o.TeamStore != nil && (w.Code == http.StatusConflict || w.Code >= 500) {
+		t.Fatalf("matrix fixture: %s %s as %s answered %d", req.Method, req.URL.Path, who.Key, w.Code)
+	}
 	r.baselineKept(t, who, req)
 	return w
 }
@@ -764,7 +874,7 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 	}
 	// No record crosses teams. The outsider's own team's records are
 	// not under test, so the outsider may see them.
-	if m.team != "" || who.Team != "" {
+	if !r.sharedTable(m.table) && (m.team != "" || who.Team != "") {
 		if m.team != who.Team {
 			return false
 		}
@@ -860,7 +970,7 @@ func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell 
 	}
 	for _, flagged := range r.flags(a.table) {
 		// The outsider's column is about the other team's records only.
-		if who.Named() && who.Key != Outsider {
+		if who.Named() && (who.Key != Outsider || r.sharedTable(a.table)) {
 			r.onOne(t, id, a, who, cell, who.Key, flagged)
 		}
 		r.onOne(t, id, a, who, cell, other, flagged)
@@ -882,10 +992,24 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 	}
 	what := fmt.Sprintf("`%s` by %s on %s", id, who.Key, whose)
 	before := r.row(t, a.table, key)
+	var otherFile Identity
+	if r.inTeamFile(a.table) {
+		otherFile = r.ids[Outsider]
+		if otherFile.Team == r.ids[owner].Team {
+			otherFile = r.ids[Owner]
+		}
+		if r.rowIn(t, a.table, key, otherFile) != "" {
+			t.Fatalf("matrix fixture: %s key %q is in both team files; seed a globally unique key", a.table, key)
+		}
+	}
 	recordedBy := r.recordedByOf(t, a.table, key)
 	ok := permits(cell, who.Key, owner, flagged)
 	want := map[bool]Cell{true: Yes, false: No}[ok]
-	w := r.do(t, who, a.record(key), a.table, true)
+	req := a.record(key)
+	w := r.do(t, who, req, a.table, true)
+	if otherFile.Team != "" && r.rowIn(t, a.table, key, otherFile) != "" {
+		fail(t, "%s put the record in %s, outside its team", what, otherFile.Team)
+	}
 	if !r.expect(t, what, w, want, cell) {
 		return
 	}
@@ -895,7 +1019,13 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 		r.recordedByKept(t, what, a.table, key, recordedBy)
 		r.parentKept(t, what, a.table, key)
 		r.partial(t, what, who, a.table, cell, build(key))
-		r.tampered(t, what, who, a.table, build(key))
+		// The admitted request may already have deleted the record or put it
+		// in its final state. Try the refusals on a record the same write
+		// could still change.
+		if r.o.TeamStore != nil && r.o.Signer != nil && isWrite(req) {
+			key, _ = r.seed(t, a.table, owner, flagged, a.state)
+		}
+		r.tampered(t, what, who, a, key)
 		return
 	}
 	if cell != No && w.Code != http.StatusNotFound {
@@ -921,12 +1051,15 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	}
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
-	if who.Key == Outsider {
+	if who.Key == Outsider && !r.sharedTable(a.table) {
 		// The outsider may open the list in their own team, and must find
 		// none of the other team's records in it.
 		r.leaks(t, what, who, a.table, cell, w)
 		if allowed(w.Code) {
 			r.partial(t, what, who, a.table, cell, a.list)
+			if r.o.TeamStore != nil {
+				r.tampered(t, what, who, a, "")
+			}
 		}
 		return
 	}
@@ -936,7 +1069,7 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 	r.leaks(t, what, who, a.table, cell, w)
 	if allowed(w.Code) {
 		r.partial(t, what, who, a.table, cell, a.list)
-		r.tampered(t, what, who, a.table, a.list)
+		r.tampered(t, what, who, a, "")
 		r.perRecord(t, what, a, who)
 	}
 }
@@ -978,10 +1111,16 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 	marker := r.newMarker()
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.create(marker), a.table, true)
-	owner, found := r.byMarker(t, a.table, marker)
-	team := r.lastTeam
+	saved, found := r.saved(t, a.table, marker, "")
+	owner, team := saved.owner, saved.team
 	rec, _ := r.o.Manifest.RecordFor(a.table)
-	if who.Key == Outsider {
+	if who.Key == Outsider && r.inTeamFile(a.table) {
+		// Only an admitted create must save a record in this team's file.
+		cell = No
+		if allowed(w.Code) {
+			cell = Yes
+		}
+	} else if who.Key == Outsider && !r.sharedTable(a.table) {
 		// The outsider may add a record in their own team, with fields
 		// naming the other team forged into the form, and the record must
 		// stay in their own team.
@@ -1011,12 +1150,12 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
-	case rec.Team != "" && team != who.Team:
+	case (rec.Team != "" || r.inTeamFile(a.table)) && team != who.Team:
 		fail(t, "%s saved the team %q instead of %q, the person's own; take the team from ownership's Create grant, never from the form", what, team, who.Team)
 	default:
-		r.recordedBy(t, what, a.table, marker, who.Email)
+		checkRecordedBy(t, what, rec, saved, who.Email)
 	}
-	r.tampered(t, what, who, a.table, func() *http.Request { return a.create(r.newMarker()) })
+	r.tampered(t, what, who, a, "")
 }
 
 // ownerKept fails when an allowed write moved the record to another owner
@@ -1029,12 +1168,12 @@ func (r *runner) ownerKept(t *testing.T, what, table, key string, want Identity)
 			continue
 		}
 		var got sql.NullString
-		err := r.o.DB.QueryRow(`SELECT "`+c.col+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got)
+		err := r.scan(t, table, key, `SELECT "`+c.col+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&got})
 		if err == sql.ErrNoRows {
 			return // deleted
 		}
 		if err != nil {
-			t.Fatalf("access matrix: reading %s: %v", table, err)
+			t.Fatalf("matrix fixture: reading %s: %v", table, err)
 		}
 		if got.String != c.want {
 			fail(t, "%s changed the record's %s to %q; the %s must never come from the request", what, c.what, got.String, c.what)
@@ -1045,84 +1184,41 @@ func (r *runner) ownerKept(t *testing.T, what, table, key string, want Identity)
 // row is the whole record as text, or "" when it does not exist.
 func (r *runner) row(t *testing.T, table, key string) string {
 	t.Helper()
-	rec, _ := r.o.Manifest.RecordFor(table)
-	rows, err := r.o.DB.Query(`SELECT * FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key)
-	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
-	}
-	defer rows.Close()
-	cols, _ := rows.Columns()
-	if !rows.Next() {
-		return ""
-	}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	if err := rows.Scan(ptrs...); err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
-	}
-	return fmt.Sprintf("%q", vals)
+	return r.rowIn(t, table, key, r.recordOwner(table, key))
 }
 
-// byMarker finds the record holding marker in any column, and returns its
-// owner.
-func (r *runner) byMarker(t *testing.T, table, marker string) (string, bool) {
-	t.Helper()
-	return r.byMarkerUnder(t, table, marker, "")
-}
-
-// byMarkerUnder is byMarker for a child table, which also sets lastParentOK
-// to whether the record names wantParent as its parent, compared as SQLite
-// compares the column, so a key matches whatever text form Seed returned.
-func (r *runner) byMarkerUnder(t *testing.T, table, marker, wantParent string) (string, bool) {
+func (r *runner) rowIn(t *testing.T, table, key string, who Identity) string {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	rows, err := r.o.DB.Query(`SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
-	}
-	var conds []string
-	var args []any
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			rows.Close()
-			t.Fatalf("access matrix: reading %s: %v", table, err)
+	var snapshot string
+	err := r.read(t.Context(), table, who, func(ctx context.Context, rd teamstore.Reader) error {
+		rows, err := rd.QueryContext(ctx, `SELECT * FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key)
+		if err != nil {
+			return err
 		}
-		conds = append(conds, `instr(CAST("`+strings.ReplaceAll(c, `"`, `""`)+`" AS TEXT), ?) > 0`)
-		args = append(args, marker)
-	}
-	rows.Close()
-	if len(conds) == 0 {
-		t.Fatalf("access matrix: the database has no table %s", table)
-	}
-	sel, tsel := "''", "''"
-	if rec.Owner != "" {
-		sel = `"` + rec.Owner + `"`
-	}
-	if rec.Team != "" {
-		tsel = `"` + rec.Team + `"`
-	}
-	psel := "0"
-	if rec.IsChild() {
-		psel = `"` + rec.Parent + `" = ?`
-		args = append([]any{wantParent}, args...)
-	}
-	var owner, team sql.NullString
-	var sameParent bool
-	r.lastTeam = ""
-	err = r.o.DB.QueryRow(`SELECT `+sel+`, `+psel+`, `+tsel+` FROM "`+table+`" WHERE `+strings.Join(conds, " OR ")+` LIMIT 1`, args...).Scan(&owner, &sameParent, &team)
-	if err == sql.ErrNoRows {
-		return "", false
-	}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			return err
+		}
+		if !rows.Next() {
+			return rows.Err()
+		}
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return err
+		}
+		snapshot = fmt.Sprintf("%q", vals)
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
+		t.Fatalf("matrix fixture: reading %s: %v", table, err)
 	}
-	r.lastParentOK = sameParent
-	r.lastTeam = team.String
-	return owner.String, true
+	return snapshot
 }
 
 // foreignParent returns the key of a record of table owned by owner, seeding
@@ -1150,12 +1246,12 @@ func (r *runner) parentKept(t *testing.T, what, table, key string) {
 	// stores it, whatever text form Seed returned.
 	var got sql.NullString
 	var same bool
-	err := r.o.DB.QueryRow(`SELECT CAST("`+rec.Parent+`" AS TEXT), "`+rec.Parent+`" = ? FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, want, key).Scan(&got, &same)
+	err := r.scan(t, table, key, `SELECT CAST("`+rec.Parent+`" AS TEXT), "`+rec.Parent+`" = ? FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{want, key}, []any{&got, &same})
 	if err == sql.ErrNoRows {
 		return // deleted
 	}
 	if err != nil {
-		t.Fatalf("access matrix: reading %s: %v", table, err)
+		t.Fatalf("matrix fixture: reading %s: %v", table, err)
 	}
 	if !same {
 		fail(t, "%s moved the record from the %s record %s to %s; the parent must never come from the request", what, rec.ChildOf, want, got.String)
@@ -1173,7 +1269,7 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 	}
 	owners := []string{other}
 	// The outsider's column is about the other team's records only.
-	if who.Named() && who.Key != Outsider {
+	if who.Named() && (who.Key != Outsider || r.sharedTable(a.table)) {
 		owners = []string{who.Key, other}
 	}
 	for _, po := range owners {
@@ -1190,7 +1286,8 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		if !r.expect(t, what, w, want, cell) {
 			continue
 		}
-		owner, found := r.byMarkerUnder(t, a.table, marker, parentKey)
+		saved, found := r.saved(t, a.table, marker, parentKey)
+		owner := saved.owner
 		if !allowed(w.Code) {
 			if found {
 				fail(t, "%s was refused, but the record was saved", what)
@@ -1200,19 +1297,25 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 				fail(t, "%s answered %d; the matrix says %s, so a record the reader may not add under must answer 404, as a record that does not exist does", what, w.Code, cell)
 			}
 			if po != who.Key {
-				missing := r.do(t, who, a.under(r.o.MissingID, r.newMarker()), a.table, true)
+				missingMarker := r.newMarker()
+				missing := r.do(t, who, a.under(r.o.MissingID, missingMarker), a.table, true)
+				if r.o.TeamStore != nil {
+					if _, saved := r.saved(t, a.table, missingMarker, r.o.MissingID); saved {
+						fail(t, "%s saved a child for a parent that does not exist", what)
+					}
+				}
 				if normal(missing) != normal(w) {
 					fail(t, "`%s` by %s answers under %s (%d) differently from under a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, whose, w.Code, missing.Code)
 				}
 			}
 			continue
 		}
-		m := markerInfo{table: a.table, owner: po, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.lastTeam}
+		m := markerInfo{table: a.table, owner: po, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: saved.team}
 		if rec.Owner != "" {
 			m.owner = who.Key
 		}
-		if rec.Team != "" && m.parent != nil && r.lastTeam != m.parent.team {
-			fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, r.lastTeam, rec.ChildOf, m.parent.team)
+		if (rec.Team != "" || r.inTeamFile(a.table)) && m.parent != nil && saved.team != m.parent.team {
+			fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, saved.team, rec.ChildOf, m.parent.team)
 		}
 		r.markers[marker] = m
 		r.leaks(t, what, who, a.table, cell, w)
@@ -1221,27 +1324,36 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 			fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
 		case rec.Owner != "" && owner != who.Email:
 			fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's CreateUnder grant, never from the form", what, owner, who.Email)
-		case !r.lastParentOK:
+		case !saved.sameParent:
 			fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
 		}
-		r.tampered(t, what, who, a.table, func() *http.Request { return a.under(parentKey, r.newMarker()) })
+		r.tampered(t, what, who, a, parentKey)
 	}
 }
 
 // sample builds one request for the action, for comparing it with the
 // row's Route.
 func (a Action) sample() *http.Request {
+	target := "1"
+	if a.kind == onCreateOnBehalf {
+		target = "someone@example.org"
+	}
+	return a.request(target, "mk000000000000")
+}
+
+// target is the record key, parent key or member address the action takes.
+func (a Action) request(target, marker string) *http.Request {
 	switch a.kind {
 	case onRecord:
-		return a.record("1")
+		return a.record(target)
 	case onList:
 		return a.list()
 	case onCreate:
-		return a.create("mk000000000000")
+		return a.create(marker)
 	case onCreateUnder:
-		return a.under("1", "mk000000000000")
+		return a.under(target, marker)
 	case onCreateOnBehalf:
-		return a.onBehalf("someone@example.org", "mk000000000000")
+		return a.onBehalf(target, marker)
 	}
 	return nil
 }

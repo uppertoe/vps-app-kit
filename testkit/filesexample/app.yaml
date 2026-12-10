@@ -5,9 +5,24 @@ data_class: personal
 teams:
   label: Team
   storage: files
+roles:
+  - name: admin
+    label: Administrator
 records:
   - table: requests
     label: Requests
     owner: author_email
-    read: private
-    change: private
+    read: managed:admin
+    change: managed:admin
+    create: on_behalf:admin
+    recorded_by: entered_by
+  - table: comments
+    label: Comments
+    child_of: requests
+    parent: request_id
+  - table: categories
+    label: Categories
+    scope: app
+    reason: All teams use the same categories for their requests.
+    read: public
+    change: role:admin

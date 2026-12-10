@@ -23,12 +23,15 @@ import (
 // foreign key into a teamScoped table that cascades or sets NULL or a
 // default, since Expire then refuses.
 //
-// Call it from the app's tests with the same Options as Run, after
+// For teams stored in rows, call it with the same Options as Run, after
 // SignedIdentity.
 func Lifecycle(t *testing.T, o Options, p *ownership.Policy) {
 	t.Helper()
 	if o.Manifest == nil || !o.Manifest.TeamScoped() || o.DB == nil || o.Seed == nil {
 		t.Fatal("lifecycle: Options needs Manifest (with teams), DB and Seed")
+	}
+	if o.Manifest.TeamFiles() {
+		t.Fatal("lifecycle: this fixture checks team columns in the app database; it cannot check expiry of team files")
 	}
 	r := &runner{o: o, ids: Identities(o.UserRoles, o.AdminRole, o.CardRole), markers: map[string]markerInfo{},
 		parents: map[string]string{}, info: map[string]*markerInfo{}, foreign: map[string]string{}}
