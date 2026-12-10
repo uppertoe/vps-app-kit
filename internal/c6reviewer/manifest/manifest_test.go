@@ -26,12 +26,12 @@ func TestEachVocabularyNameAccepted(t *testing.T) {
 		}
 	}
 	m := fixture.TeamScopedWith(t, fixture.AllEvents)
-	if got := len(fixture.Declared(m)); got != 5 {
-		t.Errorf("all five declared, %d kept", got)
+	if got, want := len(fixture.Declared(m)), len(fixture.Vocabulary()); got != want {
+		t.Errorf("all %d names declared, %d kept", want, got)
 	}
 }
 
-// Names outside the kit's five, including the rest of the roadmap's draft
+// Names outside the kit's vocabulary, including the rest of the roadmap's draft
 // vocabulary (Backbar's own events come from elsewhere), near misses, case
 // variants, look-alike characters and YAML values that are not names.
 func TestUnknownNamesRefused(t *testing.T) {
