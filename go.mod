@@ -2,11 +2,11 @@ module github.com/uppertoe/vps-app-kit
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	filippo.io/edwards25519 v1.2.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
