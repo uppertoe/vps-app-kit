@@ -382,7 +382,7 @@ capabilities:
   - id: circuit.feature-register
     name: Derived feature register
     kind: capability
-    summary: A tool reads small capability manifests and the repository, and derives each capability's decision, implementation, verification, availability and deployment, for an app or for Backbar's own components.
+    summary: A tool reads small capability manifests and the repository, derives decision, implementation, verification, availability and deployment, and can freeze explicitly selected local source refs for a reproducible run.
     aka: [kitregister, feature register, capability list, what already exists, duplicate proposal check]
     code:
       - register
@@ -390,6 +390,9 @@ capabilities:
     tests:
       - register/register_test.go
       - cmd/kitregister/main_test.go
+      - register/pin_test.go
+      - cmd/kitregister/pin_test.go
+    docs: [register/README.md]
     decision: [design-docs/decisions/derived-feature-register.md]
 
   - id: circuit.estate-names-check

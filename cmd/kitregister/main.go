@@ -12,6 +12,8 @@
 //	kitregister check [-base REF]         reconcile manifest and repository
 //	kitregister find WORDS...             search capabilities, decisions and notes
 //	kitregister impact [-base REF]        judge a change (PR body on standard input)
+//	kitregister pin -sources FILE -out NEW_FILE [-ref COMPONENT=REF]
+//	                                     freeze explicitly selected local refs
 //	kitregister refresh [-out FILE]       snapshot pull request and CI state with gh
 //
 // Common flags: -dir (the repository, default .), -sources FILE (several
@@ -46,11 +48,26 @@ func (m multi) Set(v string) error {
 	return nil
 }
 
+type pinRefs map[string]string
+
+func (p pinRefs) String() string { return "" }
+func (p pinRefs) Set(v string) error {
+	name, ref, ok := strings.Cut(v, "=")
+	if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(ref) == "" {
+		return fmt.Errorf("want COMPONENT=REF")
+	}
+	if _, exists := p[name]; exists {
+		return fmt.Errorf("component %q has more than one -ref", name)
+	}
+	p[name] = ref
+	return nil
+}
+
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kitregister generate|check|find|impact|refresh [flags] [words]")
+		fmt.Fprintln(stderr, "usage: kitregister generate|check|find|impact|refresh|pin [flags] [words]")
 		return 2
 	}
 	cmd := args[0]
@@ -68,8 +85,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	n := fs.Int("n", 6, "how many results find prints")
 	deployed := multi{}
 	fs.Var(deployed, "deployed", "COMPONENT=TAG from a server's version manifest")
+	refs := pinRefs{}
+	if cmd == "pin" {
+		fs.Var(refs, "ref", "COMPONENT=REF to resolve from a local checkout")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if cmd == "pin" {
+		if fs.NArg() != 0 {
+			fmt.Fprintln(stderr, "kitregister: pin takes flags only")
+			return 2
+		}
+		if err := register.Pin(*sources, *dir, *checkouts, *out, refs); err != nil {
+			fmt.Fprintln(stderr, "kitregister:", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, "Pinned local source commits in", *out)
+		return 0
 	}
 	if cmd == "impact" {
 		body, _ := io.ReadAll(stdin)
