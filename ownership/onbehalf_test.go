@@ -200,3 +200,14 @@ func TestPlainAddressAccepts(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainAddressChecksASCIIBeforeLowercasing(t *testing.T) {
+	for _, address := range []string{"Kai@example.org", "kai@Kit.example", "\u00a0kai@example.org", "kai@example.org\u00a0"} {
+		if got, ok := PlainAddress(address); ok {
+			t.Errorf("accepted %q as %q", address, got)
+		}
+	}
+	if got, ok := PlainAddress(" \tKAI@EXAMPLE.ORG\r\n"); !ok || got != "kai@example.org" {
+		t.Errorf("ordinary address: %q, %t", got, ok)
+	}
+}

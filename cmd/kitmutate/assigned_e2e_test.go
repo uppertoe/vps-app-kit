@@ -26,6 +26,11 @@ func TestMutationCatchesAssignmentMistakes(t *testing.T) {
 			if r.outcome != caught || !strings.Contains(strings.Join(r.failures, "\n"), witness) {
 				t.Errorf("%s did not fail the expected matrix cell: %+v", r.mutation, r)
 			}
+			if r.op == "assignee" || r.op == "assignee-role" {
+				if !strings.Contains(strings.Join(r.failures, "\n"), "`comment.read`") {
+					t.Errorf("%s passed the child read matrix", r.mutation)
+				}
+			}
 			delete(want, r.op)
 		}
 	}

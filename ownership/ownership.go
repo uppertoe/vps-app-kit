@@ -256,6 +256,22 @@ func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manif
 	if err := m.Resolve(); err != nil {
 		return nil, err
 	}
+	// Go callers can build a manifest without Parse. All lookups must refer
+	// to the same declaration, including the walk up a child's ancestors.
+	roles := make(map[string]bool, len(m.Roles))
+	for _, role := range m.Roles {
+		if roles[role.Name] {
+			return nil, fmt.Errorf("ownership: role %q is declared twice", role.Name)
+		}
+		roles[role.Name] = true
+	}
+	tables := make(map[string]bool, len(m.Records))
+	for _, rec := range m.Records {
+		if tables[rec.Table] {
+			return nil, fmt.Errorf("ownership: record table %q is declared twice", rec.Table)
+		}
+		tables[rec.Table] = true
+	}
 	if m.TeamScoped() {
 		if err := teamsSettings(); err != nil {
 			return nil, err
@@ -629,14 +645,36 @@ func (p *Policy) decide(t table, op string, r rule, who gateway.Identity) (held,
 	switch {
 	case switchedOff(t.name, op):
 		used = all
-	case op != EditOwn.String() && held == assigned && switchedOff(t.name, opAssignee):
-		used = all
-	case op != EditOwn.String() && t.assignee.Column != "" && held == own && switchedOff(t.name, opAssigneeRole):
-		used = ownOrAssigned
 	case op != EditOwn.String() && switchedOff(t.name, opRole) && who.Named() && (r.kind == manifest.ModeRole || r.kind == manifest.ModeManaged):
 		used = all
+	case op != EditOwn.String():
+		used = mutateAssignment(t, held)
 	}
 	return held, used
+}
+
+// The root and all correlated child predicates use the same two mutation
+// arms. Keeping the original reach separately gives the report its control.
+func assignmentArm(t table, held reach) string {
+	if t.assignee.Column != "" {
+		switch held {
+		case assigned:
+			return opAssignee
+		case own:
+			return opAssigneeRole
+		}
+	}
+	return ""
+}
+
+func mutateAssignment(t table, held reach) reach {
+	if arm := assignmentArm(t, held); arm != "" && switchedOff(t.name, arm) {
+		if arm == opAssignee {
+			return all
+		}
+		return ownOrAssigned
+	}
+	return held
 }
 
 // scoped reports whether the team condition applies to an operation:
@@ -792,7 +830,11 @@ func teamCondition(t table, read bool, team string) cond {
 // read flag nor a role reaches past it. A table without teams gets the
 // same condition, byte for byte, as an app that declares none.
 func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
-	c := p.linkedCondition(t, read, r, who, link, inTeam)
+	return p.buildCondition(t, read, r, who, link, inTeam, mutationBuild)
+}
+
+func (p *Policy) buildCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam, mutateAncestors bool) cond {
+	c := p.linkedCondition(t, read, r, who, link, inTeam, mutateAncestors)
 	if !inTeam {
 		return c
 	}
@@ -805,13 +847,17 @@ func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity
 
 // linkedCondition is fullCondition without the table's own team
 // condition.
-func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
+func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam, mutateAncestors bool) cond {
 	c := reachCondition(t, read, r, who.Email)
 	if t.parent == "" || !link {
 		return c
 	}
 	pt := p.tables[t.parent]
-	pc := p.fullCondition(pt, read, p.tableReach(pt, pt.rule(actionFor(read)), who), who, true, inTeam)
+	parentReach := p.tableReach(pt, pt.rule(actionFor(read)), who)
+	if mutateAncestors {
+		parentReach = mutateAssignment(pt, parentReach)
+	}
+	pc := p.buildCondition(pt, read, parentReach, who, true, inTeam, mutateAncestors)
 	pq := q(pt.name)
 	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM " + pq + " WHERE " + pq + "." + q(pt.id) + " = " + self + "." + q(t.parentCol) +
 		" AND (" + pc.on(pq) + "))"
@@ -897,7 +943,7 @@ func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.
 	if !mutationBuild {
 		return
 	}
-	full := p.fullCondition(t, read, held, who, true, true)
+	full := p.buildCondition(t, read, held, who, true, true, false)
 	judge := func(off bool, c cond) (bool, string) {
 		if !off {
 			return false, ""
@@ -915,12 +961,18 @@ func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.
 	}
 	w, pg := judge(held != used || !inTeam, p.fullCondition(t, read, used, who, true, inTeam))
 	noteMutationUnder(t.name, op, who, w, pg)
-	if t.assignee.Column != "" && op != EditOwn.String() {
-		if held == assigned {
-			noteMutationUnder(t.name, opAssignee, who, w, pg)
-		}
-		if held == own {
-			noteMutationUnder(t.name, opAssigneeRole, who, w, pg)
+	if arm := assignmentArm(t, held); arm != "" && op != EditOwn.String() {
+		noteMutationUnder(t.name, arm, who, w, pg)
+	}
+	// A child-only endpoint can exercise the root assignment without ever
+	// obtaining a grant on the root. Judge the actual child rows, including
+	// the key supplied to VisibleUnder, and report against the root's arm.
+	for _, name := range full.chain {
+		pt := p.tables[name]
+		parentReach := p.tableReach(pt, pt.rule(actionFor(read)), who)
+		if arm := assignmentArm(pt, parentReach); arm != "" && switchedOff(pt.name, arm) {
+			w, _ := judge(true, p.fullCondition(t, read, used, who, link, inTeam))
+			noteMutation(pt.name, arm, who, w)
 		}
 	}
 	if t.parent != "" {
@@ -1182,7 +1234,9 @@ func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []a
 	return g.WhereAsContext(nil, tableName, need, alias)
 }
 
-// WhereContext checks the live request and repeats record eligibility in the SQL.
+// WhereContext checks the request that asks for the predicate. The store uses
+// the returned SQL and arguments within this request only. The statement
+// rechecks the row and team file when it executes.
 func (g Grant) WhereContext(ctx context.Context, table string, need Action) (string, []any, error) {
 	return g.WhereAsContext(ctx, table, need, table)
 }
@@ -1364,7 +1418,8 @@ func (s Scope) WhereAs(tableName, alias string) (string, []any, error) {
 	return s.WhereAsContext(nil, tableName, alias)
 }
 
-// WhereContext checks the live request and returns the list condition.
+// WhereContext checks the request that asks for the list condition. Use
+// the returned SQL and arguments within this store operation only.
 func (s Scope) WhereContext(ctx context.Context, table string) (string, []any, error) {
 	return s.WhereAsContext(ctx, table, table)
 }

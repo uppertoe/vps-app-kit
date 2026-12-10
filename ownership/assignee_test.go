@@ -152,7 +152,9 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	if _, err = p.Check(gateway.WithIdentity(as(second), worker), "requests", "r", Edit); !errors.Is(err, ErrNotFound) {
 		t.Errorf("trusted an unverified assignee: %v", err)
 	}
-	// Compile once. Each use must see the assignment and file at execution.
+	// The accessor verified the request above. These returned fragments
+	// contain SQL and arguments for that request only. Executing them sees
+	// the live assignment and file identity, independently of the accessor.
 	type predicate struct {
 		from, where string
 		args        []any
@@ -186,6 +188,17 @@ func TestAssignmentCheckedAtTheStatement(t *testing.T) {
 	}
 	count(ctx, 1)
 	count(as(cross), 0)
+	// A query embedding the condition may already use kit_team as a CTE
+	// name. That alias cannot stand in for the second file's metadata.
+	q := predicates[0]
+	var n int
+	crossCtx := as(cross)
+	if err := st.Read(crossCtx, func(rd teamstore.Reader) error {
+		return rd.QueryRowContext(crossCtx, "WITH kit_team(team) AS (VALUES ('ws-a')) SELECT count(*) FROM "+q.from+" WHERE "+q.where, q.args...).Scan(&n)
+	}); err != nil || n != 0 {
+		t.Errorf("file metadata shadowed: count %d, %v", n, err)
+	}
+
 	write(ctx, `UPDATE requests SET assignee_email = ? WHERE id='r'`, second.Email)
 	count(ctx, 0)
 	w, a, err := edit.WhereContext(ctx, "requests", Edit)
@@ -231,6 +244,38 @@ func TestAssigneeSchema(t *testing.T) {
 			err = checkAssigneeColumn(t.Context(), db, table{name: "requests", assignee: manifest.Assignee{Column: "assignee_email"}})
 			if (err == nil) != tc.valid {
 				t.Errorf("schema %q: %v", tc.column, err)
+			}
+		})
+	}
+}
+
+func TestGoPolicyRefusesAmbiguousDeclarations(t *testing.T) {
+	p, st := assignmentFixture(t)
+	for _, tc := range []struct{ kind, name string }{
+		{"table", "requests"}, {"table", "comments"}, {"role", "admin"}, {"role", "volunteer"},
+	} {
+		t.Run(tc.kind+"-"+tc.name, func(t *testing.T) {
+			m, err := manifest.Parse([]byte(filesManifest))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Roles = append(m.Roles, manifest.RoleDecl{Name: "volunteer", Label: "Volunteer"})
+			m.Records[0].Assignee = &manifest.Assignee{Column: "assignee_email", Role: "volunteer"}
+			if tc.kind == "table" {
+				record, ok := m.RecordFor(tc.name)
+				if !ok {
+					t.Fatal(tc.name)
+				}
+				record.Assignee = nil
+				record.ChildOf, record.Parent = "", ""
+				record.Owner, record.Read, record.Change = "author_email", "private", "private"
+				m.Records = append([]manifest.Record{record}, m.Records...)
+			} else {
+				m.Roles = append(m.Roles, manifest.RoleDecl{Name: tc.name, Card: true})
+			}
+			got, err := NewWithStore(t.Context(), p.db, st, m)
+			if got != nil || err == nil || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), "declared twice") {
+				t.Errorf("ambiguous %s %s: %v, %v", tc.kind, tc.name, got, err)
 			}
 		})
 	}

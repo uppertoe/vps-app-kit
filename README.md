@@ -1161,7 +1161,11 @@ A child table can narrow its parent's rule, as internal notes do with
 Pass the request context to `grant.WhereContext(ctx, "requests", ownership.Edit)`
 inside the store. Use `scope.WhereContext` for a list, `WhereAsContext` for an
 aliased table, and `grant.UnderContext(ctx, "comments")` for a child insert.
-These conditions check the current assignment in the statement that uses it.
+Build the condition inside each store operation with that operation's request
+context. The accessor checks the caller then. At execution the SQL checks
+the current assignment and the identity stored in the team file. Keep the
+returned SQL and arguments within the request. Reusing them in another
+request on the same file would reuse the first caller's predicate.
 Reserve assignment changes for the signed manager route. Store a blank
 selection as SQL `NULL` and validate a named selection with
 `ownership.PlainAddress` before saving the normalized address.
@@ -1171,13 +1175,15 @@ the request. Check the root record with `ownership.EditOwn` and spend that
 grant on the confirmation statement.
 
 ```go
-where, args, err := grant.WhereContext(ctx, "requests", ownership.EditOwn)
-if err != nil {
-    return err
+func confirm(ctx context.Context, tx *sql.Tx, grant ownership.Grant) error {
+    where, args, err := grant.WhereContext(ctx, "requests", ownership.EditOwn)
+    if err != nil {
+        return err
+    }
+    return ownership.Changed(tx.ExecContext(ctx,
+        "UPDATE requests SET state = 'confirmed' WHERE state = 'resolved' AND "+where,
+        args...))
 }
-return ownership.Changed(tx.ExecContext(ctx,
-    "UPDATE requests SET state = 'confirmed' WHERE state = 'resolved' AND "+where,
-    args...))
 ```
 
 Return the outcome of confirmation. Keep the thread on the ordinary read

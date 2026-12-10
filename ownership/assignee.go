@@ -35,8 +35,8 @@ func (p *Policy) tableReach(t table, r rule, who gateway.Identity) reach {
 	return base
 }
 
-// Only a context descended from the verified request that received the
-// grant can spend it. The file condition also checks where the SQL runs.
+// A grant or scope checks its request when the store asks for the predicate.
+// The resulting SQL checks the file and row, and carries no live caller.
 type requestBinding struct {
 	token any
 	who   gateway.Identity
@@ -64,7 +64,7 @@ func (b *requestBinding) inFile(c cond) cond {
 	if b == nil {
 		return c
 	}
-	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM kit_team WHERE team = ?)"
+	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM main.kit_team WHERE team = ?)"
 	c.args = append(append([]any(nil), c.args...), b.who.Team)
 	return c
 }

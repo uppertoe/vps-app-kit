@@ -73,7 +73,7 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 // so no IP literal, bare host such as localhost, or wildcard in the domain.
 // The local part may hold any character an address allows, * included.
 func PlainAddress(v string) (string, bool) {
-	v = strings.ToLower(strings.TrimSpace(v))
+	v = strings.Trim(v, " \t\n\v\f\r")
 	if v == "" || len(v) > 254 || strings.Contains(v, "=?") {
 		return "", false
 	}
@@ -82,6 +82,7 @@ func PlainAddress(v string) (string, bool) {
 			return "", false
 		}
 	}
+	v = strings.ToLower(v)
 	a, err := mail.ParseAddress(v)
 	if err != nil || a.Name != "" || a.Address != v {
 		return "", false
