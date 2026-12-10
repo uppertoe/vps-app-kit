@@ -51,6 +51,7 @@ var (
 	RequestSubmitted = Name{"request.submitted"}
 	RequestResolved  = Name{"request.resolved"}
 	AccessRefused    = Name{"access.refused"}
+	LoanMade         = Name{"loan.made"}
 )
 
 // JobKind is the job kind New registers.

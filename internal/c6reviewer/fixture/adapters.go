@@ -29,6 +29,7 @@ func Vocabulary() map[string]events.Name {
 		"request.submitted": events.RequestSubmitted,
 		"request.resolved":  events.RequestResolved,
 		"access.refused":    events.AccessRefused,
+		"loan.made":         events.LoanMade,
 	}
 }
 

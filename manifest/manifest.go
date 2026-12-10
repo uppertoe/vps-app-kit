@@ -987,7 +987,7 @@ func (m *Manifest) ConnectionsPage() string {
 // events defines a value for each; app.yaml may declare only these. It is
 // unexported, and read through EventVocabulary and KnownEvent, so no app can
 // widen it.
-var eventVocabulary = [...]string{"booking.made", "booking.cancelled", "request.submitted", "request.resolved", "access.refused"}
+var eventVocabulary = [...]string{"booking.made", "booking.cancelled", "request.submitted", "request.resolved", "access.refused", "loan.made"}
 
 // EventVocabulary returns a copy of the noticeboard's vocabulary.
 func EventVocabulary() []string { return append([]string(nil), eventVocabulary[:]...) }
