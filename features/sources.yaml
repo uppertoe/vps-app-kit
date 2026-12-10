@@ -14,5 +14,5 @@ components:
     repo: vps-base-template
     github: uppertoe/vps-base-template
     ci_workflow: ci.yml
-    ref: 5ac08597f3da837bcd5ba7f20477cc415a92f070
+    ref: 19dfb2408341fbc6f40b881c872a2b2eacbd49a8
     manifest: capabilities.yaml
