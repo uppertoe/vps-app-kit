@@ -152,13 +152,19 @@ capabilities:
   - id: circuit.sqlite-hardening
     name: Hardened SQLite with query counts
     kind: capability
-    summary: Every app database opens with safe settings, counts its queries for the performance checks, refuses unsafe migrations and tolerates a second replica.
+    summary: App databases open with safe settings, refuse unsafe migrations and tolerate a second replica. A policy measures cumulative work across its shared database and team files, including retired handles.
     aka: [sqlite, wal, busy timeout, query count, migration readiness, replica safety]
     code:
       - sqlitex
+      - teamstore/load.go
+      - ownership/load.go
     tests:
       - sqlitex/hardening_test.go
       - sqlitex/counters_contract_test.go
+      - sqlitex/load_test.go
+      - teamstore/load_test.go
+      - teamstore/load_retirement_test.go
+      - ownership/load_test.go
       - sqlitex/busy_test.go
       - sqlitex/ready_test.go
     decision: [vps-base-template:design-docs/decisions/replica-safety-without-scaling.md]

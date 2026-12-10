@@ -117,10 +117,13 @@ func (s *Store) DataDir() string { return s.o.DataDir }
 
 // Store opens, caches and closes the team files in one folder.
 type Store struct {
-	observer queryObserver
-	createMu sync.Mutex
-	o        Options
-	dir      string
+	observer       queryObserver
+	retired        sqlitex.LoadTotals // guarded by mu
+	finishing      []*sql.DB          // retired handles that still have driver work in flight, bounded by OpenMax
+	loadIncomplete bool               // a final cumulative measurement was unavailable
+	createMu       sync.Mutex
+	o              Options
+	dir            string
 
 	mu      sync.Mutex
 	handles map[string]*handle
@@ -208,6 +211,7 @@ func (s *Store) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.finishing = nil
 	s.observer.invalidate("")
 	hs := s.handles
 	s.handles = map[string]*handle{}
@@ -558,7 +562,7 @@ func (s *Store) evictOne() *handle {
 		}
 	}
 	if lru != nil {
-		delete(s.handles, lru.team)
+		s.retire(lru)
 	}
 	return lru
 }
@@ -582,9 +586,9 @@ func (s *Store) closeIdle() {
 func (s *Store) closeIdleBefore(cut time.Time) {
 	s.mu.Lock()
 	var shut []*handle
-	for team, h := range s.handles {
+	for _, h := range s.handles {
 		if h.idle() && h.last.Before(cut) {
-			delete(s.handles, team)
+			s.retire(h)
 			shut = append(shut, h)
 		}
 	}
@@ -633,6 +637,13 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 	// release in a deploy) can find it locked while one switches it to WAL.
 	for try := 0; try < 10; try++ {
 		db, err = sqlitex.OpenWith(path, func(d driver.Driver) driver.Driver { return guardDriver{d} })
+		if err != nil {
+			// OpenWith may have issued SQL before returning no handle. Do not
+			// describe a later cumulative sum as complete, including on retry.
+			s.mu.Lock()
+			s.loadIncomplete = true
+			s.mu.Unlock()
+		}
 		if err == nil || !strings.Contains(err.Error(), "database is locked") {
 			break
 		}
@@ -651,18 +662,18 @@ func (s *Store) openFile(ctx context.Context, team string, create bool) (*handle
 		return nil, err
 	}
 	if err := s.identify(ctx, db, team); err != nil {
-		_ = db.Close()
+		s.closeUnpublished(db)
 		return nil, err
 	}
 	if s.o.Migrations != nil {
 		if err := sqlitex.Migrate(ctx, db, s.o.Migrations); err != nil {
-			_ = db.Close()
+			s.closeUnpublished(db)
 			return nil, fmt.Errorf("%w: %w", errMigrate, err)
 		}
 	}
 	h := &handle{team: team, db: db, last: time.Now()}
 	if err := s.observer.bind(h); err != nil {
-		_ = db.Close()
+		s.closeUnpublished(db)
 		return nil, err
 	}
 	return h, nil

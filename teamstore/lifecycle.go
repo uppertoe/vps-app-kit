@@ -109,7 +109,9 @@ func (s *Store) Remove(_ verified.Lifecycle, ctx context.Context, team string) e
 	for {
 		h, opening := s.handles[team], s.opening[team]
 		if opening == nil && (h == nil || h.idle()) {
-			delete(s.handles, team)
+			if h != nil {
+				s.retire(h)
+			}
 			s.mu.Unlock()
 			if h != nil {
 				_ = h.db.Close()
