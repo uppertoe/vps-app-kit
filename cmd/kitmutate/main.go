@@ -94,7 +94,7 @@ const Tag = "ownership_mutate"
 const marker = "access matrix: "
 
 // Ops are the operations -ops switches off one at a time, in order.
-var Ops = []string{"read", "list", "edit", "create", "role", "parent", "team"}
+var Ops = []string{"read", "list", "edit", "create", "role", "parent", "team", "assignee", "assignee-role", "edit-own"}
 
 type options struct {
 	dir, manifest, pkg, run string
@@ -244,6 +244,8 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 				has = nk != manifest.ModePublic
 			case "role":
 				has = roles(rk) || roles(ck) || roles(nk)
+			case "assignee", "assignee-role", "edit-own":
+				has = r.Assignee != nil
 			case "parent":
 				has = r.IsChild()
 			case "team":

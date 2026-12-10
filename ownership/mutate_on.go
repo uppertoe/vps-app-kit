@@ -16,6 +16,9 @@
 //	drafts:list    Visible: a list, a count or an export
 //	drafts:role    the role in a role: or managed: mode, which every
 //	               signed-in person then counts as holding
+//	requests:assignee      the assigned address on an ordinary volunteer action
+//	requests:assignee-role the role required to act on that address
+//	requests:edit-own      the sender on a sender-only action
 //	notes:parent   a child table's link to its parent, so that a child
 //	               record is reached under its own rule alone
 //	drafts:team  the team condition, on every operation and every
@@ -54,7 +57,7 @@ const (
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )
 
-var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opTeam: true}
+var mutationOps = map[string]bool{"": true, "read": true, "edit": true, opCreate: true, opList: true, opRole: true, opParent: true, opTeam: true, opAssignee: true, opAssigneeRole: true, "edit-own": true}
 
 // mutationBuild is true only in the mutation build.
 const mutationBuild = true
@@ -152,7 +155,7 @@ func guardMutation() {
 		panic("ownership: this binary was built with the ownership_mutate tag, which switches checks off; it runs only under go test")
 	}
 	if _, op := target(); !mutationOps[op] {
-		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent or team", envDisable, op))
+		panic(fmt.Sprintf("ownership: %s names the operation %q; use read, edit, create, list, role, parent, team, assignee, assignee-role or edit-own", envDisable, op))
 	}
 }
 

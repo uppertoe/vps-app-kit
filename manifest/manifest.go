@@ -167,6 +167,8 @@ type Record struct {
 	// when the column holds exactly 1; anything else, NULL included, leaves
 	// it under the read mode. Optional.
 	ReadFlag string `yaml:"read_flag"`
+	// Assignee identifies the person doing the work, independently of its owner.
+	Assignee *Assignee `yaml:"assignee,omitempty"`
 	// Create is who may add a record, in the same four modes, when it
 	// differs from Change. public lets everyone who may open the page add
 	// one, a visitor who is not signed in included, such as a suggestion
@@ -812,6 +814,9 @@ func (m *Manifest) validateRecords(bad func(string, ...any), roles map[string]bo
 			case (kind == ModeRole || kind == ModeManaged || kind == ModeOnBehalf) && role != "user" && !roles[role]:
 				bad("%s: %s %s names a role that roles does not declare", where, f.name, f.mode)
 			}
+		}
+		if err := m.ValidateAssignee(r); err != nil {
+			bad("%s: %v", where, err)
 		}
 		if r.HasOwner() {
 			if !SQLiteName.MatchString(r.Owner) {

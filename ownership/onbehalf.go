@@ -56,7 +56,7 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 	if err := p.inTeam(t, opCreate, who); err != nil {
 		return Grant{}, err
 	}
-	owner, valid := plainAddress(named)
+	owner, valid := PlainAddress(named)
 	if !valid {
 		return Grant{}, ErrNotAnAddress
 	}
@@ -65,14 +65,14 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 	return createGrant(t, owner, who.Email, who.Team, nil), nil
 }
 
-// plainAddress accepts a bare email address, such as a@example.org, and
+// PlainAddress accepts a bare email address, such as a@example.org, and
 // gives it trimmed and in lower case. It matches the gateway's own test for
 // an address that arrives from a form: printable ASCII only, so no
 // look-alike letters, invisible characters or encoded words, and a dotted
 // domain of letters, digits and hyphens whose last label is not all digits,
 // so no IP literal, bare host such as localhost, or wildcard in the domain.
 // The local part may hold any character an address allows, * included.
-func plainAddress(v string) (string, bool) {
+func PlainAddress(v string) (string, bool) {
 	v = strings.ToLower(strings.TrimSpace(v))
 	if v == "" || len(v) > 254 || strings.Contains(v, "=?") {
 		return "", false

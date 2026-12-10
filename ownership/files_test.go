@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,11 @@ CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES 
 // the one app table, with a team file for each of the teams.
 func filesSetup(t *testing.T, teams ...string) (*Policy, *teamstore.Store, *sql.DB) {
 	t.Helper()
+	return filesSetupFor(t, filesManifest, filesMigrations, teams...)
+}
+
+func filesSetupFor(t *testing.T, declaration string, migrations fs.FS, teams ...string) (*Policy, *teamstore.Store, *sql.DB) {
+	t.Helper()
 	teamsEnv(t)
 	resetRegistry(t)
 	t.Cleanup(teamfiles.Clear)
@@ -69,12 +75,12 @@ func filesSetup(t *testing.T, teams ...string) (*Policy, *teamstore.Store, *sql.
 	if _, err := db.Exec(`CREATE TABLE categories (id TEXT PRIMARY KEY, label TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	st, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: filesMigrations})
+	st, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: migrations})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	m, err := manifest.Parse([]byte(filesManifest))
+	m, err := manifest.Parse([]byte(declaration))
 	if err != nil {
 		t.Fatal(err)
 	}

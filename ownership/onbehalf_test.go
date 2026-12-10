@@ -195,7 +195,7 @@ func TestNewRefusesBadOnBehalf(t *testing.T) {
 // domain are fine anywhere but the last label.
 func TestPlainAddressAccepts(t *testing.T) {
 	for _, v := range []string{"a*b@example.org", "o'brien+loans@mail.example.org", "a@123.example.org", "a@x-1.example.org"} {
-		if _, ok := plainAddress(v); !ok {
+		if _, ok := PlainAddress(v); !ok {
 			t.Errorf("%q refused", v)
 		}
 	}

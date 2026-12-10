@@ -110,7 +110,7 @@ func tableRefRe(table string) *regexp.Regexp {
 // table: a policy's Visible, VisibleUnder, Check and Create calls, and a grant's or
 // scope's Where, WhereAs, Owner and Record.
 var proofMethods = map[string]bool{"Visible": true, "VisibleUnder": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true, "CreateForTeam": true,
-	"Grant": true, "Where": true, "WhereAs": true, "Owner": true, "Record": true}
+	"Grant": true, "Where": true, "WhereAs": true, "WhereContext": true, "WhereAsContext": true, "UnderContext": true, "Owner": true, "Record": true}
 
 // aliasRe matches SQL that gives a table another name, such as
 // FROM requests r or JOIN requests AS r, and captures the name.
@@ -138,12 +138,23 @@ func aliasFindings(fn *ast.FuncDecl, refs map[string]*regexp.Regexp, add func(as
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (sel.Sel.Name != "Where" && sel.Sel.Name != "WhereAs") {
+		if !ok {
 			return true
 		}
-		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		name := strings.TrimSuffix(sel.Sel.Name, "Context")
+		if name != "Where" && name != "WhereAs" {
+			return true
+		}
+		idx := 0
+		if name != sel.Sel.Name {
+			idx = 1
+		}
+		if len(call.Args) <= idx {
+			return true
+		}
+		if lit, ok := call.Args[idx].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 			if name, err := strconv.Unquote(lit.Value); err == nil && refs[name] != nil {
-				if sel.Sel.Name == "Where" {
+				if sel.Sel.Name == "Where" || sel.Sel.Name == "WhereContext" {
 					viaWhere[name] = true
 				} else {
 					viaAs[name] = true
@@ -389,7 +400,14 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 			}
 			if proofMethods[sel.Sel.Name] {
 				readOnly := sel.Sel.Name == "Visible" || sel.Sel.Name == "VisibleUnder" || isReadScope(sel.X)
-				for _, a := range x.Args {
+				args := x.Args
+				if strings.HasSuffix(sel.Sel.Name, "Context") {
+					if len(args) < 2 {
+						return true
+					}
+					args = args[1:2]
+				}
+				for _, a := range args {
 					if table, ok := stringArg(a); ok {
 						if readOnly {
 							readNamed[table] = true
