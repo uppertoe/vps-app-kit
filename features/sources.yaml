@@ -14,11 +14,11 @@ components:
     repo: vps-base-template
     github: uppertoe/vps-base-template
     ci_workflow: ci.yml
-    ref: b4e848fad3c1d25bc03d05ee8732f36820010feb
+    ref: 55b58661f03fd92c0b1b99015703e0072ece76bc
     manifest: capabilities.yaml
   - name: Label
     repo: vps-site-brands
     github: uppertoe/vps-site-brands
     ci_workflow: ci.yml
-    ref: e5687fc00b7a02f9a2ec5df58725333ef58aed71
+    ref: 8a559e80c6bc75086d9e254504d2efb6cfb2b786
     manifest: capabilities.yaml

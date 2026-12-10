@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 permissions: {}
 
@@ -70,8 +71,18 @@ jobs:
           set -euo pipefail
           go run ./cmd/kitregister check -dir . ${BASE_SHA:+-base "$BASE_SHA"}
           if [ -n "${BASE_SHA:-}" ]; then
-            printf '%s\n' "$PR_BODY" | go run ./cmd/kitregister impact -dir . -base "$BASE_SHA"
+            printf '%s\n' "$PR_BODY" | go run ./cmd/kitregister impact -dir . -base "$BASE_SHA" -sources features/sources.yaml -public-proposal
           fi
+      # This is part of the same always-running test job: a failed or missing
+      # manifest cannot leave another successful source-check job behind.
+      - name: External register source pins are reproducible and consistent
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          go run ./scripts/prepare-register-sources -dir . -out "$work/checkouts"
+          go run ./cmd/kitregister pin -dir . -sources features/sources.yaml -checkouts "$work/checkouts" -out "$work/sources.lock.yaml"
+          go run ./cmd/kitregister check -dir . -sources "$work/sources.lock.yaml" -checkouts "$work/checkouts"
       - name: Fuzz the identity parser briefly
         run: go test -run '^$' -fuzz FuzzFromRequest -fuzztime 30s ./gateway/
       - name: Fuzz the signed identity verifier briefly

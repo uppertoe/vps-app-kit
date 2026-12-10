@@ -1,15 +1,60 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
   "minimumReleaseAge": "3 days",
-  "postUpdateOptions": ["gomodTidy"],
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
   "customManagers": [
     {
       "description": "The images kitgate tests against, pinned by digest in Go constants.",
       "customType": "regex",
-      "managerFilePatterns": ["/^cmd/kitgate/main\\.go$/"],
-      "matchStrings": ["\"(?<depName>[a-z0-9./-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})\""],
+      "managerFilePatterns": [
+        "/^cmd/kitgate/main\\.go$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>[a-z0-9./-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})\""
+      ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Full commit pins for external register sources follow the remote default branch (HEAD).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^features/sources\\.yaml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\r?\\n)    github: (?<depName>[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)\\r?\\n    ci_workflow: [^\\r\\n]+\\r?\\n    ref: (?<currentDigest>[a-f0-9]{40})\\r?\\n"
+      ],
+      "datasourceTemplate": "git-refs",
+      "packageNameTemplate": "https://github.com/{{{depName}}}",
+      "versioningTemplate": "git"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Register source digests merge only after ordinary CI, including their temporary lock and manifest check, passes.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        "features/sources.yaml"
+      ],
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "ignoreTests": false,
+      "rebaseWhen": "behind-base-branch"
     }
   ]
 }

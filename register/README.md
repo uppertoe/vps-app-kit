@@ -1,5 +1,7 @@
 # Finding what already exists
 
+When asked for a feature, run `kitregister intake` first.
+
 `kitregister` reads a repository's capability manifest and committed evidence.
 It searches capabilities and design records, derives their status, and checks
 that the manifest agrees with the repository. The [accepted design](../design-docs/decisions/derived-feature-register.md)
@@ -71,8 +73,10 @@ also does not accept a proposal or authorise any implementation or deployment.
 Keep the lock beside the run's evidence. The committed catalogue deliberately
 uses HEAD for Circuit itself: its own eventual commit ID cannot be written into
 that same commit. A run lock freezes that self reference without making the
-catalogue stop following its own changes. Updating an external catalogue default
-is a separate reviewed change; pin does not perform it implicitly.
+catalogue stop following its own changes. Renovate proposes external catalogue
+updates from each repository's default branch. Circuit's CI resolves them into a
+temporary lock and checks the manifests before the narrow digest rule may
+automerge. `pin` itself still does not update a default or fetch objects.
 
 A source lock alone does not freeze every input to derived status. Keep the tool
 version, source Git objects, release-tag refs, optional GitHub snapshot and any
@@ -86,12 +90,8 @@ observations through `gh` into a snapshot. It does not update source pins. Searc
 and generation continue to use their supplied Git objects and optional snapshot;
 they do not invoke pin or refresh automatically.
 
-## Intake remains separate
+## Search coverage
 
 A search that finds nothing is not proof that a feature is absent. The selected
 commits do not include an unmerged proposal unless its branch/ref was explicitly
 included. Read relevant existing proposals before writing another one.
-
-This command freezes source inputs only. It does not capture a conversational
-request, create an intake receipt, impose a new PR gate or change the charter's
-approval rules. A separate bounded intake trial is under consideration.

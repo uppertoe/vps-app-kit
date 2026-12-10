@@ -190,7 +190,7 @@ func TestPinPublicationHasOneWinnerAndCompleteBytes(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, s := range []string{strings.Repeat("a", 4096), strings.Repeat("b", 8192)} {
 		wg.Add(1)
-		go func(s string) { defer wg.Done(); <-start; results <- writeNewPin(out, []byte(s)) }(s)
+		go func(s string) { defer wg.Done(); <-start; results <- writeNewFile(out, []byte(s)) }(s)
 	}
 	close(start)
 	wg.Wait()

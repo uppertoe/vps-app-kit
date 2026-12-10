@@ -71,6 +71,46 @@ The decision column reads a decision record and never writes one. A superseded r
 
 `kitregister refresh` uses `gh` to collect pull request and CI state in a JSON snapshot. It reports unavailable observations, and keeps the previous snapshot if every fetch fails. With Git alone, the tool can infer a pull request's merge from a matching commit subject. The register is built on demand, and is not committed, because a committed copy would change with every commit.
 
+## Keeping external source pins current
+
+On 11 December 2026 the owner approved automatic updates of the combined
+catalogue's external source pins. Renovate's regex manager reads each external
+repository and its full commit SHA from `features/sources.yaml`. Its `git-refs`
+datasource follows that repository's remote `HEAD`, the default branch, and
+proposes the new digest. Circuit's self reference stays `HEAD`; the per-run lock
+resolves it to the actual Circuit commit. A default-branch commit is source
+availability, not a release or deployment claim.
+
+The proposed source SHA is validated inside Circuit's ordinary CI test job.
+A small preparation script reads the existing sources schema, verifies that
+Renovate matches every external row and no self row, and clones their public
+Git objects into a temporary directory without checking out or running their
+code. The unchanged `kitregister pin` writes a new temporary lock and
+`kitregister check` reconciles the pinned manifests. Missing objects, malformed
+manifests or reconciliation errors fail the job. Existing warnings remain
+visible and keep their existing non-failing meaning. The workflow removes its
+temporary checkouts and lock after either result; neither is committed.
+
+Only digest updates in this catalogue opt into Renovate's PR automerge. Renovate
+waits for CI itself (`platformAutomerge: false`, `ignoreTests: false`) and rebases
+behind main. It does not delegate an early merge to the platform. A failing or
+pending check leaves the PR open. The digest datasource has no release date,
+so the catalogue rule has no release-age delay. All other dependency policies
+remain unchanged. There is no new privileged merge workflow.
+
+This makes source refresh mechanical while preserving reproducible runs.
+Retain the lock, Git objects and tag refs, tool version and any external
+snapshot when reproducing derived status. A changed tag can still change
+availability, even when source pins stay fixed. The preparation script does
+not change `pin`'s offline contract or grant the external repositories any
+execution authority.
+
+Local fixtures cover a valid advancing manifest, a new reference to missing
+code, an invalid manifest schema, unmatched catalogue rows and a failed fetch.
+They also compare repeated SHA-only locks. These tests establish the configured
+mechanism; a real Renovate-created PR and its successful or refused merge must
+be observed separately before claiming the unattended update cycle works.
+
 ## Declaring feature impact in a pull request
 
 Most changes need nothing. `kitregister impact` compares the committed trees. When a change introduces a unit under a capability root, add or extend its manifest entry. If the unit is a helper or another part with no capability of its own, record that in `not_capabilities` or write a line such as `Feature impact: none, a shared helper`. A routine change to an existing unit needs no declaration. An optional declaration such as `Feature impact: adds rota.shift-swaps` must name an actual manifest entry, and an `adds` entry must be new.
