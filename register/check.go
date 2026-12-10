@@ -3,7 +3,6 @@ package register
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -74,23 +73,28 @@ func jaccard(a, b []string) float64 {
 }
 
 // BaseIDs reads the ids a manifest held at a base ref, for the removal check.
-func BaseIDs(c *Component, base string) map[string]bool {
-	if base == "" || c.Repo == nil || strings.HasPrefix(c.Source.Manifest, "staged:") {
-		return nil
+func BaseIDs(c *Component, base string) (map[string]bool, error) {
+	if base == "" || c.Repo == nil {
+		return nil, nil
 	}
-	text, err := git(c.Repo.Path, "show", base+":"+c.Source.Manifest)
+	repo, err := OpenRepo(c.Repo.Name, c.Repo.Path, base)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	m, err := ParseManifest(text)
+	if !repo.Exists(c.Source.Manifest) {
+		return nil, nil
+	}
+	m, err := readManifest(repo, c.Source.Manifest)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	ids := map[string]bool{}
+	ids := capabilityIDs(m)
 	for _, cp := range m.Capabilities {
-		ids[cp.ID] = true
+		for _, oldID := range cp.RenamedFrom {
+			ids[oldID] = true
+		}
 	}
-	return ids
+	return ids, nil
 }
 
 // Check reconciles a component's manifest with the repository, using only
@@ -102,7 +106,11 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 		f = append(f, Finding{sev, rule, cap, fmt.Sprintf(msg, a...)})
 	}
 	if c.Repo == nil || c.Manifest == nil {
-		add("warning", "unknown-source", "", "%s was not read: %s", c.Source.Name, c.Why)
+		severity := "warning"
+		if c.Source.Self {
+			severity = "error"
+		}
+		add(severity, "unknown-source", "", "%s was not read: %s", c.Source.Name, c.Why)
 		return f
 	}
 	repo, m := c.Repo, c.Manifest
@@ -112,14 +120,19 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 		rx   *regexp.Regexp
 	}
 	if m.RetiredTerms != "" {
-		if text, ok := repo.Read(m.RetiredTerms); ok {
+		text, ok := repo.Read(m.RetiredTerms)
+		if !ok {
+			add("error", "retired-terms-input", "", "%s cannot be read", m.RetiredTerms)
+		} else {
 			var d struct {
 				Terms []struct {
 					Term  string   `json:"term"`
 					Paths []string `json:"paths"`
 				} `json:"terms"`
 			}
-			if json.Unmarshal([]byte(text), &d) == nil {
+			if err := json.Unmarshal([]byte(text), &d); err != nil || d.Terms == nil {
+				add("error", "retired-terms-input", "", "%s must contain a JSON terms list", m.RetiredTerms)
+			} else {
 				for _, t := range d.Terms {
 					for _, p := range t.Paths {
 						if p == "**" {
@@ -135,24 +148,32 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 	}
 	assurance := map[string]bool{}
 	if m.AssuranceMap != "" {
-		if text, ok := repo.Read(m.AssuranceMap); ok {
+		text, ok := repo.Read(m.AssuranceMap)
+		if !ok {
+			add("error", "assurance-input", "", "%s cannot be read", m.AssuranceMap)
+		} else {
 			var d struct {
 				Components []struct {
 					Name string `yaml:"name"`
 				} `yaml:"components"`
 			}
-			if yaml.Unmarshal([]byte(text), &d) == nil {
+			if err := yaml.Unmarshal([]byte(text), &d); err != nil || d.Components == nil {
+				add("error", "assurance-input", "", "%s must contain a YAML components list", m.AssuranceMap)
+			} else {
 				for _, x := range d.Components {
 					assurance[x.Name] = true
 				}
 			}
 		}
 	}
-	seen := map[string]Cap{}
-	ids := map[string]bool{}
-	for _, cp := range m.Capabilities {
-		ids[cp.ID] = true
+	for _, excluded := range m.NotCapabilities {
+		if !repositoryPath(excluded.Path) || strings.TrimSpace(excluded.Reason) == "" {
+			add("error", "exclusion", "", "each not_capabilities entry needs a repository-relative path and a reason")
+		}
 	}
+	seen := map[string]Cap{}
+	ids := capabilityIDs(m)
+	renamed := map[string]bool{}
 	for _, cp := range m.Capabilities {
 		id := cp.ID
 		for _, req := range []struct{ name, v string }{{"id", cp.ID}, {"name", cp.Name}, {"kind", cp.Kind}, {"summary", cp.Summary}} {
@@ -171,6 +192,12 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 			add("error", "id-duplicate", id, "the id appears twice")
 		}
 		seen[id] = cp
+		for _, oldID := range cp.RenamedFrom {
+			if !idRE.MatchString(oldID) || !strings.HasPrefix(oldID, c.Slug()+".") || ids[oldID] || renamed[oldID] {
+				add("error", "id-alias", id, "renamed_from id %s must be valid and used only once", oldID)
+			}
+			renamed[oldID] = true
+		}
 		if !kinds[cp.Kind] {
 			add("error", "schema", id, "kind is capability, feature or control")
 		}
@@ -182,10 +209,18 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 				add("error", "retired-term", id, "'%s' is a retired term", t.term)
 			}
 		}
+		retirementDecision := []string{}
+		if cp.Retired != nil {
+			if strings.TrimSpace(cp.Retired.Reason) == "" || cp.Retired.Decision == "" {
+				add("error", "retirement", id, "a retired capability must carry a reason and a decision")
+			} else {
+				retirementDecision = append(retirementDecision, cp.Retired.Decision)
+			}
+		}
 		fields := []struct {
 			name string
 			refs []string
-		}{{"code", cp.Code}, {"tests", cp.Tests}, {"docs", cp.Docs}, {"decision", cp.Decision}, {"proposal", cp.Proposal}}
+		}{{"code", cp.Code}, {"tests", cp.Tests}, {"docs", cp.Docs}, {"decision", cp.Decision}, {"decision", retirementDecision}, {"proposal", cp.Proposal}}
 		for _, fl := range fields {
 			for _, ref := range fl.refs {
 				r, p, rn := resolve(ref, repo, repos)
@@ -225,16 +260,17 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 		}
 		for _, ref := range cp.DeliveredBy {
 			mm := prRef.FindStringSubmatch(ref)
-			if mm == nil || (mm[1] == repo.Name && !repo.MergedPRs()[atoi(mm[2])]) {
+			if mm == nil || mm[1] != repo.Name || (!repo.shallow && !repo.MergedPRs()[atoi(mm[2])]) {
 				add("error", "delivered-by-unknown", id, "%s is not a pull request merged into %s at the pinned commit", ref, repo.Name)
 			}
 		}
-		if len(cp.Code) == 0 && len(cp.Decision) == 0 && len(cp.Proposal) == 0 && len(cp.PRs) == 0 {
+		if len(cp.Code) == 0 && len(cp.Decision) == 0 && len(cp.Proposal) == 0 && len(cp.PRs) == 0 && cp.Retired == nil {
 			add("error", "empty-entry", id, "an entry with no code, decision, proposal or pull request describes nothing")
 		}
 		present := 0
-		for _, p := range cp.Code {
-			if repo.Exists(p) {
+		for _, ref := range cp.Code {
+			r, p, _ := resolve(ref, repo, repos)
+			if r == nil || r.Exists(p) {
 				present++
 			}
 		}
@@ -244,9 +280,10 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 		if cp.Kind == "capability" && len(cp.Tests) == 0 && cp.Retired == nil {
 			add("warning", "no-test", id, "a capability declares no test")
 		}
-		for _, t := range cp.Tests {
-			if repo.Exists(t) && !TestWired(repo, t) {
-				add("warning", "test-not-in-ci", id, "%s is not referenced by any workflow", t)
+		for _, ref := range cp.Tests {
+			r, p, _ := resolve(ref, repo, repos)
+			if r != nil && r.Exists(p) && !TestWired(r, p) {
+				add("warning", "test-not-in-ci", id, "%s is not referenced by any workflow", ref)
 			}
 		}
 		if cp.Parent != "" && !ids[cp.Parent] {
@@ -267,7 +304,7 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 	sort.Strings(tk)
 	for _, t := range tk {
 		if len(users[t]) > 4 {
-			add("warning", "shared-test", users[t][0], "%s is the only evidence for %d capabilities, which is weak", t, len(users[t]))
+			add("warning", "shared-test", users[t][0], "%s is cited by %d capabilities; check that it covers each claim", t, len(users[t]))
 		}
 	}
 	for i, a := range m.Capabilities {
@@ -307,12 +344,6 @@ func Check(c *Component, all []*Component, snap *Snapshot, baseIDs map[string]bo
 		}
 	}
 	if baseIDs != nil {
-		renamed := map[string]bool{}
-		for _, cp := range m.Capabilities {
-			for _, r := range cp.RenamedFrom {
-				renamed[r] = true
-			}
-		}
 		var gone []string
 		for id := range baseIDs {
 			if !ids[id] && !renamed[id] {
@@ -332,5 +363,3 @@ func atoi(s string) int {
 	fmt.Sscanf(s, "%d", &n)
 	return n
 }
-
-var _ = os.Stdout

@@ -1,6 +1,6 @@
 # Circuit's capability manifest. Author a capability here once, beside the code
 # it describes; kitregister derives every status from the repository, and
-# design-docs/proposals/derived-feature-register.md explains the schema. A
+# design-docs/decisions/derived-feature-register.md explains the schema. A
 # status is never written in this file.
 schema: 1
 component: Circuit
@@ -17,7 +17,7 @@ not_capabilities:
   - path: scripts
     reason: Holds the estate-names check, listed as a control below.
   - path: features
-    reason: The register's own sources file and the staged Machine manifest.
+    reason: The register's sources file for Backbar components.
   - path: internal/deprecated
     reason: The tests that keep the deprecated aliases working, covered by circuit.team-rename-aliases.
   - path: internal/c1reviewer
@@ -345,6 +345,19 @@ capabilities:
       - serve/shutdown_test.go
       - wallclock/wallclock_test.go
 
+  - id: circuit.offline-test-data
+    name: Synthetic data for offline testing
+    kind: capability
+    summary: An app can seed repeatable synthetic data for performance tests, using offline team identities for team-owned records.
+    aka: [seed, seeder, test data, offline seeding, kitseed]
+    code:
+      - seed
+    tests:
+      - seed/as_on_test.go
+      - seed/as_test.go
+      - seed/contract_test.go
+      - serve/buildtags_test.go
+
   - id: circuit.feature-register
     name: Derived feature register
     kind: capability
@@ -356,7 +369,7 @@ capabilities:
     tests:
       - register/register_test.go
       - cmd/kitregister/main_test.go
-    proposal: [design-docs/proposals/derived-feature-register.md]
+    decision: [design-docs/decisions/derived-feature-register.md]
 
   - id: circuit.estate-names-check
     name: Estate-names CI check

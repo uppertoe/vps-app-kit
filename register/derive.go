@@ -2,6 +2,7 @@ package register
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"regexp"
@@ -28,15 +29,22 @@ type CIState struct {
 	HeadSHA    string `json:"headSha"`
 }
 
-func LoadSnapshot(file string) *Snapshot {
-	s := &Snapshot{PRs: map[string]PRState{}, CI: map[string]CIState{}}
+func LoadSnapshot(file string) (*Snapshot, error) {
+	s := &Snapshot{}
 	if file == "" {
-		return s
+		return s, nil
 	}
-	if b, err := os.ReadFile(file); err == nil {
-		_ = json.Unmarshal(b, s)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
 	}
-	return s
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("snapshot %s: %w", file, err)
+	}
+	if s == nil {
+		return nil, fmt.Errorf("snapshot %s must be a JSON object", file)
+	}
+	return s, nil
 }
 
 // Status is everything derived about one capability.
@@ -49,7 +57,7 @@ type Status struct {
 	Deployed       string
 	LastChanged    string
 	PRs            map[string]string
-	availCommit    string
+	availability   []string
 }
 
 // PRStateOf is merged, open, closed or unknown.
@@ -58,42 +66,107 @@ func PRStateOf(ref string, repos map[string]*Repo, snap *Snapshot) string {
 	if m == nil {
 		return "unknown"
 	}
-	if s, ok := snap.PRs[ref]; ok {
-		if s.Merged {
-			return "merged"
-		}
-		return strings.ToLower(s.State)
-	}
 	n, _ := strconv.Atoi(m[2])
 	if r := repos[m[1]]; r != nil && r.MergedPRs()[n] {
 		return "merged"
+	}
+	if snap != nil {
+		if s, ok := snap.PRs[ref]; ok {
+			switch strings.ToLower(s.State) {
+			case "merged":
+				return "merged"
+			case "closed", "open":
+				if !s.Merged {
+					return strings.ToLower(s.State)
+				}
+			}
+			if s.Merged {
+				return "merged"
+			}
+		}
 	}
 	return "unknown"
 }
 
 var globRE = regexp.MustCompile(`[\w./-]*test[\w./-]*\*[\w./-]*`)
 
-// TestWired reports whether a workflow refers to the test. A Go test counts
-// when a workflow runs go test or calls the reusable app-ci workflow, and a
-// shell glob in a workflow counts when it matches the path.
+// TestWired infers wiring from workflow run steps or a known reusable app
+// workflow. It cannot prove that a step executes or that a test passes.
 func TestWired(r *Repo, test string) bool {
-	flows := r.Workflows()
-	globs := globRE.FindAllString(flows, -1)
+	r.readWorkflows()
 	for _, p := range r.FilesUnder(test) {
-		if strings.Contains(flows, p) || strings.Contains(flows, path.Base(p)) {
+		if strings.HasSuffix(p, "_test.go") && r.reusesAppCI {
 			return true
 		}
-		if strings.HasSuffix(p, "_test.go") && (strings.Contains(flows, "go test") || strings.Contains(flows, "app-ci.yml")) {
+		for _, run := range r.workflowRuns {
+			for _, line := range strings.Split(strings.ReplaceAll(run.Run, "\\\n", " "), "\n") {
+				if testInCommand(p, run.Dir, line) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func testInCommand(test, dir, line string) bool {
+	args := strings.Fields(line)
+	if len(args) == 0 || strings.HasPrefix(args[0], "#") || args[0] == "echo" || args[0] == "printf" {
+		return false
+	}
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "#") {
+			args = args[:i]
+			break
+		}
+		if path.Join(dir, strings.Trim(arg, "'\";")) == test {
 			return true
 		}
-		if strings.HasPrefix(p, "molecule/") && strings.Contains(flows, "molecule") {
+	}
+	for _, glob := range globRE.FindAllString(strings.Join(args, " "), -1) {
+		if ok, _ := path.Match(path.Join(dir, glob), test); ok {
 			return true
 		}
-		for _, g := range globs {
-			if ok, _ := path.Match(g, p); ok {
+	}
+	if len(args) < 2 || args[1] != "test" {
+		return false
+	}
+	switch args[0] {
+	case "go":
+		if !strings.HasSuffix(test, "_test.go") {
+			return false
+		}
+		pkg := path.Dir(test)
+		var packages []string
+		for _, arg := range args[2:] {
+			if arg == "-run" || strings.HasPrefix(arg, "-run=") || arg == "-skip" || strings.HasPrefix(arg, "-skip=") || arg == "-fuzz" || strings.HasPrefix(arg, "-fuzz=") {
+				return false
+			}
+			if arg == "." || strings.HasPrefix(arg, "./") {
+				packages = append(packages, path.Join(dir, arg))
+			}
+		}
+		if len(packages) == 0 {
+			return pkg == path.Clean(dir)
+		}
+		for _, target := range packages {
+			if strings.HasSuffix(target, "/...") || target == "..." {
+				root := strings.TrimSuffix(target, "...")
+				if root == "" || strings.HasPrefix(pkg+"/", root) {
+					return true
+				}
+			} else if target == pkg {
 				return true
 			}
 		}
+	case "molecule":
+		scenario := "default"
+		for i := 2; i < len(args)-1; i++ {
+			if args[i] == "-s" || args[i] == "--scenario-name" {
+				scenario = args[i+1]
+			}
+		}
+		return strings.HasPrefix(test, path.Join(dir, "molecule", scenario)+"/")
 	}
 	return false
 }
@@ -111,6 +184,8 @@ func Derive(c *Component, all []*Component, snap *Snapshot, deployed map[string]
 	repo := c.Repo
 	hist := repo.History()
 	out := map[string]*Status{}
+	tag := deployed[c.Source.Name]
+	deployment := repo.openTag(tag)
 	for _, cap := range c.Manifest.Capabilities {
 		if only != nil && !only[cap.ID] {
 			continue
@@ -165,21 +240,26 @@ func Derive(c *Component, all []*Component, snap *Snapshot, deployed map[string]
 			open = open || st == "open"
 		}
 		// implementation
-		var found []string
-		for _, p := range cap.Code {
-			if repo.Exists(p) {
-				found = append(found, p)
+		present, unread := 0, 0
+		for _, ref := range cap.Code {
+			r, p, _ := resolve(ref, repo, repos)
+			if r == nil {
+				unread++
+			} else if r.Exists(p) {
+				present++
 			}
 		}
 		switch {
-		case len(cap.Code) > 0 && len(found) == len(cap.Code):
+		case cap.Retired != nil:
+			s.Implementation = "retired"
+		case unread > 0:
+			s.Implementation = "unknown"
+		case len(cap.Code) > 0 && present == len(cap.Code):
 			s.Implementation = "present"
-		case len(found) > 0:
+		case present > 0:
 			s.Implementation = "partial"
 		case open:
 			s.Implementation = "in flight"
-		case cap.Retired != nil:
-			s.Implementation = "retired"
 		default:
 			s.Implementation = "absent"
 		}
@@ -188,13 +268,18 @@ func Derive(c *Component, all []*Component, snap *Snapshot, deployed map[string]
 		case len(cap.Tests) == 0:
 			s.Verification = "none declared"
 		default:
-			all, some, missing := true, false, false
-			for _, t := range cap.Tests {
-				if !repo.Exists(t) {
+			all, some, missing, unknown := true, false, false, false
+			for _, ref := range cap.Tests {
+				r, t, _ := resolve(ref, repo, repos)
+				if r == nil {
+					unknown = true
+					continue
+				}
+				if !r.Exists(t) {
 					missing = true
 					continue
 				}
-				if TestWired(repo, t) {
+				if TestWired(r, t) {
 					some = true
 				} else {
 					all = false
@@ -203,12 +288,14 @@ func Derive(c *Component, all []*Component, snap *Snapshot, deployed map[string]
 			switch {
 			case missing:
 				s.Verification = "missing"
+			case unknown:
+				s.Verification = "unknown"
 			case all:
 				s.Verification = "wired in CI"
 			case some:
 				s.Verification = "partly wired"
 			default:
-				s.Verification = "exists, not in CI"
+				s.Verification = "exists, CI wiring not detected"
 			}
 		}
 		// freshness and release
@@ -216,70 +303,102 @@ func Derive(c *Component, all []*Component, snap *Snapshot, deployed map[string]
 		for _, p := range append(append([]string{}, cap.Code...), cap.Tests...) {
 			evidence = append(evidence, repo.FilesUnder(p)...)
 		}
-		var lastest stamp
+		var latest stamp
 		for _, f := range evidence {
-			if h, ok := hist.last[f]; ok && h.Date > lastest.Date {
-				lastest = h
+			if h, ok := hist.last[f]; ok && (latest.SHA == "" || h.Time > latest.Time) {
+				latest = h
 			}
 		}
-		if len(lastest.Date) >= 10 {
-			s.LastChanged = lastest.Date[:10]
+		if len(latest.Date) >= 10 {
+			s.LastChanged = latest.Date[:10]
 		}
-		var first *stamp
-		for _, p := range cap.Code {
-			for _, f := range repo.FilesUnder(p) {
-				if h, ok := hist.first[f]; ok && (first == nil || h.Date < first.Date) {
-					h := h
-					first = &h
-				}
-			}
-		}
-		switch {
-		case s.Implementation == "absent" || s.Implementation == "in flight" || s.Implementation == "retired" || first == nil:
+		s.FirstRelease, s.LatestChange = "unknown", "unknown"
+		switch s.Implementation {
+		case "absent", "in flight", "retired":
 			s.FirstRelease, s.LatestChange = "not in a release", "n/a"
-		default:
-			commit := first.SHA
-			var del []string
-			for _, ref := range cap.DeliveredBy {
-				if m := prRef.FindStringSubmatch(ref); m != nil && m[1] == repo.Name {
-					n, _ := strconv.Atoi(m[2])
-					if mc := repo.MergeCommit(n); mc != "" {
-						del = append(del, mc)
-					}
-				}
+		case "present":
+			if repo.shallow {
+				break
 			}
-			if len(del) == len(cap.DeliveredBy) && len(del) > 0 {
-				commit = del[0]
-				for _, d := range del[1:] {
-					if repo.CommitDate(d) < repo.CommitDate(commit) {
-						commit = d
-					}
-				}
+			s.availability = releaseCommits(repo, cap)
+			if len(s.availability) > 0 {
+				s.FirstRelease = orStr(repo.firstTag(s.availability, cap.Code), "unreleased")
 			}
-			s.FirstRelease = orStr(repo.FirstTag(commit), "unreleased")
-			s.availCommit = commit
-			s.LatestChange = "unknown"
-			if lastest.SHA != "" {
-				s.LatestChange = orStr(repo.FirstTag(lastest.SHA), "unreleased")
+			if latest.SHA != "" {
+				s.LatestChange = orStr(repo.FirstTag(latest.SHA), "unreleased")
 			}
 		}
+
 		// deployment
-		tag := deployed[c.Source.Name]
-		switch {
-		case s.FirstRelease == "not in a release" || s.FirstRelease == "unreleased":
-			s.Deployed = "unknown"
-			if tag != "" {
-				s.Deployed = "no"
+		s.Deployed = "unknown"
+		if deployment != nil && len(cap.Code) > 0 && localReferences(cap.Code) {
+			switch {
+			case !allPathsExist(deployment, cap.Code):
+				s.Deployed = "no, not in " + tag
+			case len(s.availability) > 0 && !repo.shallow:
+				if repo.tagContains(tag, s.availability) {
+					s.Deployed = "yes, as of " + tag
+				} else {
+					s.Deployed = "no, not in " + tag
+				}
 			}
-		case tag == "":
-			s.Deployed = "unknown"
-		case repo.TagReached(tag, s.availCommit):
-			s.Deployed = "yes, as of " + tag
-		default:
-			s.Deployed = "no, not in " + tag
 		}
 	}
 	return out
+}
+
+func localReferences(refs []string) bool {
+	for _, ref := range refs {
+		if repoRef.MatchString(ref) {
+			return false
+		}
+	}
+	return true
+}
+
+func allPathsExist(repo *Repo, paths []string) bool {
+	for _, p := range paths {
+		if !repo.Exists(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// releaseCommits returns the commits a release must contain. For a directory
+// reference, use the first file in its observed history. An explicit delivery
+// reference is stronger evidence for behavior added to older paths.
+func releaseCommits(repo *Repo, cap Cap) []string {
+	var commits []string
+	for _, ref := range cap.DeliveredBy {
+		m := prRef.FindStringSubmatch(ref)
+		if m == nil || m[1] != repo.Name {
+			return nil
+		}
+		n, _ := strconv.Atoi(m[2])
+		commit := repo.MergeCommit(n)
+		if commit == "" {
+			return nil
+		}
+		commits = append(commits, commit)
+	}
+	if len(commits) > 0 {
+		return commits
+	}
+	hist := repo.History()
+	for _, p := range cap.Code {
+		var first stamp
+		for _, f := range repo.FilesUnder(p) {
+			if h, ok := hist.first[f]; ok && (first.SHA == "" || h.Time < first.Time) {
+				first = h
+			}
+		}
+		if first.SHA == "" {
+			return nil
+		}
+		commits = append(commits, first.SHA)
+	}
+	return commits
 }
 
 func orStr(a, b string) string {

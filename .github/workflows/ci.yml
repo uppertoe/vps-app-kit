@@ -61,7 +61,7 @@ jobs:
       # path, decision and test it names exists, and nothing it lists has
       # been removed without being retired. A pull request that adds a unit
       # under a capability root must claim it in the manifest or say
-      # "Feature impact: none". See design-docs/proposals/derived-feature-register.md.
+      # "Feature impact: none". See design-docs/decisions/derived-feature-register.md.
       - name: Capability manifest is consistent with the repository
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

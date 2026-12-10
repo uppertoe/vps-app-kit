@@ -8,22 +8,30 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Repo is one repository read at one commit. Nothing is read from the
 // working tree, so the same commit always gives the same answer.
 type Repo struct {
 	Name, Path, SHA, Date string
+	shallow               bool
 	files                 map[string]bool
 	dirs                  map[string]bool
 	hist                  *history
 	subjects              map[int]bool
-	flows                 string
+	workflowRuns          []workflowRun
+	reusesAppCI           bool
 	flowsRead             bool
 	tags                  map[string]string
+	tagTrees              map[string]*Repo
 }
 
-type stamp struct{ SHA, Date string }
+type stamp struct {
+	SHA, Date string
+	Time      int64
+}
 
 type history struct{ first, last map[string]stamp }
 
@@ -41,18 +49,23 @@ func git(path string, args ...string) (string, error) {
 
 // OpenRepo reads the tree at ref.
 func OpenRepo(name, path, ref string) (*Repo, error) {
-	sha, err := git(path, "rev-parse", "--verify", ref+"^{commit}")
+	sha, err := git(path, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return nil, err
 	}
-	r := &Repo{Name: name, Path: path, SHA: strings.TrimSpace(sha), files: map[string]bool{}, dirs: map[string]bool{}, tags: map[string]string{}}
+	r := &Repo{Name: name, Path: path, SHA: strings.TrimSpace(sha), files: map[string]bool{}, dirs: map[string]bool{}, tags: map[string]string{}, tagTrees: map[string]*Repo{}}
+	shallow, err := git(path, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return nil, err
+	}
+	r.shallow = strings.TrimSpace(shallow) == "true"
 	d, _ := git(path, "show", "-s", "--format=%cI", r.SHA)
 	r.Date = strings.TrimSpace(d)
-	list, err := git(path, "ls-tree", "-r", "--name-only", r.SHA)
+	list, err := git(path, "ls-tree", "-rz", "--name-only", r.SHA)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range strings.Split(strings.TrimSpace(list), "\n") {
+	for _, f := range strings.Split(strings.TrimSuffix(list, "\x00"), "\x00") {
 		if f == "" {
 			continue
 		}
@@ -100,12 +113,22 @@ func (r *Repo) Read(p string) (string, bool) {
 // ReadMany reads many files with one git process.
 func (r *Repo) ReadMany(paths []string) map[string]string {
 	out := map[string]string{}
-	if len(paths) == 0 {
+	var batch []string
+	for _, p := range paths {
+		if strings.ContainsRune(p, '\n') {
+			if text, ok := r.Read(p); ok {
+				out[p] = text
+			}
+			continue
+		}
+		batch = append(batch, p)
+	}
+	if len(batch) == 0 {
 		return out
 	}
 	cmd := exec.Command("git", "-C", r.Path, "cat-file", "--batch")
 	var in strings.Builder
-	for _, p := range paths {
+	for _, p := range batch {
 		in.WriteString(r.SHA + ":" + p + "\n")
 	}
 	cmd.Stdin = strings.NewReader(in.String())
@@ -114,18 +137,22 @@ func (r *Repo) ReadMany(paths []string) map[string]string {
 		return out
 	}
 	i := 0
-	for _, p := range paths {
+	for _, p := range batch {
 		j := bytes.IndexByte(data[i:], '\n')
 		if j < 0 {
 			break
 		}
 		head := strings.Fields(string(data[i : i+j]))
-		if len(head) == 3 {
-			size, _ := strconv.Atoi(head[2])
-			out[p] = string(data[i+j+1 : i+j+1+size])
-			i += j + 1 + size + 1
-		} else {
-			i += j + 1
+		i += j + 1
+		if len(head) >= 3 && head[len(head)-1] != "missing" {
+			size, err := strconv.Atoi(head[len(head)-1])
+			if err != nil || size < 0 || size >= len(data)-i {
+				break
+			}
+			if head[len(head)-2] == "blob" {
+				out[p] = string(data[i : i+size])
+			}
+			i += size + 1
 		}
 	}
 	return out
@@ -136,89 +163,158 @@ func (r *Repo) History() *history {
 		return r.hist
 	}
 	h := &history{first: map[string]stamp{}, last: map[string]stamp{}}
-	out, _ := git(r.Path, "log", r.SHA, "--no-renames", "--name-status", "--format=@@C@@%H %cI")
+	r.hist = h
+	if r.shallow {
+		return h
+	}
+	out, err := git(r.Path, "log", r.SHA, "--no-renames", "--name-status", "-z", "--format=%x00%H %ct %cs")
+	if err != nil {
+		return h
+	}
+	parts := strings.Split(out, "\x00")
 	var cur stamp
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "@@C@@") {
-			f := strings.SplitN(line[5:], " ", 2)
-			cur = stamp{f[0], f[1]}
-		} else if line != "" {
-			st, p, _ := strings.Cut(line, "\t")
-			if _, ok := h.last[p]; !ok {
-				h.last[p] = cur
+	for i := 0; i+1 < len(parts); i += 2 {
+		status, data := strings.TrimSpace(parts[i]), parts[i+1]
+		if status == "" {
+			header := strings.Fields(data)
+			if len(header) != 3 {
+				break
 			}
-			if st == "A" {
-				h.first[p] = cur
-			}
+			timestamp, _ := strconv.ParseInt(header[1], 10, 64)
+			cur = stamp{SHA: header[0], Date: header[2], Time: timestamp}
+			continue
+		}
+		if _, ok := h.last[data]; !ok {
+			h.last[data] = cur
+		}
+		if status == "A" {
+			h.first[data] = cur
 		}
 	}
-	r.hist = h
 	return h
 }
 
-var prSubject = regexp.MustCompile(`\(#(\d+)\)`)
+var prSubject = regexp.MustCompile(`(?:\(#(\d+)\)$|^Merge pull request #(\d+) from )`)
 
 // MergedPRs lists the pull requests whose merge appears in a commit subject.
 func (r *Repo) MergedPRs() map[int]bool {
 	if r.subjects == nil {
 		r.subjects = map[int]bool{}
 		out, _ := git(r.Path, "log", r.SHA, "--format=%s")
-		for _, m := range prSubject.FindAllStringSubmatch(out, -1) {
-			n, _ := strconv.Atoi(m[1])
-			r.subjects[n] = true
+		for _, subject := range strings.Split(out, "\n") {
+			if m := prSubject.FindStringSubmatch(subject); m != nil {
+				n, _ := strconv.Atoi(m[1] + m[2])
+				r.subjects[n] = true
+			}
 		}
 	}
 	return r.subjects
 }
 
 func (r *Repo) MergeCommit(n int) string {
-	out, _ := git(r.Path, "log", r.SHA, "--grep", fmt.Sprintf(`(#%d)$`, n), "-1", "--format=%H")
-	return strings.TrimSpace(out)
-}
-
-func (r *Repo) CommitDate(c string) string {
-	out, _ := git(r.Path, "show", "-s", "--format=%cI", c)
-	return strings.TrimSpace(out)
+	out, _ := git(r.Path, "log", r.SHA, "--format=%H %s")
+	want := strconv.Itoa(n)
+	for _, line := range strings.Split(out, "\n") {
+		sha, subject, _ := strings.Cut(line, " ")
+		if m := prSubject.FindStringSubmatch(subject); m != nil && m[1]+m[2] == want {
+			return sha
+		}
+	}
+	return ""
 }
 
 // FirstTag is the earliest release tag reachable from the commit that contains c.
 func (r *Repo) FirstTag(c string) string {
-	if t, ok := r.tags[c]; ok {
+	return r.firstTag([]string{c}, nil)
+}
+
+func (r *Repo) firstTag(commits, paths []string) string {
+	key := strings.Join(commits, " ") + "\x00" + strings.Join(paths, "\x00")
+	if t, ok := r.tags[key]; ok {
 		return t
 	}
-	out, _ := git(r.Path, "tag", "--contains", c, "--merged", r.SHA, "--sort=creatordate")
-	t := ""
-	for _, x := range strings.Fields(out) {
-		if tagRE.MatchString(x) {
-			t = x
-			break
+	out, _ := git(r.Path, "tag", "--contains", commits[0], "--merged", r.SHA, "--sort=version:refname", "--sort=creatordate")
+	for _, tag := range strings.Fields(out) {
+		if !tagRE.MatchString(tag) || !r.tagContains(tag, commits[1:]) {
+			continue
 		}
-	}
-	r.tags[c] = t
-	return t
-}
-
-// TagReached reports whether commit c is an ancestor of the tag.
-func (r *Repo) TagReached(tag, c string) bool {
-	return exec.Command("git", "-C", r.Path, "merge-base", "--is-ancestor", c, tag+"^{commit}").Run() == nil
-}
-
-// Workflows returns the text of every GitHub workflow file.
-func (r *Repo) Workflows() string {
-	if !r.flowsRead {
-		var names []string
-		for f := range r.files {
-			if strings.HasPrefix(f, ".github/workflows/") && (strings.HasSuffix(f, ".yml") || strings.HasSuffix(f, ".yaml")) {
-				names = append(names, f)
+		if len(paths) > 0 {
+			tree := r.openTag(tag)
+			if tree == nil || !allPathsExist(tree, paths) {
+				continue
 			}
 		}
-		sort.Strings(names)
-		m := r.ReadMany(names)
-		var b strings.Builder
-		for _, n := range names {
-			b.WriteString(m[n] + "\n")
-		}
-		r.flows, r.flowsRead = b.String(), true
+		r.tags[key] = tag
+		return tag
 	}
-	return r.flows
+	r.tags[key] = ""
+	return ""
+}
+
+func (r *Repo) openTag(tag string) *Repo {
+	if tag == "" {
+		return nil
+	}
+	if tree, ok := r.tagTrees[tag]; ok {
+		return tree
+	}
+	tree, _ := OpenRepo(r.Name, r.Path, "refs/tags/"+tag)
+	r.tagTrees[tag] = tree
+	return tree
+}
+
+func (r *Repo) tagContains(tag string, commits []string) bool {
+	for _, commit := range commits {
+		if exec.Command("git", "-C", r.Path, "merge-base", "--is-ancestor", commit, "refs/tags/"+tag+"^{commit}").Run() != nil {
+			return false
+		}
+	}
+	return true
+}
+
+type workflowRun struct {
+	Run string
+	Dir string `yaml:"working-directory"`
+}
+
+type workflowDefaults struct {
+	Run workflowRun
+}
+
+func (r *Repo) readWorkflows() {
+	if r.flowsRead {
+		return
+	}
+	r.flowsRead = true
+	var names []string
+	for f := range r.files {
+		if strings.HasPrefix(f, ".github/workflows/") && (strings.HasSuffix(f, ".yml") || strings.HasSuffix(f, ".yaml")) {
+			names = append(names, f)
+		}
+	}
+	for _, text := range r.ReadMany(names) {
+		var workflow struct {
+			Defaults workflowDefaults
+			Jobs     map[string]struct {
+				Uses     string
+				Defaults workflowDefaults
+				Steps    []workflowRun
+			}
+		}
+		if yaml.Unmarshal([]byte(text), &workflow) != nil {
+			continue
+		}
+		for _, job := range workflow.Jobs {
+			if strings.HasPrefix(job.Uses, "uppertoe/vps-app-kit/.github/workflows/app-ci.yml@") {
+				r.reusesAppCI = true
+			}
+			for _, step := range job.Steps {
+				if step.Run == "" {
+					continue
+				}
+				step.Dir = orStr(step.Dir, orStr(job.Defaults.Run.Dir, workflow.Defaults.Run.Dir))
+				r.workflowRuns = append(r.workflowRuns, step)
+			}
+		}
+	}
 }

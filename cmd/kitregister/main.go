@@ -64,6 +64,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "a file to write")
 	strict := fs.Bool("strict", false, "treat a warning as an error")
 	asJSON := fs.Bool("json", false, "print find results as JSON")
+	controls := fs.Bool("controls", false, "include supporting controls in find results")
 	n := fs.Int("n", 6, "how many results find prints")
 	deployed := multi{}
 	fs.Var(deployed, "deployed", "COMPONENT=TAG from a server's version manifest")
@@ -91,7 +92,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "kitregister:", err)
 		return 2
 	}
-	snap := register.LoadSnapshot(*snapFile)
+	snap, err := register.LoadSnapshot(*snapFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "kitregister:", err)
+		return 2
+	}
 	switch cmd {
 	case "refresh":
 		o := *out
@@ -111,9 +116,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 	case "find":
-		hits := register.Find(cs, snap, deployed, strings.Join(fs.Args(), " "), *n)
+		if *n < 1 {
+			fmt.Fprintln(stderr, "kitregister: -n must be positive")
+			return 2
+		}
+		hits := register.Find(cs, snap, deployed, strings.Join(fs.Args(), " "), *n, *controls)
 		if *asJSON {
-			var rows []map[string]any
+			rows := make([]map[string]any, 0, len(hits))
 			for _, h := range hits {
 				row := map[string]any{"score": h.Score, "kind": h.Doc.Kind, "id": h.Doc.ID, "title": h.Doc.Title, "text": h.Doc.Text, "source": h.Doc.Source}
 				if h.Doc.Status != nil {
@@ -144,7 +153,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "check":
 		errs, warns := 0, 0
 		for _, c := range cs {
-			for _, f := range register.Check(c, cs, snap, register.BaseIDs(c, *base)) {
+			baseRef := ""
+			if c.Source.Self {
+				baseRef = *base
+			}
+			baseIDs, err := register.BaseIDs(c, baseRef)
+			if err != nil {
+				fmt.Fprintln(stderr, "kitregister:", err)
+				return 2
+			}
+			for _, f := range register.Check(c, cs, snap, baseIDs) {
 				fmt.Fprintln(stdout, f)
 				if f.Severity == "error" {
 					errs++

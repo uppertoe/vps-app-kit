@@ -14,6 +14,7 @@ package register
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -100,19 +101,22 @@ func (c *Component) Slug() string {
 func LoadSources(sourcesFile, dir, checkouts string) ([]*Component, error) {
 	var srcs []Source
 	if sourcesFile == "" {
-		srcs = []Source{{Name: filepath.Base(absOr(dir)), Repo: filepath.Base(absOr(dir)), Self: true, Ref: "HEAD", Manifest: "capabilities.yaml"}}
+		repo := filepath.Base(absOr(dir))
+		if root, err := git(dir, "rev-parse", "--show-toplevel"); err == nil {
+			repo = filepath.Base(strings.TrimSpace(root))
+		}
+		origin, _ := git(dir, "config", "--get", "remote.origin.url")
+		github := githubRepository(origin)
+		if github != "" {
+			repo = path.Base(github)
+		}
+		srcs = []Source{{Name: repo, Repo: repo, GitHub: github, Self: true, Ref: "HEAD", Manifest: "capabilities.yaml", CI: "ci.yml"}}
 	} else {
-		b, err := os.ReadFile(sourcesFile)
+		var err error
+		srcs, err = readSources(sourcesFile)
 		if err != nil {
 			return nil, err
 		}
-		var f struct {
-			Components []Source `yaml:"components"`
-		}
-		if err := yaml.Unmarshal(b, &f); err != nil {
-			return nil, err
-		}
-		srcs = f.Components
 	}
 	var out []*Component
 	for _, s := range srcs {
@@ -142,25 +146,13 @@ func LoadSources(sourcesFile, dir, checkouts string) ([]*Component, error) {
 			continue
 		}
 		c.Repo = repo
-		var text string
-		if rest, ok := strings.CutPrefix(s.Manifest, "staged:"); ok {
-			b, err := os.ReadFile(filepath.Join(filepath.Dir(sourcesFile), rest))
-			if err != nil {
-				c.Why = "the staged manifest cannot be read"
-				continue
-			}
-			text = string(b)
-		} else {
-			t, ok := repo.Read(s.Manifest)
-			if !ok {
-				c.Why = s.Manifest + " does not exist at the pinned commit"
-				continue
-			}
-			text = t
+		if !repo.Exists(s.Manifest) {
+			c.Why = s.Manifest + " does not exist at the pinned commit"
+			continue
 		}
-		m, err := ParseManifest(text)
+		m, err := readManifest(repo, s.Manifest)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", s.Manifest, err)
+			return nil, err
 		}
 		c.Manifest = m
 		if sourcesFile == "" && m.Component != "" {
@@ -168,6 +160,61 @@ func LoadSources(sourcesFile, dir, checkouts string) ([]*Component, error) {
 		}
 	}
 	return out, nil
+}
+
+func readSources(file string) ([]Source, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var f struct {
+		Schema     int      `yaml:"schema"`
+		Components []Source `yaml:"components"`
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("a sources file must contain a single YAML document")
+	}
+	if f.Schema != 1 || len(f.Components) == 0 {
+		return nil, fmt.Errorf("a sources file must use schema 1 and name at least one component")
+	}
+	names, repos := map[string]bool{}, map[string]bool{}
+	self := false
+	for _, s := range f.Components {
+		if strings.TrimSpace(s.Name) == "" || !sourceRepoRE.MatchString(s.Repo) || s.Repo == "." || s.Repo == ".." {
+			return nil, fmt.Errorf("each source needs a name and a repository name without a path")
+		}
+		if s.Ref == "" || !repositoryPath(s.Manifest) || (s.GitHub != "" && !githubRepoRE.MatchString(s.GitHub)) {
+			return nil, fmt.Errorf("source %s needs a ref and a repository-relative manifest path, and its optional GitHub repository must be owner/name", s.Name)
+		}
+		if names[s.Name] || repos[s.Repo] || (self && s.Self) {
+			return nil, fmt.Errorf("duplicate source name, repository or self entry at %s", s.Name)
+		}
+		names[s.Name], repos[s.Repo] = true, true
+		self = self || s.Self
+	}
+	return f.Components, nil
+}
+
+func repositoryPath(p string) bool {
+	return p != "" && p != "." && p != ".." && !strings.ContainsAny(p, ":\\") && !path.IsAbs(p) && !strings.HasPrefix(p, "../") && p == path.Clean(p)
+}
+
+func githubRepository(remote string) string {
+	remote = strings.TrimSpace(remote)
+	for _, prefix := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
+		if repo, ok := strings.CutPrefix(remote, prefix); ok {
+			repo = strings.TrimSuffix(repo, ".git")
+			if githubRepoRE.MatchString(repo) {
+				return repo
+			}
+		}
+	}
+	return ""
 }
 
 func absOr(p string) string {
@@ -185,7 +232,36 @@ func ParseManifest(text string) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, err
 	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("a capability manifest must contain a single YAML document")
+	}
+	if m.Schema != 1 {
+		return nil, fmt.Errorf("unsupported manifest schema %d, want 1", m.Schema)
+	}
+	if strings.TrimSpace(m.Component) == "" || !slugRE.MatchString(m.Slug) {
+		return nil, fmt.Errorf("a manifest must name its component and a lowercase hyphenated slug")
+	}
 	return &m, nil
+}
+
+func readManifest(repo *Repo, name string) (*Manifest, error) {
+	text, ok := repo.Read(name)
+	if !ok {
+		return nil, fmt.Errorf("%s cannot be read at %s", name, repo.SHA)
+	}
+	m, err := ParseManifest(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return m, nil
+}
+
+func capabilityIDs(m *Manifest) map[string]bool {
+	ids := map[string]bool{}
+	for _, cap := range m.Capabilities {
+		ids[cap.ID] = true
+	}
+	return ids
 }
 
 func repoMap(cs []*Component) map[string]*Repo {
@@ -199,9 +275,12 @@ func repoMap(cs []*Component) map[string]*Repo {
 }
 
 var (
-	repoRef = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*):(.+)$`)
-	prRef   = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)#(\d+)$`)
-	idRE    = regexp.MustCompile(`^[a-z0-9]+\.[a-z0-9]+(-[a-z0-9]+)*$`)
+	sourceRepoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	githubRepoRE = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+	repoRef      = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*):(.+)$`)
+	prRef        = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)#(\d+)$`)
+	slugRE       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	idRE         = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*\.[a-z0-9]+(-[a-z0-9]+)*$`)
 )
 
 // resolve finds the repository a reference points to. A bare path is in the

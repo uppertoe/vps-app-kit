@@ -38,6 +38,15 @@ func TestAnAppReadsItsOwnManifestWithNoSourcesFile(t *testing.T) {
 	if code := run([]string{"generate", "-dir", dir}, nil, &out, &errb); code != 0 || !strings.Contains(out.String(), "`rota.swap`") || !strings.Contains(out.String(), "wired in CI") {
 		t.Fatalf("generate exit %d: %s", code, out.String())
 	}
+	for _, args := range [][]string{
+		{"find", "-dir", dir, "-n", "-1", "swaps"},
+		{"generate", "-dir", dir, "-snapshot", filepath.Join(dir, "missing.json")},
+	} {
+		if code := run(args, nil, &out, &errb); code != 2 {
+			t.Fatalf("invalid invocation %v must exit 2, got %d", args, code)
+		}
+	}
+
 	if code := run([]string{"bogus"}, nil, &out, &errb); code != 2 {
 		t.Fatalf("an unknown command must exit 2, got %d", code)
 	}

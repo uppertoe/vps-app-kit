@@ -95,7 +95,7 @@ func (f *fixture) comps() []*Component {
 func (f *fixture) errors(snap *Snapshot) []string {
 	cs := f.comps()
 	if snap == nil {
-		snap = LoadSnapshot("")
+		snap = &Snapshot{}
 	}
 	var out []string
 	for _, x := range Check(cs[0], cs, snap, nil) {
@@ -108,7 +108,7 @@ func (f *fixture) errors(snap *Snapshot) []string {
 
 func (f *fixture) warned(rule string) bool {
 	cs := f.comps()
-	for _, x := range Check(cs[0], cs, LoadSnapshot(""), nil) {
+	for _, x := range Check(cs[0], cs, &Snapshot{}, nil) {
 		if x.Rule == rule {
 			return true
 		}
@@ -128,12 +128,12 @@ func contains(l []string, s string) bool {
 func TestStatusesAreDerivedFromTheRepository(t *testing.T) {
 	f := newFixture(t, nil)
 	cs := f.comps()
-	s := Derive(cs[0], cs, LoadSnapshot(""), nil, nil)["toy.rollback"]
+	s := Derive(cs[0], cs, &Snapshot{}, nil, nil)["toy.rollback"]
 	want := Status{Decision: "accepted", Implementation: "present", Verification: "wired in CI", FirstRelease: "v2026.01.01", Deployed: "unknown"}
 	if s.Decision != want.Decision || s.Implementation != want.Implementation || s.Verification != want.Verification || s.FirstRelease != want.FirstRelease || s.Deployed != want.Deployed {
 		t.Fatalf("got %+v", s)
 	}
-	r := Derive(cs[0], cs, LoadSnapshot(""), nil, nil)["toy.rings"]
+	r := Derive(cs[0], cs, &Snapshot{}, nil, nil)["toy.rings"]
 	if r.Decision != "none recorded" || r.Verification != "none declared" {
 		t.Fatalf("got %+v", r)
 	}
@@ -143,7 +143,7 @@ func TestAChangeAfterTheLastTagReadsUnreleasedAndDeploymentComesFromAManifest(t 
 	f := newFixture(t, nil)
 	f.write(map[string]string{"tools/rollback.sh": "echo changed\n"}, "fix (#2)")
 	cs := f.comps()
-	s := Derive(cs[0], cs, LoadSnapshot(""), map[string]string{"Toy": "v2026.01.01"}, nil)["toy.rollback"]
+	s := Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.01"}, nil)["toy.rollback"]
 	if s.FirstRelease != "v2026.01.01" || s.LatestChange != "unreleased" || !strings.HasPrefix(s.Deployed, "yes") {
 		t.Fatalf("got %+v", s)
 	}
@@ -151,20 +151,20 @@ func TestAChangeAfterTheLastTagReadsUnreleasedAndDeploymentComesFromAManifest(t 
 
 func TestTheRegisterIsIdenticalOnEveryRunAndShowsAnUnreadableComponentAsUnknown(t *testing.T) {
 	f := newFixture(t, nil)
-	a, b := Render(f.comps(), LoadSnapshot(""), nil), Render(f.comps(), LoadSnapshot(""), nil)
+	a, b := Render(f.comps(), &Snapshot{}, nil), Render(f.comps(), &Snapshot{}, nil)
 	if a != b || strings.Contains(strings.ToLower(a), "generated at") {
 		t.Fatal("the register is not reproducible")
 	}
 	src := filepath.Join(f.dir, "sources.yaml")
-	_ = os.WriteFile(src, []byte("components:\n  - {name: Toy, repo: toy, ref: HEAD, manifest: capabilities.yaml}\n"), 0o644)
+	_ = os.WriteFile(src, []byte("schema: 1\ncomponents:\n  - {name: Toy, repo: toy, ref: HEAD, manifest: capabilities.yaml}\n"), 0o644)
 	cs, err := LoadSources(src, f.dir, filepath.Join(f.dir, "nowhere"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(Render(cs, LoadSnapshot(""), nil), "no: no checkout") {
+	if !strings.Contains(Render(cs, &Snapshot{}, nil), "no: no checkout") {
 		t.Fatal("an unreadable component must read as unknown")
 	}
-	if got := Check(cs[0], cs, LoadSnapshot(""), nil); len(got) != 1 || got[0].Rule != "unknown-source" {
+	if got := Check(cs[0], cs, &Snapshot{}, nil); len(got) != 1 || got[0].Rule != "unknown-source" {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -222,7 +222,7 @@ func TestWiringWarnsWhenNoWorkflowRunsATestAndAcceptsAGlobAndTheAppWorkflow(t *t
 	if !newFixture(t, map[string]string{".github/workflows/ci.yml": "run: echo nothing\n"}).warned("test-not-in-ci") {
 		t.Fatal("expected test-not-in-ci")
 	}
-	if newFixture(t, map[string]string{".github/workflows/ci.yml": "run: for t in tests/test_*.sh; do bash $t; done\n"}).warned("test-not-in-ci") {
+	if newFixture(t, map[string]string{".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: for t in tests/test_*.sh; do bash $t; done\n"}).warned("test-not-in-ci") {
 		t.Fatal("a glob that matches counts as wired")
 	}
 	goMan := strings.Replace(manifest, "tests/test_rollback.sh", "tools/rollback_test.go", 1)
@@ -243,7 +243,7 @@ func TestUnclaimedUnitsDuplicatesAndRemovedIDs(t *testing.T) {
 	f := newFixture(t, nil)
 	cs := f.comps()
 	found := false
-	for _, x := range Check(cs[0], cs, LoadSnapshot(""), map[string]bool{"toy.rollback": true, "toy.rings": true, "toy.gone": true}) {
+	for _, x := range Check(cs[0], cs, &Snapshot{}, map[string]bool{"toy.rollback": true, "toy.rings": true, "toy.gone": true}) {
 		found = found || x.Rule == "id-removed"
 	}
 	if !found {
@@ -280,6 +280,12 @@ func TestImpact(t *testing.T) {
 	}{
 		{"a routine fix", map[string]string{"tools/rollback.sh": "echo fixed\n"}, "", false, "toy.rollback"},
 		{"a new unit with no entry", map[string]string{"tools/newthing.sh": "echo\n"}, "", true, "tools/newthing.sh"},
+		{"a new unit and an unrelated manifest edit", map[string]string{"tools/newthing.sh": "echo\n", "capabilities.yaml": manifest + "# edit\n"}, "", true, "tools/newthing.sh"},
+		{"a new unit and an unrelated declaration", map[string]string{"tools/newthing.sh": "echo\n"}, "Feature impact: changes toy.rings", true, "tools/newthing.sh"},
+		{"a new unit and an empty declaration", map[string]string{"tools/newthing.sh": "echo\n"}, "Feature impact:\nThis is the body.", true, "tools/newthing.sh"},
+		{"a new unit declared none without a reason", map[string]string{"tools/newthing.sh": "echo\n"}, "Feature impact: none.", true, "tools/newthing.sh"},
+		{"a new unit with a Git-quoted filename", map[string]string{"tools/with a \"quote\".sh": "echo\n"}, "", true, `tools/with a "quote".sh`},
+		{"removing the manifest", map[string]string{"capabilities.yaml": "<delete>"}, "", true, "capabilities.yaml cannot be read"},
 		{"a new unit declared none", map[string]string{"tools/newthing.sh": "echo\n"}, "Feature impact: none, a helper", false, ""},
 		{"an unknown id", map[string]string{"README": "x\n"}, "Feature impact: changes toy.nope", true, "toy.nope"},
 		{"adds an id that exists", map[string]string{"README": "x\n"}, "Feature impact: adds toy.rings", true, "already exists"},
@@ -305,5 +311,149 @@ func TestImpact(t *testing.T) {
 func TestAManifestWithAnUnknownFieldIsRefused(t *testing.T) {
 	if _, err := ParseManifest("schema: 1\ncomponent: X\nslug: x\nstatus: built\ncapabilities: []\n"); err == nil {
 		t.Fatal("a status field must be refused: status is derived, never written")
+	}
+}
+
+func TestImpactUsesCommittedTreesAndRequiresAReadableBase(t *testing.T) {
+	f := newFixture(t, map[string]string{"tools/existing/main.go": "package existing\n"})
+	sh(t, f.repo, "tag", "base")
+	f.write(map[string]string{"tools/existing/helper.go": "package existing\n"}, "add helper")
+	if msgs, failed := Impact(f.repo, "base", ""); failed {
+		t.Fatalf("a helper inside an existing unit needs no declaration: %v", msgs)
+	}
+	f.write(map[string]string{"tools/new/main.go": "package new\n"}, "add new unit")
+	if err := os.WriteFile(filepath.Join(f.repo, "capabilities.yaml"), []byte(manifest+"not_capabilities: [{path: tools/new, reason: Helper}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, failed := Impact(f.repo, "base", ""); !failed || !strings.Contains(strings.Join(msgs, "\n"), "tools/new") {
+		t.Fatalf("a worktree edit cannot claim a committed change: %v", msgs)
+	}
+	if msgs, failed := Impact(f.repo, "bad-ref", ""); !failed || !strings.Contains(strings.Join(msgs, "\n"), "bad-ref") {
+		t.Fatalf("an unreadable base must fail: %v", msgs)
+	}
+}
+
+func TestAllCitedCodeMustReachARelease(t *testing.T) {
+	m := strings.Replace(manifest, "code: [tools/rollback.sh]", "code: [tools/rollback.sh, tools/new.sh]", 1)
+	f := newFixture(t, nil)
+	f.write(map[string]string{"tools/new.sh": "echo new\n", "capabilities.yaml": m}, "second part (#2)")
+	sh(t, f.repo, "tag", "v2026.01.02")
+	cs := f.comps()
+	s := Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.01"}, nil)["toy.rollback"]
+	if s.FirstRelease != "v2026.01.02" || !strings.HasPrefix(s.Deployed, "no") {
+		t.Fatalf("got %+v", s)
+	}
+	s = Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "missing-tag"}, nil)["toy.rollback"]
+	if s.Deployed != "unknown" {
+		t.Fatalf("unavailable deployment tag: got %+v", s)
+	}
+}
+
+func TestSearchFindsAnAcceptedDecisionWithoutAManifestEntry(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"design-docs/decisions/drill-image-build-cache.md": "---\ntitle: Drill images are cached by their build inputs\nstatus: accepted\nsummary: The drill image build cache is approved and awaiting implementation.\n---\n",
+	})
+	cs := f.comps()
+	hits := Find(cs, &Snapshot{}, nil, "image build cache", 5, false)
+	if len(hits) == 0 || hits[0].Doc.Kind != "decision" || hits[0].Doc.PageStatus != "accepted" || !strings.Contains(hits[0].Doc.Text, "awaiting implementation") {
+		t.Fatalf("got %+v", hits)
+	}
+}
+
+func TestControlsAreOptInForFind(t *testing.T) {
+	m := strings.Replace(manifest, "kind: capability", "kind: control", 1)
+	cs := newFixture(t, map[string]string{"capabilities.yaml": m}).comps()
+	for _, include := range []bool{false, true} {
+		hits := Find(cs, &Snapshot{}, nil, "automatic rollback", 5, include)
+		found := false
+		for _, hit := range hits {
+			found = found || hit.Doc.ID == "toy.rollback"
+		}
+		if found != include {
+			t.Fatalf("control found=%v, include=%v", found, include)
+		}
+	}
+}
+
+func TestRenamedIDsSurviveFutureChanges(t *testing.T) {
+	renamed := strings.Replace(manifest, "id: toy.rollback", "id: toy.revert\n    renamed_from: [toy.rollback]", 1)
+	f := newFixture(t, map[string]string{"capabilities.yaml": renamed})
+	f.write(map[string]string{"capabilities.yaml": strings.ReplaceAll(renamed, "    renamed_from: [toy.rollback]\n", "")}, "drop alias")
+	cs := f.comps()
+	base, err := BaseIDs(cs[0], "v2026.01.01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range Check(cs[0], cs, &Snapshot{}, base) {
+		if finding.Rule == "id-removed" && finding.Cap == "toy.rollback" {
+			return
+		}
+	}
+	t.Fatal("a previously renamed id must remain searchable")
+}
+
+func TestOnlyRelevantGoWorkflowStepsCountAsWiring(t *testing.T) {
+	m := strings.Replace(manifest, "tests/test_rollback.sh", "tools/rollback_test.go", 1)
+	for _, run := range []string{"echo go test ./...", "go test ./other/...", "go test -run '^$' ./..."} {
+		flow := "jobs:\n  test:\n    steps:\n      - name: go test ./...\n        run: " + run + "\n"
+		f := newFixture(t, map[string]string{"capabilities.yaml": m, "tools/rollback_test.go": "package tools\n", ".github/workflows/ci.yml": flow})
+		if !f.warned("test-not-in-ci") {
+			t.Errorf("workflow step %q is not evidence that this test is run", run)
+		}
+	}
+}
+
+func TestSourcesRefuseAnEmptyListOrCheckoutPath(t *testing.T) {
+	f := newFixture(t, nil)
+	p := filepath.Join(f.dir, "sources.yaml")
+	for _, text := range []string{
+		"schema: 1\ncomponents: []\n",
+		"schema: 1\ncomponents: [{name: Toy, repo: ../toy, ref: HEAD, manifest: capabilities.yaml}]\n",
+		"schema: 1\ncomponents: [{name: Toy, repo: toy, ref: HEAD, manifest: 'staged:../manifest.yaml'}]\n",
+	} {
+		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSources(p, f.repo, f.dir); err == nil {
+			t.Fatalf("accepted invalid sources: %s", text)
+		}
+	}
+}
+
+func TestAShallowCheckoutLeavesReleaseAndDeploymentUnknown(t *testing.T) {
+	f := newFixture(t, nil)
+	f.write(map[string]string{"tools/rollback.sh": "echo changed\n"}, "modify rollback")
+	dir := filepath.Join(f.dir, "shallow")
+	sh(t, f.dir, "clone", "-q", "--depth=1", "file://"+f.repo, dir)
+	cs, err := LoadSources("", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.01"}, nil)["toy.rollback"]
+	if s.Implementation != "present" || s.FirstRelease != "unknown" || s.LatestChange != "unknown" || s.Deployed != "unknown" {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestTheGitHubOriginIdentifiesAnArbitrarilyNamedCheckout(t *testing.T) {
+	m := strings.Replace(manifest, "code: [tools/rollback.sh]", "code: [tools/rollback.sh]\n    delivered_by: [another-name#1]", 1)
+	f := newFixture(t, map[string]string{"capabilities.yaml": m})
+	sh(t, f.repo, "remote", "add", "origin", "git@github.com:example/another-name.git")
+	cs := f.comps()
+	s := Derive(cs[0], cs, &Snapshot{}, nil, nil)["toy.rollback"]
+	if s.FirstRelease != "v2026.01.01" || cs[0].Repo.Name != "another-name" {
+		t.Fatalf("got %+v from repo %s", s, cs[0].Repo.Name)
+	}
+}
+
+func TestDeploymentRequiresEvidenceInTheTagsTree(t *testing.T) {
+	f := newFixture(t, nil)
+	f.write(map[string]string{"tools/rollback.sh": "<delete>"}, "remove rollback")
+	sh(t, f.repo, "tag", "v2026.01.02")
+	f.write(map[string]string{"tools/rollback.sh": "echo back\n"}, "restore rollback")
+	cs := f.comps()
+	s := Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.02"}, nil)["toy.rollback"]
+	if s.FirstRelease != "v2026.01.01" || !strings.HasPrefix(s.Deployed, "no") {
+		t.Fatalf("the deployed tag removed the capability: %+v", s)
 	}
 }
