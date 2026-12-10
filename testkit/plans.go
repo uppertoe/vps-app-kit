@@ -159,24 +159,35 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 	}
 	p.mu.Unlock()
 
-	rows := map[string]int64{}
-	tableRows := func(t string) (int64, bool, error) {
-		if n, ok := rows[t]; ok {
+	type countedTable struct {
+		name string
+		main bool
+	}
+	rows := map[countedTable]int64{}
+	tableRows := func(t string, inMain bool) (int64, bool, error) {
+		key := countedTable{t, inMain}
+		if n, ok := rows[key]; ok {
 			return n, n >= 0, nil
 		}
+		lookup := `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`
+		quoted := `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
+		if inMain {
+			lookup = `SELECT count(*) FROM main.sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE`
+			quoted = "main." + quoted
+		}
 		var c int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&c); err != nil {
+		if err := db.QueryRowContext(ctx, lookup, t).Scan(&c); err != nil {
 			return 0, false, err
 		}
 		if c == 0 {
-			rows[t] = -1
+			rows[key] = -1
 			return 0, false, nil
 		}
 		var n int64
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "`+strings.ReplaceAll(t, `"`, `""`)+`"`).Scan(&n); err != nil {
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+quoted).Scan(&n); err != nil {
 			return 0, false, err
 		}
-		rows[t] = n
+		rows[key] = n
 		return n, true, nil
 	}
 
@@ -210,13 +221,17 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 		if err != nil {
 			return nil, fmt.Errorf("testkit: the query plan of %q: %w", shown, err)
 		}
+		mainTargets, err := mainPlanTargets(ctx, db, q, args[q], plan)
+		if err != nil {
+			return nil, fmt.Errorf("testkit: checking the schema of a plan target: %w", err)
+		}
 		type hit struct {
 			table, detail string
 			n             int64
 		}
 		var scans, searches, unresolved []hit
 		temp, tempDetail := false, ""
-		for _, line := range plan {
+		for i, line := range plan {
 			if reTemp.MatchString(line) {
 				temp, tempDetail = true, line
 				continue
@@ -235,17 +250,28 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 			if strings.HasPrefix(name, "(") || name == "CONSTANT" || derived[name] {
 				continue
 			}
-			n, ok, err := tableRows(name)
-			if err == nil && !ok {
+			mainTable, inMain := mainTargets[i]
+			if inMain {
+				name = mainTable
+			} else if strings.Contains(name, ".") {
+				unresolved = append(unresolved, hit{name, line, 0})
+				continue
+			}
+			n, ok, err := tableRows(name, inMain)
+			if err == nil && !ok && !inMain {
 				if real, isAlias := aliases[name]; isAlias {
 					name = real
-					n, ok, err = tableRows(name)
+					n, ok, err = tableRows(name, false)
 				}
 			}
 			if err != nil {
 				return nil, fmt.Errorf("testkit: counting the rows of a table in %q: %w", shown, err)
 			}
-			if strings.HasPrefix(name, "kit_") || strings.HasPrefix(name, "sqlite_") {
+			reservedName := name
+			if inMain && ok {
+				reservedName = strings.ToLower(name)
+			}
+			if strings.HasPrefix(reservedName, "kit_") || strings.HasPrefix(reservedName, "sqlite_") {
 				continue
 			}
 			if !ok {
@@ -270,6 +296,7 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 				Reason: fmt.Sprintf("The check cannot tell which table %s names in this statement, so it cannot say whether the statement reads a whole growing table; name the table directly or with an alias after FROM or JOIN.", h.table)})
 		}
 
+		rowCounts := map[string]int64{}
 		var found []PlanFinding
 		seen := map[string]bool{}
 		add := func(f PlanFinding) {
@@ -280,6 +307,7 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 			}
 		}
 		for _, h := range scans {
+			rowCounts[h.table] = h.n
 			if limited && !temp {
 				add(PlanFinding{Level: "warn", Table: h.table, SQL: shown, Detail: h.detail,
 					Reason: fmt.Sprintf("%s has %d rows, and this statement scans it until its LIMIT is reached, which is quick for the first rows and slow for a page far down the table.", h.table, h.n)})
@@ -290,6 +318,7 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 		}
 		if temp {
 			for _, h := range searches {
+				rowCounts[h.table] = h.n
 				add(PlanFinding{Level: "warn", Table: h.table, SQL: shown, Detail: tempDetail,
 					Reason: fmt.Sprintf("%s has %d rows, and this statement sorts the rows it finds in a temporary B-tree, which an index covering the ORDER BY would avoid.", h.table, h.n)})
 			}
@@ -308,7 +337,7 @@ func checkPlans(ctx context.Context, db planReader, p *Plans, o PlanOptions) ([]
 				}
 				done[f.Table] = true
 				out = append(out, PlanFinding{Level: "declared", Table: f.Table, SQL: shown, Detail: f.Detail,
-					Reason: fmt.Sprintf("declared: %s (%s, %d rows)", declaredReason, f.Table, rows[f.Table])})
+					Reason: fmt.Sprintf("declared: %s (%s, %d rows)", declaredReason, f.Table, rowCounts[f.Table])})
 			}
 			continue
 		}
