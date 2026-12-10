@@ -56,6 +56,7 @@ package ownership
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -154,7 +155,8 @@ var inherit = rule{kind: manifest.ModePublic}
 
 // Policy holds the app's records declarations and its database.
 type Policy struct {
-	db *sql.DB
+	loadLifetime [16]byte
+	db           *sql.DB
 	// store holds each team's file when teams keep their records in files,
 	// and is nil otherwise.
 	store     *teamstore.Store
@@ -281,6 +283,7 @@ func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manif
 		return nil, err
 	}
 	p := &Policy{db: db, store: store, tables: map[string]table{}, cardRoles: map[string]bool{}}
+	rand.Read(p.loadLifetime[:])
 	if store != nil {
 		if err := store.CheckScope(ctx, db, m); err != nil {
 			return nil, err

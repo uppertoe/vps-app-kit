@@ -1138,6 +1138,28 @@ another, or a hand-written form or `fetch` that leaves the binding out, is refus
 `{{teamField}}` (`router.TeamField(ctx)`) in each form, and `hx-headers='{{teamHeaders}}'`
 (`router.TeamHeaders(ctx)`) on htmx requests.
 
+For load measurements, sample `policy.LoadCounters()` before and after the
+workload. This includes the shared handle and every team file this store
+opened successfully, including SQL used to identify and migrate a team file.
+Statement executions, connection-pool wait counts and durations, and slow
+transactions accumulate across idle closes, eviction, removal and reopen.
+`ProcessBusyRetries` covers all stores in the process and is counted once.
+Take both readings while the shared database is live. Subtract only when both
+are available and their `Lifetime` byte arrays match. Opening a team file
+temporarily makes a reading unavailable. If cancellation leaves a retired
+handle finishing a rollback, sampling resumes once its final counts are
+available. The store retains at most its configured open-handle limit of these
+outstanding retirements. Exceeding that bound, or a SQLite open returning no
+measurable handle, prevents complete readings for the rest of this store's
+lifetime.
+
+A sample reads live handles in turn. Stop the measured work before the final
+sample when an exact interval count is required. The policy does not count
+unrelated database handles or startup scratch files. Its readings have no
+WAL-size gauge or longest-transaction interval. `sqlitex.Counters(db)` and
+`LogEvery` retain those single-handle measurements and their existing reset
+behavior. No query, argument, file name or team identity is reported.
+
 ### Work assigned to one person
 
 A team's requests can have both a sender and an assigned worker. Add a nullable

@@ -130,7 +130,7 @@ func Counters(db *sql.DB) CounterSnapshot {
 	c := CounterSnapshot{
 		Waits:       s.WaitCount,
 		WaitTime:    s.WaitDuration,
-		BusyRetries: busyRetries.Load(),
+		BusyRetries: ProcessBusyRetries(),
 		WALBytes:    -1,
 	}
 	v, ok := opened.Load(weak.Make(db))
@@ -149,6 +149,40 @@ func Counters(db *sql.DB) CounterSnapshot {
 	}
 	return c
 }
+
+// LoadTotals contains cumulative measurements local to a database handle.
+// Unlike CounterSnapshot, it has no interval maximum, file gauge or process
+// counter. Reading these fields never consumes another sampler's measurement.
+type LoadTotals struct {
+	Statements int64
+	Waits      int64
+	WaitTime   time.Duration
+	SlowTx     int64
+}
+
+// Add includes counts from another distinct handle exactly once.
+func (t *LoadTotals) Add(other LoadTotals) {
+	t.Statements += other.Statements
+	t.Waits += other.Waits
+	t.WaitTime += other.WaitTime
+	t.SlowTx += other.SlowTx
+}
+
+// ReadLoadTotals reports the handle's cumulative work since sqlitex opened
+// it. A handle opened by another driver cannot supply a complete reading.
+func ReadLoadTotals(db *sql.DB) (LoadTotals, bool) {
+	v, ok := opened.Load(weak.Make(db))
+	if !ok {
+		return LoadTotals{}, false
+	}
+	st := v.(*txState)
+	stats := db.Stats()
+	return LoadTotals{Statements: st.stmts.Load(), Waits: stats.WaitCount,
+		WaitTime: stats.WaitDuration, SlowTx: st.slow.Load()}, true
+}
+
+// ProcessBusyRetries counts RetryBusy retries across all stores in this process.
+func ProcessBusyRetries() int64 { return busyRetries.Load() }
 
 // LogEvery logs, at each interval until ctx is done, what the database has
 // been doing: at Warn when queries waited for the connection, a transaction
