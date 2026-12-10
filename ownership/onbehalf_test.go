@@ -195,8 +195,19 @@ func TestNewRefusesBadOnBehalf(t *testing.T) {
 // domain are fine anywhere but the last label.
 func TestPlainAddressAccepts(t *testing.T) {
 	for _, v := range []string{"a*b@example.org", "o'brien+loans@mail.example.org", "a@123.example.org", "a@x-1.example.org"} {
-		if _, ok := plainAddress(v); !ok {
+		if _, ok := PlainAddress(v); !ok {
 			t.Errorf("%q refused", v)
 		}
+	}
+}
+
+func TestPlainAddressChecksASCIIBeforeLowercasing(t *testing.T) {
+	for _, address := range []string{"Kai@example.org", "kai@Kit.example", "\u00a0kai@example.org", "kai@example.org\u00a0"} {
+		if got, ok := PlainAddress(address); ok {
+			t.Errorf("accepted %q as %q", address, got)
+		}
+	}
+	if got, ok := PlainAddress(" \tKAI@EXAMPLE.ORG\r\n"); !ok || got != "kai@example.org" {
+		t.Errorf("ordinary address: %q, %t", got, ok)
 	}
 }

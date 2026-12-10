@@ -84,6 +84,9 @@ const (
 	// create is the action of a Grant from Create, which allows adding a
 	// record owned by the person.
 	create
+	// EditOwn allows only the original owner's separate action on an assigned
+	// root record, such as confirming resolution. It grants no read access.
+	EditOwn
 )
 
 func (a Action) String() string {
@@ -94,6 +97,8 @@ func (a Action) String() string {
 		return "edit"
 	case create:
 		return "create"
+	case EditOwn:
+		return "edit-own"
 	}
 	return "invalid"
 }
@@ -118,6 +123,8 @@ type rule struct{ kind, role string }
 
 type table struct {
 	name, id, owner string
+	assignee        manifest.Assignee
+	assignmentBound bool
 	read, change    rule
 	// flag is the read_flag column, or "".
 	flag string
@@ -249,6 +256,22 @@ func newPolicy(ctx context.Context, db *sql.DB, store *teamstore.Store, m *manif
 	if err := m.Resolve(); err != nil {
 		return nil, err
 	}
+	// Go callers can build a manifest without Parse. All lookups must refer
+	// to the same declaration, including the walk up a child's ancestors.
+	roles := make(map[string]bool, len(m.Roles))
+	for _, role := range m.Roles {
+		if roles[role.Name] {
+			return nil, fmt.Errorf("ownership: role %q is declared twice", role.Name)
+		}
+		roles[role.Name] = true
+	}
+	tables := make(map[string]bool, len(m.Records))
+	for _, rec := range m.Records {
+		if tables[rec.Table] {
+			return nil, fmt.Errorf("ownership: record table %q is declared twice", rec.Table)
+		}
+		tables[rec.Table] = true
+	}
 	if m.TeamScoped() {
 		if err := teamsSettings(); err != nil {
 			return nil, err
@@ -322,6 +345,14 @@ func (p *Policy) build(ctx context.Context, db, teamDB *sql.DB, m *manifest.Mani
 		t := table{name: r.Table, id: r.IDColumn(), owner: r.Owner, read: read, change: change, flag: r.ReadFlag, create: create,
 			parent: r.ChildOf, parentCol: r.Parent, recordedBy: r.RecordedBy, team: r.Team, baseline: r.Baseline,
 			appScope: r.AppScope()}
+		if err := m.ValidateAssignee(r); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if r.Assignee != nil {
+			t.assignee = *r.Assignee
+		}
+		_, t.assignmentBound = m.AssignmentRoot(r.Table)
 		if m.TeamFiles() {
 			// The file is the team: no table has a team column.
 		} else if m.TeamScoped() != (t.team != "") || (t.baseline && t.team == "") {
@@ -373,7 +404,12 @@ func (p *Policy) build(ctx context.Context, db, teamDB *sql.DB, m *manifest.Mani
 		} else if t.team != "" && !textAffinity(types[t.team]) {
 			errs = append(errs, fmt.Errorf("ownership: %s.%s holds the team, so it must be declared TEXT (its type is %q): with numeric affinity SQLite would store teams such as 100 and 0100 as the same value", t.name, t.team, types[t.team]))
 		} else if t.team != "" {
-			if err := plainTeamColumn(ctx, dbOf(t), t.name, t.team); err != nil {
+			if err := plainColumn(ctx, dbOf(t), t.name, t.team, "team"); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if t.assignee.Column != "" {
+			if err := checkAssigneeColumn(ctx, dbOf(t), t); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -472,20 +508,20 @@ func columnTypes(ctx context.Context, db *sql.DB, tbl string, cols []string) (ma
 	return have, nil
 }
 
-// plainTeamColumn refuses a team column that compares with a collation
-// other than BINARY, under which two different teams could compare equal
+// plainColumn refuses a team or assignee column that compares with a collation
+// other than BINARY, under which two different values could compare equal
 // (NOCASE makes Alpha equal alpha, RTRIM makes "alpha " equal alpha), and a
 // generated or hidden column, whose value could be computed from a column
 // a request writes. The collation is asked of SQLite itself, through an
 // index built inside a transaction that is always rolled back, so nothing
 // in the table's CREATE statement, comments included, can mislead it.
-func plainTeamColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
+func plainColumn(ctx context.Context, db *sql.DB, tbl, col, purpose string) error {
 	var hidden int
 	if err := db.QueryRowContext(ctx, `SELECT hidden FROM pragma_table_xinfo(?) WHERE name = ?`, tbl, col).Scan(&hidden); err != nil {
 		return err
 	}
 	if hidden != 0 {
-		return fmt.Errorf("ownership: %s.%s holds the team, so it must be an ordinary column, not a generated or hidden one", tbl, col)
+		return fmt.Errorf("ownership: %s.%s holds the %s, so it must be an ordinary column, not a generated or hidden one", tbl, col, purpose)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -505,7 +541,7 @@ func plainTeamColumn(ctx context.Context, db *sql.DB, tbl, col string) error {
 		return fmt.Errorf("ownership: checking the collation of %s.%s: %w", tbl, col, err)
 	}
 	if !strings.EqualFold(coll, "BINARY") {
-		return fmt.Errorf("ownership: %s.%s holds the team, so it must compare exactly (its collation is %s): under another collation two different teams could compare as equal", tbl, col, coll)
+		return fmt.Errorf("ownership: %s.%s holds the %s, so it must compare exactly (its collation is %s)", tbl, col, purpose, coll)
 	}
 	return nil
 }
@@ -541,6 +577,8 @@ const (
 	none reach = iota
 	own
 	all
+	assigned
+	ownOrAssigned
 )
 
 // holds reports whether the identity holds role for the purposes of a
@@ -580,9 +618,11 @@ func (p *Policy) reach(r rule, id gateway.Identity) reach {
 // The operations the mutation build can switch off one at a time, by the
 // names cmd/kitmutate gives them. Read and Edit are Action.String.
 const (
-	opCreate = "create"
-	opList   = "list"
-	opRole   = "role"
+	opAssignee     = "assignee"
+	opAssigneeRole = "assignee-role"
+	opCreate       = "create"
+	opList         = "list"
+	opRole         = "role"
 	// opParent is a child table's link to its parent: switched off, a
 	// child record is reached under its own rule alone, whoever may reach
 	// the record it belongs to.
@@ -597,15 +637,44 @@ const (
 // always the same. Switching off the role check lets every signed-in person
 // reach as a holder of the role would.
 func (p *Policy) decide(t table, op string, r rule, who gateway.Identity) (held, used reach) {
-	held = p.reach(r, who)
+	held = p.tableReach(t, r, who)
+	if op == EditOwn.String() && held != none {
+		held = own
+	}
 	used = held
 	switch {
 	case switchedOff(t.name, op):
 		used = all
-	case switchedOff(t.name, opRole) && who.Named() && (r.kind == manifest.ModeRole || r.kind == manifest.ModeManaged):
+	case op != EditOwn.String() && switchedOff(t.name, opRole) && who.Named() && (r.kind == manifest.ModeRole || r.kind == manifest.ModeManaged):
 		used = all
+	case op != EditOwn.String():
+		used = mutateAssignment(t, held)
 	}
 	return held, used
+}
+
+// The root and all correlated child predicates use the same two mutation
+// arms. Keeping the original reach separately gives the report its control.
+func assignmentArm(t table, held reach) string {
+	if t.assignee.Column != "" {
+		switch held {
+		case assigned:
+			return opAssignee
+		case own:
+			return opAssigneeRole
+		}
+	}
+	return ""
+}
+
+func mutateAssignment(t table, held reach) reach {
+	if arm := assignmentArm(t, held); arm != "" && switchedOff(t.name, arm) {
+		if arm == opAssignee {
+			return all
+		}
+		return ownOrAssigned
+	}
+	return held
 }
 
 // scoped reports whether the team condition applies to an operation:
@@ -697,7 +766,14 @@ func condition(t table, r reach, email string) cond {
 	switch r {
 	case all:
 		return cond{sql: "1"}
+	case assigned:
+		return cond{sql: self + "." + q(t.assignee.Column) + " = ?", args: []any{email}}
+	case ownOrAssigned:
+		return cond{sql: "(" + self + "." + q(t.owner) + " = ? OR " + self + "." + q(t.assignee.Column) + " = ?)", args: []any{email, email}}
 	case own:
+		if t.assignee.Column != "" {
+			return cond{sql: self + "." + q(t.owner) + " COLLATE BINARY = ?", args: []any{email}}
+		}
 		return cond{sql: self + "." + q(t.owner) + " = ?", args: []any{email}}
 	}
 	return cond{sql: "0"}
@@ -754,7 +830,11 @@ func teamCondition(t table, read bool, team string) cond {
 // read flag nor a role reaches past it. A table without teams gets the
 // same condition, byte for byte, as an app that declares none.
 func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
-	c := p.linkedCondition(t, read, r, who, link, inTeam)
+	return p.buildCondition(t, read, r, who, link, inTeam, mutationBuild)
+}
+
+func (p *Policy) buildCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam, mutateAncestors bool) cond {
+	c := p.linkedCondition(t, read, r, who, link, inTeam, mutateAncestors)
 	if !inTeam {
 		return c
 	}
@@ -767,13 +847,17 @@ func (p *Policy) fullCondition(t table, read bool, r reach, who gateway.Identity
 
 // linkedCondition is fullCondition without the table's own team
 // condition.
-func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam bool) cond {
+func (p *Policy) linkedCondition(t table, read bool, r reach, who gateway.Identity, link, inTeam, mutateAncestors bool) cond {
 	c := reachCondition(t, read, r, who.Email)
 	if t.parent == "" || !link {
 		return c
 	}
 	pt := p.tables[t.parent]
-	pc := p.fullCondition(pt, read, p.reach(pt.rule(actionFor(read)), who), who, true, inTeam)
+	parentReach := p.tableReach(pt, pt.rule(actionFor(read)), who)
+	if mutateAncestors {
+		parentReach = mutateAssignment(pt, parentReach)
+	}
+	pc := p.buildCondition(pt, read, parentReach, who, true, inTeam, mutateAncestors)
 	pq := q(pt.name)
 	c.sql = "(" + c.sql + ") AND EXISTS (SELECT 1 FROM " + pq + " WHERE " + pq + "." + q(pt.id) + " = " + self + "." + q(t.parentCol) +
 		" AND (" + pc.on(pq) + "))"
@@ -808,14 +892,20 @@ func (t table) rule(a Action) rule {
 // The Grant carries the record's key as the database holds it; the store
 // uses that, never the value from the request.
 func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) (Grant, error) {
-	if a != Read && a != Edit {
-		return Grant{}, fmt.Errorf("ownership: Check takes ownership.Read or ownership.Edit, not %v", a)
+	if a != Read && a != Edit && a != EditOwn {
+		return Grant{}, fmt.Errorf("ownership: unsupported Check action %v", a)
 	}
 	t, err := p.table(tableName)
 	if err != nil {
 		return Grant{}, err
 	}
+	if a == EditOwn && t.assignee.Column == "" {
+		return Grant{}, ErrNoGrant
+	}
 	who := identity(ctx)
+	if t.assignmentBound && who.Team == "" {
+		return Grant{}, ErrNotFound
+	}
 	op := a.String()
 	held, used := p.decide(t, op, t.rule(a), who)
 	link, inTeam := linked(t), scoped(t, op)
@@ -832,7 +922,7 @@ func (p *Policy) Check(ctx context.Context, tableName string, id any, a Action) 
 	if err != nil {
 		return Grant{}, err
 	}
-	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: c, checked: true}, nil
+	return Grant{table: t.name, idCol: t.id, id: key, action: a, cond: c, checked: true, binding: bindRequest(ctx, t, who)}, nil
 }
 
 // note tells the mutation build that a check was reached, and whether
@@ -853,7 +943,7 @@ func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.
 	if !mutationBuild {
 		return
 	}
-	full := p.fullCondition(t, read, held, who, true, true)
+	full := p.buildCondition(t, read, held, who, true, true, false)
 	judge := func(off bool, c cond) (bool, string) {
 		if !off {
 			return false, ""
@@ -871,6 +961,20 @@ func (p *Policy) noteUnder(ctx context.Context, t table, op string, who gateway.
 	}
 	w, pg := judge(held != used || !inTeam, p.fullCondition(t, read, used, who, true, inTeam))
 	noteMutationUnder(t.name, op, who, w, pg)
+	if arm := assignmentArm(t, held); arm != "" && op != EditOwn.String() {
+		noteMutationUnder(t.name, arm, who, w, pg)
+	}
+	// A child-only endpoint can exercise the root assignment without ever
+	// obtaining a grant on the root. Judge the actual child rows, including
+	// the key supplied to VisibleUnder, and report against the root's arm.
+	for _, name := range full.chain {
+		pt := p.tables[name]
+		parentReach := p.tableReach(pt, pt.rule(actionFor(read)), who)
+		if arm := assignmentArm(pt, parentReach); arm != "" && switchedOff(pt.name, arm) {
+			w, _ := judge(true, p.fullCondition(t, read, used, who, link, inTeam))
+			noteMutation(pt.name, arm, who, w)
+		}
+	}
 	if t.parent != "" {
 		w, pg := judge(!link, p.fullCondition(t, read, used, who, false, true))
 		noteMutationUnder(t.name, opParent, who, w, pg)
@@ -1014,7 +1118,7 @@ func (p *Policy) Visible(ctx context.Context, tableName string) (Scope, error) {
 	link, inTeam := linked(t), scoped(t, opList)
 	c := p.fullCondition(t, true, used, who, link, inTeam)
 	p.note(ctx, t, opList, who, held, used, link, inTeam, true, "1")
-	return Scope{table: t.name, cond: c}, nil
+	return Scope{table: t.name, cond: c, binding: bindRequest(ctx, t, who)}, nil
 }
 
 // VisibleUnder returns the Scope of a child table's records under one
@@ -1044,7 +1148,7 @@ func (p *Policy) VisibleUnder(ctx context.Context, tableName string, parent Gran
 	if t.parent == "" {
 		return Scope{}, fmt.Errorf("ownership: %s is not a child table; list its records with Visible", t.name)
 	}
-	if parent.table != t.parent || !parent.checked || (parent.action != Read && parent.action != Edit) {
+	if !parent.binding.matches(ctx) || (t.assignmentBound && parent.binding == nil) || parent.table != t.parent || !parent.checked || (parent.action != Read && parent.action != Edit) {
 		return Scope{}, fmt.Errorf("ownership: VisibleUnder(%q) needs the Grant from Check on the %s record, with ownership.Read or ownership.Edit", t.name, t.parent)
 	}
 	who := identity(ctx)
@@ -1053,18 +1157,19 @@ func (p *Policy) VisibleUnder(ctx context.Context, tableName string, parent Gran
 	c := p.fullCondition(t, true, used, who, link, inTeam)
 	c = cond{sql: "(" + c.sql + ") AND " + self + "." + q(t.parentCol) + " = ?", args: append(append([]any(nil), c.args...), parent.id), chain: c.chain}
 	p.noteUnder(ctx, t, opList, who, held, used, link, inTeam, true, &parent, "1")
-	return Scope{table: t.name, cond: c}, nil
+	return Scope{table: t.name, cond: c, binding: bindRequest(ctx, t, who)}, nil
 }
 
 // Grant is the proof that a person may take one action on one record, or
 // add one record. Only Check, Create, CreateUnder and an Unrestricted value
 // make a valid Grant; the zero Grant allows nothing.
 type Grant struct {
-	table  string
-	idCol  string
-	id     any
-	action Action
-	owner  string
+	binding *requestBinding
+	table   string
+	idCol   string
+	id      any
+	action  Action
+	owner   string
 	// cond is the reach condition Check decided the grant under, which
 	// Where repeats inside the statement that uses it.
 	cond cond
@@ -1090,10 +1195,14 @@ type Grant struct {
 // key in its SQL. A function that changes the record uses Where instead,
 // which also repeats the ownership rule inside the statement.
 func (g Grant) Record(tableName string, need Action) (any, error) {
-	if g.table == "" || g.table != tableName || g.action != need || need == create {
+	if g.binding != nil || !g.forRecord(tableName, need) {
 		return nil, ErrNoGrant
 	}
 	return g.id, nil
+}
+
+func (g Grant) forRecord(table string, action Action) bool {
+	return table != "" && g.table == table && action != create && g.action == action
 }
 
 // Where returns the condition for the statement that reads or changes the
@@ -1122,8 +1231,20 @@ func (g Grant) Where(tableName string, need Action) (string, []any, error) {
 // columns as "d"."column". alias must be a plain lower-case name, and not
 // the name of a parent table the condition reaches.
 func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []any, error) {
-	if _, err := g.Record(tableName, need); err != nil {
-		return "", nil, err
+	return g.WhereAsContext(context.Background(), tableName, need, alias)
+}
+
+// WhereContext checks the request that asks for the predicate. The store uses
+// the returned SQL and arguments within this request only. The statement
+// rechecks the row and team file when it executes.
+func (g Grant) WhereContext(ctx context.Context, table string, need Action) (string, []any, error) {
+	return g.WhereAsContext(ctx, table, need, table)
+}
+
+// WhereAsContext is WhereContext for a statement that aliases the table.
+func (g Grant) WhereAsContext(ctx context.Context, tableName string, need Action, alias string) (string, []any, error) {
+	if !g.forRecord(tableName, need) || !g.binding.matches(ctx) {
+		return "", nil, ErrNoGrant
 	}
 	if err := checkAlias(tableName, alias, g.cond.chain); err != nil {
 		return "", nil, err
@@ -1140,6 +1261,7 @@ func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []a
 	if c.sql == "" || switchedOff(g.table, g.action.String()) {
 		c = cond{sql: "1"}
 	}
+	c = g.binding.inFile(c)
 	where := q(alias) + "." + q(idCol) + " = ? AND (" + c.on(q(alias)) + ")"
 	return where, append([]any{g.id}, c.args...), nil
 }
@@ -1232,7 +1354,7 @@ func (g Grant) Parent(tableName string) (any, error) {
 	if _, err := g.Owner(tableName); err != nil {
 		return nil, err
 	}
-	if g.under == nil {
+	if g.under == nil || g.under.binding != nil {
 		return nil, ErrNoGrant
 	}
 	return g.under.id, nil
@@ -1245,10 +1367,19 @@ func (g Grant) Parent(tableName string) (any, error) {
 // person may not add under, the statement adds nothing and Changed answers
 // ErrNotFound.
 func (g Grant) Under(tableName string) (string, []any, error) {
-	if _, err := g.Parent(tableName); err != nil {
+	return g.UnderContext(context.Background(), tableName)
+}
+
+// UnderContext repeats the parent's permission in an INSERT ... SELECT for
+// this request. An assigned parent may have changed hands since CreateUnder.
+func (g Grant) UnderContext(ctx context.Context, tableName string) (string, []any, error) {
+	if _, err := g.Owner(tableName); err != nil {
 		return "", nil, err
 	}
-	return g.under.Where(g.under.table, Edit)
+	if g.under == nil {
+		return "", nil, ErrNoGrant
+	}
+	return g.under.WhereContext(ctx, g.under.table, Edit)
 }
 
 // Scope is the part of a table a person may read. The zero Scope allows
@@ -1261,8 +1392,9 @@ func (g Grant) Under(tableName string) (string, []any, error) {
 // record with a Grant from Check(..., Edit) and Grant.Where. kitlint warns
 // about a function that takes a Scope and changes rows.
 type Scope struct {
-	table string
-	cond  cond
+	binding *requestBinding
+	table   string
+	cond    cond
 }
 
 // Where returns the condition to add to a query's WHERE clause, with its
@@ -1283,13 +1415,25 @@ func (s Scope) Where(tableName string) (string, []any, error) {
 // columns as "d"."column". alias must be a plain lower-case name, and not
 // the name of a parent table the condition reaches.
 func (s Scope) WhereAs(tableName, alias string) (string, []any, error) {
-	if s.table == "" || s.table != tableName || s.cond.sql == "" {
+	return s.WhereAsContext(context.Background(), tableName, alias)
+}
+
+// WhereContext checks the request that asks for the list condition. Use
+// the returned SQL and arguments within this store operation only.
+func (s Scope) WhereContext(ctx context.Context, table string) (string, []any, error) {
+	return s.WhereAsContext(ctx, table, table)
+}
+
+// WhereAsContext is WhereContext for a statement that aliases the table.
+func (s Scope) WhereAsContext(ctx context.Context, tableName, alias string) (string, []any, error) {
+	if !s.binding.matches(ctx) || s.table == "" || s.table != tableName || s.cond.sql == "" {
 		return "", nil, ErrNoGrant
 	}
 	if err := checkAlias(tableName, alias, s.cond.chain); err != nil {
 		return "", nil, err
 	}
-	return s.cond.on(q(alias)), append([]any(nil), s.cond.args...), nil
+	c := s.binding.inFile(s.cond)
+	return c.on(q(alias)), append([]any(nil), c.args...), nil
 }
 
 // Everyone is the right to reach every record in one table, for a stated

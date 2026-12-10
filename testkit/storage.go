@@ -93,6 +93,7 @@ func (r *runner) setFlag(t *testing.T, rec manifest.Record, key string, who Iden
 }
 
 type savedRecord struct {
+	assignee                sql.NullString
 	owner, team, recordedBy string
 	sameParent              bool
 }
@@ -168,9 +169,13 @@ func findMarker(ctx context.Context, rd teamstore.Reader, rec manifest.Record, m
 		parentMatches = column(rec.Parent) + " = ?"
 		args = append([]any{parent}, args...)
 	}
+	assigneeColumn := "NULL"
+	if rec.Assignee != nil {
+		assigneeColumn = column(rec.Assignee.Column)
+	}
 	var owner, team, by sql.NullString
-	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.Team), column(rec.RecordedBy), parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
-	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &team, &by, &result.sameParent)
+	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.Team), column(rec.RecordedBy), assigneeColumn, parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
+	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &team, &by, &result.assignee, &result.sameParent)
 	result.owner, result.team, result.recordedBy = owner.String, team.String, by.String
 	return result, err
 }

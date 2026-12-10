@@ -228,6 +228,16 @@ func TestOwnershipAliases(t *testing.T) {
 	}
 }
 
+func TestOwnershipContextAliases(t *testing.T) {
+	root := t.TempDir()
+	src := strings.NewReplacer(".Where(", ".WhereContext(ctx, ", ".WhereAs(", ".WhereAsContext(ctx, ").Replace(aliasGo)
+	write(t, root, "internal/store/drafts.go", src)
+	fs := must(checkOwnershipCode(root, recordsManifest()))
+	if got := rules(fs); len(fs) != 2 || !strings.Contains(got, `calls drafts "d"`) || !strings.Contains(got, `calls drafts "x"`) {
+		t.Errorf("context-aware alias findings: %s", got)
+	}
+}
+
 const scopeChangeGo = `package store
 
 import (

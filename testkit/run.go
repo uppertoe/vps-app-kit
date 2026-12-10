@@ -144,6 +144,7 @@ type Options struct {
 
 type markerInfo struct {
 	table, owner string
+	assignment   *fixtureAssignment
 	// flagged is true when the record carries its table's read flag.
 	flagged bool
 	// parent is the record a child record belongs to, or nil.
@@ -276,6 +277,7 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 			}
 		}
 	}
+	r.checkAssignedCells(t, m, actions)
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
 	}
@@ -295,20 +297,31 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 				if key == Outsider && r.sharedTable(a.table) {
 					cell = r.sharedOutsiderCell(row)
 				}
-				t.Run(key, func(t *testing.T) {
-					switch a.kind {
-					case onRecord:
-						r.onRecord(t, row.ID, a, who, cell)
-					case onList:
-						r.onList(t, row.ID, a, who, cell)
-					case onCreate:
-						r.onCreate(t, row.ID, a, who, cell)
-					case onCreateUnder:
-						r.onCreateUnder(t, row.ID, a, who, cell)
-					case onCreateOnBehalf:
-						r.onCreateOnBehalf(t, row.ID, a, who, cell)
-					}
-				})
+				run := func(who Identity) {
+					t.Run(who.Key, func(t *testing.T) {
+						switch a.kind {
+						case onRecord:
+							r.onRecord(t, row.ID, a, who, cell)
+							r.checkOwnFile(t, row.ID, a, who, cell)
+						case onList:
+							r.onList(t, row.ID, a, who, cell)
+						case onCreate:
+							r.onCreate(t, row.ID, a, who, cell)
+						case onCreateUnder:
+							r.onCreateUnder(t, row.ID, a, who, cell)
+						case onCreateOnBehalf:
+							r.onCreateOnBehalf(t, row.ID, a, who, cell)
+						}
+					})
+				}
+				run(who)
+				if root, ok := r.o.Manifest.AssignmentRoot(a.table); ok && r.workerColumn(key, root) {
+					peer := who
+					peer.Key = "second-" + who.Key
+					peer.Email = "second-" + who.Email
+					r.ids[peer.Key] = peer
+					run(peer)
+				}
 			}
 		})
 	}
@@ -568,6 +581,9 @@ func (r *runner) seedExcept(t *testing.T, table, owner string, flagged bool, sta
 			flagged = false
 		}
 		m := markerInfo{table: table, owner: owner, flagged: flagged, team: r.seededTeam(t, table, key, owner)}
+		if rec.Assignee != nil {
+			m.assignment = &fixtureAssignment{key: key}
+		}
 		r.markers[marker] = m
 		r.info[table+"\x00"+key] = &m
 		r.seedChildren(t, table, key, owner, except)
@@ -745,6 +761,9 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 			other = r.ids[Owner].Email
 		}
 		names := forgedFields
+		if root, ok := r.o.Manifest.AssignmentRoot(table); ok && !r.isManager(who, root) {
+			names = append([]string{root.Assignee.Column, "assignee", "assigned_to"}, names...)
+		}
 		if rec, ok := r.o.Manifest.RecordFor(table); ok && rec.Owner != "" {
 			names = append([]string{rec.Owner}, names...)
 		}
@@ -883,7 +902,10 @@ func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok
 		}
 	}
 	if m.table == table {
-		return permits(cell, who.Key, whose(r.o.Manifest, m), m.flagged)
+		if _, assigned := r.o.Manifest.AssignmentRoot(m.table); assigned && !r.mayRead(who, m) {
+			return false
+		}
+		return r.cellAllows(cell, who, whose(r.o.Manifest, m), m.flagged, m)
 	}
 	// A record of another table appears on this page. It may, when the
 	// reader may read it under its own table's rules.
@@ -915,6 +937,9 @@ func (r *runner) mayRead(who Identity, m markerInfo) bool {
 		ok = holds(who, role)
 	case kind == manifest.ModeManaged:
 		ok = m.owner == who.Key || holds(who, role)
+		if rec.Assignee != nil && holds(who, rec.Assignee.Role) && !holds(who, role) {
+			ok = m.assignedTo(who)
+		}
 	default:
 		ok = m.owner == who.Key
 	}
@@ -971,18 +996,27 @@ func (r *runner) onRecord(t *testing.T, id string, a Action, who Identity, cell 
 	for _, flagged := range r.flags(a.table) {
 		// The outsider's column is about the other team's records only.
 		if who.Named() && (who.Key != Outsider || r.sharedTable(a.table)) {
-			r.onOne(t, id, a, who, cell, who.Key, flagged)
+			for _, assignee := range r.assignmentCases(a.table, who) {
+				r.onOne(t, id, a, who, cell, who.Key, flagged, assignee)
+			}
 		}
-		r.onOne(t, id, a, who, cell, other, flagged)
+		for _, assignee := range r.assignmentCases(a.table, who) {
+			r.onOne(t, id, a, who, cell, other, flagged, assignee)
+		}
 	}
 }
 
 // onOne tries the action by who on a fresh record owned by owner, flagged
 // or not, and checks the answer against the cell.
-func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cell, owner string, flagged bool) {
+func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cell, owner string, flagged bool, assignee string) {
 	t.Helper()
 	build := func(key string) func() *http.Request { return func() *http.Request { return a.record(key) } }
-	key, _ := r.seed(t, a.table, owner, flagged, a.state)
+	fresh := func() string {
+		key, _ := r.seed(t, a.table, owner, flagged, a.state)
+		r.assign(t, a.table, key, assignee)
+		return key
+	}
+	key := fresh()
 	whose := owner + "'s record"
 	if owner == who.Key {
 		whose = "their own record"
@@ -1003,13 +1037,15 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 		}
 	}
 	recordedBy := r.recordedByOf(t, a.table, key)
-	ok := permits(cell, who.Key, owner, flagged)
+	m := r.info[a.table+"\x00"+key]
+	ok := r.cellAllows(cell, who, owner, flagged, *m)
 	want := map[bool]Cell{true: Yes, false: No}[ok]
 	req := a.record(key)
 	w := r.do(t, who, req, a.table, true)
 	if otherFile.Team != "" && r.rowIn(t, a.table, key, otherFile) != "" {
 		fail(t, "%s put the record in %s, outside its team", what, otherFile.Team)
 	}
+	r.checkAssignment(t, what, who, *m, isWrite(req) && allowed(w.Code))
 	if !r.expect(t, what, w, want, cell) {
 		return
 	}
@@ -1023,7 +1059,7 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 		// in its final state. Try the refusals on a record the same write
 		// could still change.
 		if r.o.TeamStore != nil && r.o.Signer != nil && isWrite(req) {
-			key, _ = r.seed(t, a.table, owner, flagged, a.state)
+			key = fresh()
 		}
 		r.tampered(t, what, who, a, key)
 		return
@@ -1046,8 +1082,17 @@ func (r *runner) onOne(t *testing.T, id string, a Action, who Identity, cell Cel
 func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Cell) {
 	for _, k := range r.seeders() {
 		for _, flagged := range r.flags(a.table) {
-			r.seed(t, a.table, k, flagged, a.state)
+			for _, email := range r.assignmentCases(a.table, who) {
+				key, _ := r.seed(t, a.table, k, flagged, a.state)
+				r.assign(t, a.table, key, email)
+			}
 		}
+	}
+	var assignedMarker string
+	if cell == Assigned {
+		key, marker := r.seed(t, a.table, Peer, false, a.state)
+		r.assign(t, a.table, key, who.Email)
+		assignedMarker = marker
 	}
 	what := fmt.Sprintf("`%s` by %s", id, who.Key)
 	w := r.do(t, who, a.list(), a.table, false)
@@ -1067,6 +1112,9 @@ func (r *runner) onList(t *testing.T, id string, a Action, who Identity, cell Ce
 		return
 	}
 	r.leaks(t, what, who, a.table, cell, w)
+	if cell == Assigned && allowed(w.Code) && !strings.Contains(w.Body.String(), assignedMarker) {
+		fail(t, "%s omitted a record assigned to the reader", what)
+	}
 	if allowed(w.Code) {
 		r.partial(t, what, who, a.table, cell, a.list)
 		r.tampered(t, what, who, a, "")
@@ -1143,11 +1191,17 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		r.leaks(t, what, who, a.table, cell, w)
 		return
 	}
-	r.markers[marker] = markerInfo{table: a.table, owner: who.Key, team: team}
+	m := markerInfo{table: a.table, owner: who.Key, team: team}
+	if rec.Assignee != nil {
+		m.assignment = &fixtureAssignment{email: saved.assignee.String}
+	}
+	r.markers[marker] = m
 	r.leaks(t, what, who, a.table, cell, w)
 	switch {
 	case !found:
 		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
+	case rec.Assignee != nil && !r.isManager(who, rec) && saved.assignee.Valid:
+		fail(t, "%s set an assignment on a new record", what)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
 	case (rec.Team != "" || r.inTeamFile(a.table)) && team != who.Team:
@@ -1273,62 +1327,72 @@ func (r *runner) onCreateUnder(t *testing.T, id string, a Action, who Identity, 
 		owners = []string{who.Key, other}
 	}
 	for _, po := range owners {
-		parentKey, _ := r.seed(t, rec.ChildOf, po, false, a.state)
-		whose := po + "'s record"
-		if po == who.Key {
-			whose = "their own record"
+		for _, assignee := range r.assignmentCases(rec.ChildOf, who) {
+			r.tryChild(t, id, a, who, cell, rec, po, assignee)
 		}
-		what := fmt.Sprintf("`%s` by %s under %s", id, who.Key, whose)
-		ok := permits(cell, who.Key, po, false)
-		want := map[bool]Cell{true: Yes, false: No}[ok]
-		marker := r.newMarker()
-		w := r.do(t, who, a.under(parentKey, marker), a.table, true)
-		if !r.expect(t, what, w, want, cell) {
-			continue
-		}
-		saved, found := r.saved(t, a.table, marker, parentKey)
-		owner := saved.owner
-		if !allowed(w.Code) {
-			if found {
-				fail(t, "%s was refused, but the record was saved", what)
-			}
-			r.leaks(t, what, who, a.table, cell, w)
-			if cell != No && w.Code != http.StatusNotFound {
-				fail(t, "%s answered %d; the matrix says %s, so a record the reader may not add under must answer 404, as a record that does not exist does", what, w.Code, cell)
-			}
-			if po != who.Key {
-				missingMarker := r.newMarker()
-				missing := r.do(t, who, a.under(r.o.MissingID, missingMarker), a.table, true)
-				if r.o.TeamStore != nil {
-					if _, saved := r.saved(t, a.table, missingMarker, r.o.MissingID); saved {
-						fail(t, "%s saved a child for a parent that does not exist", what)
-					}
-				}
-				if normal(missing) != normal(w) {
-					fail(t, "`%s` by %s answers under %s (%d) differently from under a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, whose, w.Code, missing.Code)
-				}
-			}
-			continue
-		}
-		m := markerInfo{table: a.table, owner: po, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: saved.team}
-		if rec.Owner != "" {
-			m.owner = who.Key
-		}
-		if (rec.Team != "" || r.inTeamFile(a.table)) && m.parent != nil && saved.team != m.parent.team {
-			fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, saved.team, rec.ChildOf, m.parent.team)
-		}
-		r.markers[marker] = m
-		r.leaks(t, what, who, a.table, cell, w)
-		switch {
-		case !found:
-			fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
-		case rec.Owner != "" && owner != who.Email:
-			fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's CreateUnder grant, never from the form", what, owner, who.Email)
-		case !saved.sameParent:
-			fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
-		}
-		r.tampered(t, what, who, a, parentKey)
 	}
+}
+
+func (r *runner) tryChild(t *testing.T, id string, a Action, who Identity, cell Cell, rec manifest.Record, po, assignee string) {
+	t.Helper()
+	parentKey, _ := r.seed(t, rec.ChildOf, po, false, a.state)
+	r.assign(t, rec.ChildOf, parentKey, assignee)
+	parent := r.info[rec.ChildOf+"\x00"+parentKey]
+	whose := po + "'s record"
+	if po == who.Key {
+		whose = "their own record"
+	}
+	what := fmt.Sprintf("`%s` by %s under %s", id, who.Key, whose)
+	ok := r.cellAllows(cell, who, po, false, *parent)
+	want := map[bool]Cell{true: Yes, false: No}[ok]
+	marker := r.newMarker()
+	w := r.do(t, who, a.under(parentKey, marker), a.table, true)
+	r.checkAssignment(t, what, who, *parent, false)
+	if !r.expect(t, what, w, want, cell) {
+		return
+	}
+	saved, found := r.saved(t, a.table, marker, parentKey)
+	owner := saved.owner
+	if !allowed(w.Code) {
+		if found {
+			fail(t, "%s was refused, but the record was saved", what)
+		}
+		r.leaks(t, what, who, a.table, cell, w)
+		if cell != No && w.Code != http.StatusNotFound {
+			fail(t, "%s answered %d; the matrix says %s, so a record the reader may not add under must answer 404, as a record that does not exist does", what, w.Code, cell)
+		}
+		if po != who.Key {
+			missingMarker := r.newMarker()
+			missing := r.do(t, who, a.under(r.o.MissingID, missingMarker), a.table, true)
+			if r.o.TeamStore != nil {
+				if _, saved := r.saved(t, a.table, missingMarker, r.o.MissingID); saved {
+					fail(t, "%s saved a child for a parent that does not exist", what)
+				}
+			}
+			if normal(missing) != normal(w) {
+				fail(t, "`%s` by %s answers under %s (%d) differently from under a record that does not exist (%d), which tells the reader that the record exists", id, who.Key, whose, w.Code, missing.Code)
+			}
+		}
+		return
+	}
+	m := markerInfo{table: a.table, owner: po, parent: parent, team: saved.team}
+	if rec.Owner != "" {
+		m.owner = who.Key
+	}
+	if (rec.Team != "" || r.inTeamFile(a.table)) && m.parent != nil && saved.team != m.parent.team {
+		fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, saved.team, rec.ChildOf, m.parent.team)
+	}
+	r.markers[marker] = m
+	r.leaks(t, what, who, a.table, cell, w)
+	switch {
+	case !found:
+		fail(t, "%s was allowed, but no record in %s holds its marker; build the request so that the marker is saved in the record", what, a.table)
+	case rec.Owner != "" && owner != who.Email:
+		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's CreateUnder grant, never from the form", what, owner, who.Email)
+	case !saved.sameParent:
+		fail(t, "%s saved the record under another %s record than %s; take the parent from ownership's CreateUnder grant, never from the form", what, rec.ChildOf, parentKey)
+	}
+	r.tampered(t, what, who, a, parentKey)
 }
 
 // sample builds one request for the action, for comparing it with the

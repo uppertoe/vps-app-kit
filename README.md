@@ -1136,6 +1136,65 @@ another, or a hand-written form or `fetch` that leaves the binding out, is refus
 `{{teamField}}` (`router.TeamField(ctx)`) in each form, and `hx-headers='{{teamHeaders}}'`
 (`router.TeamHeaders(ctx)`) on htmx requests.
 
+### Work assigned to one person
+
+A team's requests can have both a sender and an assigned worker. Add a nullable
+`TEXT` column with the ordinary SQLite collation in a team migration. Existing
+rows start unassigned. An index on the column helps with the worker's list.
+
+```yaml
+- table: requests
+  label: Requests
+  owner: author_email
+  assignee: {column: assignee_email, role: volunteer}
+  read: managed:admin
+  change: managed:admin
+```
+
+An administrator can read and change the team's requests, including when they
+also hold the volunteer role. A volunteer can read, list, comment on and change
+requests assigned to their signed address. Their own unassigned submissions
+stay off their list. Other members keep access to the requests they sent.
+A child table can narrow its parent's rule, as internal notes do with
+`read: role:admin` and `change: role:admin`.
+
+Pass the request context to `grant.WhereContext(ctx, "requests", ownership.Edit)`
+inside the store. Use `scope.WhereContext` for a list, `WhereAsContext` for an
+aliased table, and `grant.UnderContext(ctx, "comments")` for a child insert.
+Build the condition inside each store operation with that operation's request
+context. The accessor checks the caller then. At execution the SQL checks
+the current assignment and the identity stored in the team file. Keep the
+returned SQL and arguments within the request. Reusing them in another
+request on the same file would reuse the first caller's predicate.
+Reserve assignment changes for the signed manager route. Store a blank
+selection as SQL `NULL` and validate a named selection with
+`ownership.PlainAddress` before saving the normalized address.
+
+A sender can confirm a resolution even if they now volunteer and cannot open
+the request. Check the root record with `ownership.EditOwn` and spend that
+grant on the confirmation statement.
+
+```go
+func confirm(ctx context.Context, tx *sql.Tx, grant ownership.Grant) error {
+    where, args, err := grant.WhereContext(ctx, "requests", ownership.EditOwn)
+    if err != nil {
+        return err
+    }
+    return ownership.Changed(tx.ExecContext(ctx,
+        "UPDATE requests SET state = 'confirmed' WHERE state = 'resolved' AND "+where,
+        args...))
+}
+```
+
+Return the outcome of confirmation. Keep the thread on the ordinary read
+route and any audit entry in the same transaction as the state change.
+In the access matrix, write `assigned` in the volunteer's column for
+assigned work and `own` for confirmation. The standard file-backed runner
+seeds the sender and assignment independently and tests two people with the
+volunteer role. The list includes the fixture marker for an assigned request.
+[The runnable example](testkit/assignedexample) covers these routes and their
+matrix.
+
 ### Records added for someone else
 
 Some records are added by one person and belong to another, such as a loan

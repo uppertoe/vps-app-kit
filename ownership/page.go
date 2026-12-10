@@ -85,10 +85,16 @@ func Page(m *manifest.Manifest) string {
 	}
 	for _, r := range m.Records {
 		read := under(r, r.Read, "read", who(r.Read))
+		change := under(r, r.Change, "change", who(r.Change))
+		if r.Assignee != nil {
+			_, manager, _ := manifest.ParseMode(r.Read)
+			read = "Everyone with the " + cell(label[manager]) + " role. Others with the " + cell(label[r.Assignee.Role]) + " role see only records assigned to them. Other members see their own."
+			change = "The same people who may read the record. A sender-only action applies to the person who submitted it."
+		}
 		if r.ReadFlag != "" {
 			read += ", and everyone who can open the page once the record's `" + r.ReadFlag + "` column is set"
 		}
-		line := "| " + cell(r.Label) + " (`" + r.Table + "`) | " + read + " | " + under(r, r.Change, "change", who(r.Change)) + " |"
+		line := "| " + cell(r.Label) + " (`" + r.Table + "`) | " + read + " | " + change + " |"
 		if adds {
 			add := who(r.CreateMode())
 			if kind, _, _ := manifest.ParseMode(r.CreateMode()); kind == manifest.ModePrivate || kind == manifest.ModeManaged {

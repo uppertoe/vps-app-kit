@@ -129,6 +129,26 @@ capabilities:
       - cmd/kitlint/ownership_test.go
     assurance: [App kit]
 
+  - id: circuit.assigned-record-access
+    name: Access to assigned records
+    kind: feature
+    summary: A team app can limit a worker to records assigned to their signed address and give the sender a separate action on their own record.
+    aka: [assigned volunteer, assignee, sender confirmation, EditOwn]
+    parent: circuit.record-ownership
+    code:
+      - manifest/assignee.go
+      - ownership/assignee.go
+      - ownership/ownership.go
+      - testkit/assigned.go
+    tests:
+      - manifest/assignee_test.go
+      - ownership/assignee_test.go
+      - ownership/assignee_mutate_test.go
+      - testkit/assignedexample/assigned_test.go
+      - cmd/kitmutate/assigned_e2e_test.go
+    docs: [README.md, testkit/assignedexample/access-matrix.md]
+    assurance: [App kit]
+
   - id: circuit.sqlite-hardening
     name: Hardened SQLite with query counts
     kind: capability

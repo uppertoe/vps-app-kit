@@ -20,6 +20,8 @@ const (
 	// anyone else's, with 404. On a list, the person sees only their own
 	// records.
 	Own Cell = "own"
+	// Assigned admits records assigned to the signed holder of the declared role.
+	Assigned Cell = "assigned"
 	// Flagged allows the action on any record that carries the table's
 	// read flag (read_flag in app.yaml) and refuses it, with 404, on every
 	// record that does not, the person's own included. Every row on a
@@ -33,7 +35,7 @@ const (
 
 // cellWords maps what a cell may say to its value.
 var cellWords = map[string]Cell{
-	"yes": Yes, "no": No, "own": Own, "flagged": Flagged,
+	"yes": Yes, "no": No, "own": Own, "assigned": Assigned, "flagged": Flagged,
 	"own or flagged": OwnOrFlagged, "own+flagged": OwnOrFlagged, "own, flagged": OwnOrFlagged,
 }
 
@@ -226,7 +228,7 @@ func ParseMatrix(src string) (*Matrix, error) {
 				}
 				v, ok := cellWords[strings.Join(strings.Fields(strings.ToLower(strings.Trim(c, "* "))), " ")]
 				if !ok {
-					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, flagged or own or flagged", cols[j], row.ID, c)
+					bad(n, "the %s cell of `%s` reads %q; write yes, no, own, assigned, flagged or own or flagged", cols[j], row.ID, c)
 					continue
 				}
 				if cols[j] == Outsider && v != No {
