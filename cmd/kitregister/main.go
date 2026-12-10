@@ -103,7 +103,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if o == "" {
 			o = "feature-register-snapshot.json"
 		}
-		if err := register.Refresh(cs, o); err != nil {
+		unavailable, err := register.Refresh(cs, o)
+		for _, observation := range unavailable {
+			fmt.Fprintln(stderr, "kitregister: unable to refresh", observation)
+		}
+		if err != nil {
 			fmt.Fprintln(stderr, "kitregister:", err)
 			return 2
 		}
@@ -121,7 +125,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		hits := register.Find(cs, snap, deployed, strings.Join(fs.Args(), " "), *n, *controls)
+		var unread []string
+		for _, c := range cs {
+			if c.Manifest == nil {
+				unread = append(unread, c.Source.Name)
+			}
+		}
 		if *asJSON {
+			if len(unread) > 0 {
+				fmt.Fprintln(stderr, "kitregister: sources not read:", strings.Join(unread, ", "))
+			}
 			rows := make([]map[string]any, 0, len(hits))
 			for _, h := range hits {
 				row := map[string]any{"score": h.Score, "kind": h.Doc.Kind, "id": h.Doc.ID, "title": h.Doc.Title, "text": h.Doc.Text, "source": h.Doc.Source}
@@ -140,12 +153,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, register.FormatHit(i+1, h.Doc))
 		}
 		msg := "\nA search that finds nothing is not proof that nothing exists: read the code as well."
-		var unread []string
-		for _, c := range cs {
-			if c.Manifest == nil {
-				unread = append(unread, c.Source.Name)
-			}
-		}
 		if len(unread) > 0 {
 			msg += " Not read: " + strings.Join(unread, ", ") + "."
 		}

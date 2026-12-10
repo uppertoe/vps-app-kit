@@ -25,6 +25,7 @@ type Repo struct {
 	reusesAppCI           bool
 	flowsRead             bool
 	tags                  map[string]string
+	releaseTags           map[string][]string
 	tagTrees              map[string]*Repo
 }
 
@@ -53,7 +54,7 @@ func OpenRepo(name, path, ref string) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Repo{Name: name, Path: path, SHA: strings.TrimSpace(sha), files: map[string]bool{}, dirs: map[string]bool{}, tags: map[string]string{}, tagTrees: map[string]*Repo{}}
+	r := &Repo{Name: name, Path: path, SHA: strings.TrimSpace(sha), files: map[string]bool{}, dirs: map[string]bool{}, tags: map[string]string{}, releaseTags: map[string][]string{}, tagTrees: map[string]*Repo{}}
 	shallow, err := git(path, "rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return nil, err
@@ -233,11 +234,24 @@ func (r *Repo) firstTag(commits, paths []string) string {
 	if t, ok := r.tags[key]; ok {
 		return t
 	}
-	out, _ := git(r.Path, "tag", "--contains", commits[0], "--merged", r.SHA, "--sort=version:refname", "--sort=creatordate")
-	for _, tag := range strings.Fields(out) {
-		if !tagRE.MatchString(tag) || !r.tagContains(tag, commits[1:]) {
-			continue
+	tags := r.releaseTagsContaining(commits[0])
+	for _, commit := range commits[1:] {
+		containing := map[string]bool{}
+		for _, tag := range r.releaseTagsContaining(commit) {
+			containing[tag] = true
 		}
+		var shared []string
+		for _, tag := range tags {
+			if containing[tag] {
+				shared = append(shared, tag)
+			}
+		}
+		tags = shared
+		if len(tags) == 0 {
+			break
+		}
+	}
+	for _, tag := range tags {
 		if len(paths) > 0 {
 			tree := r.openTag(tag)
 			if tree == nil || !allPathsExist(tree, paths) {
@@ -251,6 +265,21 @@ func (r *Repo) firstTag(commits, paths []string) string {
 	return ""
 }
 
+func (r *Repo) releaseTagsContaining(commit string) []string {
+	if tags, ok := r.releaseTags[commit]; ok {
+		return tags
+	}
+	out, _ := git(r.Path, "tag", "--contains", commit, "--merged", r.SHA, "--sort=version:refname", "--sort=creatordate")
+	var tags []string
+	for _, tag := range strings.Fields(out) {
+		if tagRE.MatchString(tag) {
+			tags = append(tags, tag)
+		}
+	}
+	r.releaseTags[commit] = tags
+	return tags
+}
+
 func (r *Repo) openTag(tag string) *Repo {
 	if tag == "" {
 		return nil
@@ -258,7 +287,10 @@ func (r *Repo) openTag(tag string) *Repo {
 	if tree, ok := r.tagTrees[tag]; ok {
 		return tree
 	}
-	tree, _ := OpenRepo(r.Name, r.Path, "refs/tags/"+tag)
+	var tree *Repo
+	if id, err := git(r.Path, "show-ref", "--verify", "--hash", "--", "refs/tags/"+tag); err == nil {
+		tree, _ = OpenRepo(r.Name, r.Path, strings.TrimSpace(id))
+	}
 	r.tagTrees[tag] = tree
 	return tree
 }

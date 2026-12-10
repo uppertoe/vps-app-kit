@@ -347,6 +347,10 @@ func TestAllCitedCodeMustReachARelease(t *testing.T) {
 	if s.Deployed != "unknown" {
 		t.Fatalf("unavailable deployment tag: got %+v", s)
 	}
+	s = Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.02~0"}, nil)["toy.rollback"]
+	if s.Deployed != "unknown" {
+		t.Fatalf("a revision expression is not a deployment tag: got %+v", s)
+	}
 }
 
 func TestSearchFindsAnAcceptedDecisionWithoutAManifestEntry(t *testing.T) {
@@ -455,5 +459,47 @@ func TestDeploymentRequiresEvidenceInTheTagsTree(t *testing.T) {
 	s := Derive(cs[0], cs, &Snapshot{}, map[string]string{"Toy": "v2026.01.02"}, nil)["toy.rollback"]
 	if s.FirstRelease != "v2026.01.01" || !strings.HasPrefix(s.Deployed, "no") {
 		t.Fatalf("the deployed tag removed the capability: %+v", s)
+	}
+}
+
+func TestRefreshPreservesAnExistingSnapshotOnTotalFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	gh := filepath.Join(dir, "gh")
+	out := filepath.Join(dir, "snapshot.json")
+	previous := `{"fetched":"previous","prs":{}}`
+	if err := os.WriteFile(out, []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cs := []*Component{{
+		Source:   Source{Name: "Toy", Repo: "toy", GitHub: "example/toy", CI: "ci.yml"},
+		Manifest: &Manifest{Capabilities: []Cap{{PRs: []string{"toy#1", "unknown#2"}}}},
+	}}
+	if unavailable, err := Refresh(cs, out); err == nil || len(unavailable) != 3 {
+		t.Fatalf("unavailable=%v error=%v", unavailable, err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil || string(data) != previous {
+		t.Fatalf("previous snapshot changed: %s, %v", data, err)
+	}
+	if err := os.WriteFile(gh, []byte(`#!/bin/sh
+if [ "$1" = pr ]; then
+    printf '%s\n' '{"state":"OPEN","mergedAt":null,"title":"Build it"}'
+    exit 0
+fi
+exit 7
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	unavailable, err := Refresh(cs, out)
+	if err != nil || len(unavailable) != 2 {
+		t.Fatalf("partial refresh unavailable=%v error=%v", unavailable, err)
+	}
+	snap, err := LoadSnapshot(out)
+	if err != nil || snap.PRs["toy#1"].State != "OPEN" || len(snap.PRs) != 1 || len(snap.CI) != 0 {
+		t.Fatalf("partial snapshot %+v, %v", snap, err)
 	}
 }

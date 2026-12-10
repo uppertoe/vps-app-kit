@@ -47,6 +47,13 @@ func TestAnAppReadsItsOwnManifestWithNoSourcesFile(t *testing.T) {
 		}
 	}
 
+	write("sources.yaml", "schema: 1\ncomponents: [{name: Unavailable, repo: missing, ref: HEAD, manifest: capabilities.yaml}]\n")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"find", "-dir", dir, "-sources", filepath.Join(dir, "sources.yaml"), "-checkouts", dir, "-json", "swaps"}, nil, &out, &errb); code != 0 || strings.TrimSpace(out.String()) != "[]" || !strings.Contains(errb.String(), "sources not read: Unavailable") {
+		t.Fatalf("an incomplete JSON search must disclose the unavailable source: %d, %q, %q", code, out.String(), errb.String())
+	}
+
 	if code := run([]string{"bogus"}, nil, &out, &errb); code != 2 {
 		t.Fatalf("an unknown command must exit 2, got %d", code)
 	}

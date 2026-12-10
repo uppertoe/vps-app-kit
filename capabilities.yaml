@@ -347,7 +347,8 @@ capabilities:
 
   - id: circuit.offline-test-data
     name: Synthetic data for offline testing
-    kind: capability
+    kind: feature
+    parent: circuit.testkit
     summary: An app can seed repeatable synthetic data for performance tests, using offline team identities for team-owned records.
     aka: [seed, seeder, test data, offline seeding, kitseed]
     code:

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -423,45 +424,76 @@ func validateImpactDeclaration(previous, current *Manifest, decl string) []strin
 	return problems
 }
 
-// Refresh writes a snapshot of pull request and CI state using the gh command.
-func Refresh(cs []*Component, out string) error {
+// Refresh writes observations from gh and returns any unavailable results.
+// A total fetch failure leaves an existing snapshot intact.
+func Refresh(cs []*Component, out string) ([]string, error) {
 	snap := Snapshot{Fetched: time.Now().UTC().Format("2006-01-02T15:04Z"), PRs: map[string]PRState{}, CI: map[string]CIState{}}
-	gh := map[string]string{}
+	repos := map[string]string{}
 	for _, c := range cs {
-		gh[c.Source.Repo] = c.Source.GitHub
+		repos[c.Source.Repo] = c.Source.GitHub
 	}
+	var unavailable []string
+	seen := map[string]bool{}
 	for _, c := range cs {
 		if c.Manifest == nil || c.Source.GitHub == "" {
 			continue
 		}
 		for _, cp := range c.Manifest.Capabilities {
 			for _, ref := range cp.PRs {
-				m := prRef.FindStringSubmatch(ref)
-				if m == nil {
+				if seen[ref] {
 					continue
 				}
-				target := gh[m[1]]
-				if target == "" {
-					continue
-				}
-				b, err := exec.Command("gh", "pr", "view", m[2], "-R", target, "--json", "state,mergedAt,title").Output()
-				if err != nil {
-					continue
-				}
-				var d struct{ State, MergedAt, Title string }
-				if json.Unmarshal(b, &d) == nil {
-					snap.PRs[ref] = PRState{State: d.State, Merged: d.MergedAt != "", Title: d.Title}
+				seen[ref] = true
+				state, ok := refreshPR(ref, repos)
+				if ok {
+					snap.PRs[ref] = state
+				} else {
+					unavailable = append(unavailable, "pull request "+ref)
 				}
 			}
 		}
 		if c.Source.CI != "" {
 			b, err := exec.Command("gh", "run", "list", "-R", c.Source.GitHub, "--workflow", c.Source.CI, "--branch", "main", "--limit", "1", "--json", "conclusion,headSha").Output()
-			var d []CIState
-			if err == nil && json.Unmarshal(b, &d) == nil && len(d) > 0 {
-				snap.CI[c.Source.Repo] = d[0]
+			var runs []CIState
+			if err == nil && json.Unmarshal(b, &runs) == nil && len(runs) > 0 && runs[0].HeadSHA != "" {
+				snap.CI[c.Source.Repo] = runs[0]
+			} else {
+				unavailable = append(unavailable, "CI for "+c.Source.Name)
 			}
 		}
 	}
-	b, _ := json.MarshalIndent(snap, "", " ")
-	return os.WriteFile(out, append(b, '\n'), 0o644)
+	if len(snap.PRs) == 0 && len(snap.CI) == 0 {
+		return unavailable, fmt.Errorf("refresh could not obtain any GitHub observations")
+	}
+	b, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return unavailable, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(out), ".kitregister-snapshot-*")
+	if err != nil {
+		return unavailable, err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(append(b, '\n'))
+	closeErr := f.Close()
+	if writeErr != nil {
+		return unavailable, writeErr
+	}
+	if closeErr != nil {
+		return unavailable, closeErr
+	}
+	return unavailable, os.Rename(f.Name(), out)
+}
+
+func refreshPR(ref string, repos map[string]string) (PRState, bool) {
+	m := prRef.FindStringSubmatch(ref)
+	if m == nil || repos[m[1]] == "" {
+		return PRState{}, false
+	}
+	b, err := exec.Command("gh", "pr", "view", m[2], "-R", repos[m[1]], "--json", "state,mergedAt,title").Output()
+	var d struct{ State, MergedAt, Title string }
+	if err != nil || json.Unmarshal(b, &d) != nil || d.State == "" {
+		return PRState{}, false
+	}
+	return PRState{State: d.State, Merged: d.MergedAt != "", Title: d.Title}, true
 }

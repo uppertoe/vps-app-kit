@@ -69,7 +69,7 @@ The decision column reads a decision record and never writes one. A superseded r
 
 `kitregister generate` writes the register as Markdown. It reads each component at a commit that a sources file pins, using git objects and not the working tree, and it holds no clock. The same pinned Git objects, release tags, snapshot and deployment arguments produce the same output. The page begins with a table of the commits it read, their dates and whether each repository could be read. Use a full checkout with release tags to measure availability. A shallow checkout gives unknown release history. A repository that cannot be read, because it is private or has no checkout, shows every cell as unknown and a line saying why.
 
-Git alone cannot give the state of a pull request that has not merged, or a CI result. `kitregister refresh` writes both to a JSON snapshot using `gh`, and the generator reads it if it is given. Without it, a pull request is known only if its merge appears in a commit subject, and the rest are unknown. The register is built on demand, and is not committed, because a committed copy would change with every commit.
+`kitregister refresh` uses `gh` to collect pull request and CI state in a JSON snapshot. It reports unavailable observations, and keeps the previous snapshot if every fetch fails. With Git alone, the tool can infer a pull request's merge from a matching commit subject. The register is built on demand, and is not committed, because a committed copy would change with every commit.
 
 ## Declaring feature impact in a pull request
 
