@@ -1231,7 +1231,7 @@ func (g Grant) Where(tableName string, need Action) (string, []any, error) {
 // columns as "d"."column". alias must be a plain lower-case name, and not
 // the name of a parent table the condition reaches.
 func (g Grant) WhereAs(tableName string, need Action, alias string) (string, []any, error) {
-	return g.WhereAsContext(nil, tableName, need, alias)
+	return g.WhereAsContext(context.Background(), tableName, need, alias)
 }
 
 // WhereContext checks the request that asks for the predicate. The store uses
@@ -1367,7 +1367,7 @@ func (g Grant) Parent(tableName string) (any, error) {
 // person may not add under, the statement adds nothing and Changed answers
 // ErrNotFound.
 func (g Grant) Under(tableName string) (string, []any, error) {
-	return g.UnderContext(nil, tableName)
+	return g.UnderContext(context.Background(), tableName)
 }
 
 // UnderContext repeats the parent's permission in an INSERT ... SELECT for
@@ -1415,7 +1415,7 @@ func (s Scope) Where(tableName string) (string, []any, error) {
 // columns as "d"."column". alias must be a plain lower-case name, and not
 // the name of a parent table the condition reaches.
 func (s Scope) WhereAs(tableName, alias string) (string, []any, error) {
-	return s.WhereAsContext(nil, tableName, alias)
+	return s.WhereAsContext(context.Background(), tableName, alias)
 }
 
 // WhereContext checks the request that asks for the list condition. Use
