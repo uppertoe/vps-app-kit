@@ -18,8 +18,8 @@ func (m *Manifest) ValidateAssignee(r Record) error {
 	}
 	kind, manager, ok := ParseMode(r.Read)
 	switch {
-	case !m.TeamFiles() || (r.Scope != "" && r.Scope != ScopeTeam) || r.IsChild() || r.Parent != "" || r.ReadFlag != "" || r.Baseline || r.Team != "":
-		return fmt.Errorf("%s: assignee needs a root team-file table with no shared read flag or baseline", r.Table)
+	case !m.TeamScoped() || (r.Scope != "" && r.Scope != ScopeTeam) || r.IsChild() || r.Parent != "" || r.ReadFlag != "":
+		return fmt.Errorf("%s: assignee needs a root team-file table with no shared read flag", r.Table)
 	case !ok || kind != ModeManaged || r.Change != r.Read || !SQLiteName.MatchString(r.Owner) || r.OnBehalf() || r.RecordedBy != "":
 		return fmt.Errorf("%s: assignee needs an owner and the same managed role for read and change", r.Table)
 	case !SQLiteName.MatchString(a.Column) || a.Column == r.IDColumn() || a.Column == r.Owner:

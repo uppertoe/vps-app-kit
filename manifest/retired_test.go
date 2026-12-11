@@ -21,8 +21,8 @@ func TestRemovedTeamKeysAreRefusedWithoutRelaxingUnknownFields(t *testing.T) {
 	if _, err := Parse([]byte(head + "teems: {label: Team}\n")); err == nil {
 		t.Fatal("unknown field accepted")
 	}
-	m, err := Parse([]byte(head + "teams: {label: Team}\nrecords: [{table: a, label: A, owner: o, team: w, read: private, change: private}]\n"))
-	if err != nil || !m.TeamScoped() || len(m.Deprecated) != 0 || m.Resolve() != nil {
+	m, err := Parse([]byte(head + "teams: {label: Team}\nrecords: [{table: a, label: A, owner: o, read: private, change: private}]\n"))
+	if err != nil || !m.TeamScoped() || m.ScopeOf("a") != ScopeTeam {
 		t.Fatalf("canonical manifest: %v, %v", m, err)
 	}
 }

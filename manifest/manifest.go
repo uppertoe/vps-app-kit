@@ -83,11 +83,7 @@ type Manifest struct {
 	// it, and kitlint warns on SQL that names one of these tables outside a
 	// checked function.
 	Records []Record `yaml:"records"`
-	// Teams, when set, keeps every table under records apart for each
-	// team, such as a team: each table names the column that holds
-	// its team, and package ownership adds that column's condition to
-	// every check, list, count and export. The team comes only from the
-	// gateway (gateway.Identity.Team).
+	// Teams keeps each team’s records in its own SQLite file. A shared app table declares scope: app.
 	Teams *Teams `yaml:"teams"`
 	// Deprecated is retained for callers that inspect older manifest metadata.
 	// Parse refuses removed keys and leaves this list empty.
@@ -107,13 +103,6 @@ type Teams struct {
 	// Label names one team in plain words, such as "Team", for the
 	// generated records page.
 	Label string `yaml:"label"`
-	// Storage says where each team's records are kept. "files" keeps every
-	// team's records in a SQLite file of its own (package teamstore), so a
-	// table has no team column and a table the whole organisation shares says
-	// scope: app. "rows" or empty keeps all teams in the app's one database,
-	// told apart by a team column on each table, which is the layout before
-	// teamstore and is removed in a later release.
-	Storage string `yaml:"storage"`
 }
 
 // Record declares one table of records that belong to people.
@@ -186,41 +175,15 @@ type Record struct {
 	// Parent is the column holding the key of the parent record, required
 	// with ChildOf.
 	Parent string `yaml:"parent"`
-	// Team is the column holding the team a record belongs to. It is
-	// required on every table when the app declares teams, and refused
-	// otherwise.
-	Team string `yaml:"team"`
-	// Baseline makes the rows whose team column is NULL a shared
-	// baseline: every team may read them, under the read mode, and
-	// nobody may change them through a grant. Seed data that every team
-	// starts from, such as the resources a booking app offers, is such a
-	// baseline. Optional; needs Team.
-	Baseline bool `yaml:"baseline"`
-	// Scope is where the table lives when teams keep their records in files
-	// (teams.storage: files). "team", or empty, means each team's file, and is
-	// what a records table is unless it says otherwise. "app" means the
-	// app's one database, shared by every team, and needs a Reason. It is
-	// refused when the app keeps teams in rows.
+	// Scope defaults to team. A shared app table declares app and gives a Reason.
 	Scope string `yaml:"scope"`
 }
-
-// Storage values for Teams.Storage.
-const (
-	StorageRows  = "rows"
-	StorageFiles = "files"
-)
 
 // Scope values for Record.Scope.
 const (
 	ScopeTeam = "team"
 	ScopeApp  = "app"
 )
-
-// TeamFiles reports whether each team's records are kept in a file of its
-// own.
-func (m *Manifest) TeamFiles() bool {
-	return m.Teams != nil && m.Teams.Storage == StorageFiles
-}
 
 // AppScope reports whether the table is declared scope: app, which is only
 // ever so when teams keep their records in files.
@@ -230,7 +193,7 @@ func (r Record) AppScope() bool { return r.Scope == ScopeApp }
 // teams keep their records in files, and "" otherwise, or when the table is
 // not declared.
 func (m *Manifest) ScopeOf(table string) string {
-	if !m.TeamFiles() {
+	if !m.TeamScoped() {
 		return ""
 	}
 	for _, r := range m.Records {
@@ -456,7 +419,12 @@ func Parse(b []byte) (*Manifest, error) {
 			return nil, errors.New("app.yaml: tenancy was removed in v0.30.0; use teams")
 		}
 		if strings.Contains(err.Error(), "field tenant not found in type manifest.Record") {
-			return nil, errors.New("app.yaml: a record's tenant key was removed in v0.30.0; use team")
+			return nil, errors.New("app.yaml: a record's tenant key was removed in v0.30.0; remove it; the team file isolates the record")
+		}
+		for _, field := range []string{"storage not found in type manifest.Teams", "team not found in type manifest.Record", "baseline not found in type manifest.Record"} {
+			if strings.Contains(err.Error(), "field "+field) {
+				return nil, fmt.Errorf("app.yaml: team records live in separate files; remove the obsolete declaration: %w", err)
+			}
 		}
 		return nil, fmt.Errorf("app.yaml: %w", err)
 	}
@@ -635,56 +603,27 @@ func (m *Manifest) validateTeams(bad func(string, ...any)) {
 		if len(m.Records) == 0 {
 			bad("teams is declared, but records declares no table to keep apart")
 		}
-		switch m.Teams.Storage {
-		case "", StorageRows, StorageFiles:
-		default:
-			bad("teams.storage must be files or rows, not %q", m.Teams.Storage)
-		}
 	}
 	for i, r := range m.Records {
 		where := fmt.Sprintf("records[%d]", i)
 		switch {
 		case r.Scope != "" && r.Scope != ScopeTeam && r.Scope != ScopeApp:
 			bad("%s: scope must be team or app, not %q", where, r.Scope)
-			continue
-		case r.Scope != "" && !m.TeamFiles():
-			bad("%s: scope needs teams with storage: files, where each team's records are kept in a file of its own", where)
-			continue
-		case m.TeamFiles() && r.Scope == ScopeApp && strings.TrimSpace(r.Reason) == "":
-			bad("%s: %s is scope: app, so it is kept in the app's one database for every team to share; reason says why, and is published on the records page", where, r.Table)
-			continue
-		case m.TeamFiles() && r.Scope == ScopeApp && ownedByPerson(r):
+		case r.Scope != "" && !m.TeamScoped():
+			bad("%s: scope needs teams", where)
+		case m.TeamScoped() && r.Scope == ScopeApp && strings.TrimSpace(r.Reason) == "":
+			bad("%s: %s is scope: app, so it is kept in the app's one database for every team to share; reason says why", where, r.Table)
+		case m.TeamScoped() && r.Scope == ScopeApp && ownedByPerson(r):
 			bad("%s: %s is scope: app, so every team shares it, and a private, managed or on_behalf rule keys a record on the person's address alone, which is the same address in every team and would show one team's records to another; use public or role:<name> in an app table, or keep the table in each team's file", where, r.Table)
-			continue
-		case m.TeamFiles() && (r.Team != "" || r.Baseline):
-			bad("%s: teams keep their records in files, so %s has no team column and no baseline: the file is the team. Remove team and baseline; a table every team shares is scope: app with a reason, and rows every team reads are such a table", where, r.Table)
-			continue
-		case m.TeamFiles():
+		case m.TeamScoped():
 			if r.ChildOf != "" && m.ScopeOf(r.ChildOf) != m.ScopeOf(r.Table) && m.ScopeOf(r.ChildOf) != "" {
 				bad("%s: %s is a child of %s, which is in another scope, and a key cannot cross from one database file to another", where, r.Table, r.ChildOf)
 			}
-			continue
-		}
-		switch {
-		case m.Teams == nil && r.Team != "":
-			bad("%s: team names a column, but the app declares no teams", where)
-		case m.Teams == nil && r.Baseline:
-			bad("%s: baseline needs teams and a team column", where)
-		case m.Teams == nil:
-		case r.Team == "":
-			bad("%s: the app declares teams, so the table must name the column that holds its team; a table every team shares is read through ownership.Unrestricted, whose reason is published", where)
-		case !SQLiteName.MatchString(r.Team):
-			bad("%s: team %q must be a lower-case SQLite name", where, r.Team)
-		case r.Team == r.IDColumn() || r.Team == r.Owner || r.Team == r.ReadFlag || r.Team == r.Parent || r.Team == r.RecordedBy:
-			bad("%s: team must name its own column, not the id, the owner, the read flag, the parent or recorded_by", where)
 		}
 	}
 }
 
 // KitTables are the tables the kit creates for its own use, as an exact list.
-// Nothing outside the manifest tests calls it yet: the per-team-file storage
-// work (design-docs/decisions/team-storage.md in Machine) will use it to say
-// which tables belong in each team's file and which in the shared one.
 // A check that exempts the kit's tables names these and no prefix, so an
 // app's own table called sched_shifts is never mistaken for one of them.
 var KitTables = []string{"kit_jobs", "kit_leases", "kit_migrations", "kit_team", "kit_team_stats", "kit_team_tombstone", "kit_webhook_deliveries", "sched_run", "sched_state"}

@@ -19,17 +19,17 @@ import (
 )
 
 // A write must name the team the gateway signed, in the form field or the
-// header, when Options.BindTeam is set. The record that the app declares
+// header, in an app that declares teams. The record that the app declares
 // teams is process-wide, so this runs in a child process, as the test of the
 // team claim does.
 func TestBindTeamRefusesAWriteThatDoesNotNameItsTeam(t *testing.T) {
 	k := signedid.Generate()
-	send := func(bind bool, team string, build func() *http.Request) (code int, body string) {
+	send := func(team string, build func() *http.Request) (code int, body string) {
 		v, err := gateway.NewVerifier(gateway.VerifierOptions{Mode: gateway.AssertionEnforce, App: "notes", Keys: gateway.KeySet{k.KID: k.Public()}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v, BindTeam: bind})
+		rt := New(Options{PublicOrigin: origin, App: "notes", Assertion: v})
 		var got string
 		rt.HandleFunc("POST /save", access.Role("user"), func(w http.ResponseWriter, r *http.Request) {
 			// The handler still reads its form after the router looked at it.
@@ -89,37 +89,35 @@ func TestBindTeamRefusesAWriteThatDoesNotNameItsTeam(t *testing.T) {
 	if os.Getenv("ROUTER_BIND_CHILD") == "1" {
 		gateway.RequireTeams()
 		for name, c := range map[string]struct {
-			bind  bool
 			team  string
 			build func() *http.Request
 			want  int
 		}{
-			"field names the team":           {true, "ws-a", form("body=hi", "kit_team=ws-a"), 200},
-			"field names another team":       {true, "ws-a", form("body=hi", "kit_team=ws-b"), 409},
-			"field missing":                  {true, "ws-a", form("body=hi"), 409},
-			"field empty":                    {true, "ws-a", form("body=hi", "kit_team="), 409},
-			"field twice":                    {true, "ws-a", form("body=hi", "kit_team=ws-a", "kit_team=ws-a"), 409},
-			"multipart field names the team": {true, "ws-a", multi("body", "hi", "kit_team", "ws-a"), 200},
-			"multipart field missing":        {true, "ws-a", multi("body", "hi"), 409},
-			"multipart another team":         {true, "ws-a", multi("body", "hi", "kit_team", "ws-b"), 409},
-			"header names the team":          {true, "ws-a", jsonWith("ws-a"), 200},
-			"header names another team":      {true, "ws-a", jsonWith("ws-b"), 409},
-			"header twice":                   {true, "ws-a", jsonWith("ws-a", "ws-a"), 409},
-			"json with no header":            {true, "ws-a", jsonWith(), 409},
-			"a query string field is not it": {true, "ws-a", func() *http.Request {
+			"field names the team":           {"ws-a", form("body=hi", "kit_team=ws-a"), 200},
+			"field names another team":       {"ws-a", form("body=hi", "kit_team=ws-b"), 409},
+			"field missing":                  {"ws-a", form("body=hi"), 409},
+			"field empty":                    {"ws-a", form("body=hi", "kit_team="), 409},
+			"field twice":                    {"ws-a", form("body=hi", "kit_team=ws-a", "kit_team=ws-a"), 409},
+			"multipart field names the team": {"ws-a", multi("body", "hi", "kit_team", "ws-a"), 200},
+			"multipart field missing":        {"ws-a", multi("body", "hi"), 409},
+			"multipart another team":         {"ws-a", multi("body", "hi", "kit_team", "ws-b"), 409},
+			"header names the team":          {"ws-a", jsonWith("ws-a"), 200},
+			"header names another team":      {"ws-a", jsonWith("ws-b"), 409},
+			"header twice":                   {"ws-a", jsonWith("ws-a", "ws-a"), 409},
+			"json with no header":            {"ws-a", jsonWith(), 409},
+			"a query string field is not it": {"ws-a", func() *http.Request {
 				r := form("body=hi")()
 				r.URL.RawQuery = "kit_team=ws-a"
 				return r
 			}, 409},
-			"a read is not bound":      {true, "ws-a", func() *http.Request { return httptest.NewRequest("GET", "/view", nil) }, 200},
-			"no team, nothing to bind": {true, "", form("body=hi"), 200},
-			"not set: no refusal":      {false, "ws-a", form("body=hi"), 200},
+			"a read is not bound":      {"ws-a", func() *http.Request { return httptest.NewRequest("GET", "/view", nil) }, 200},
+			"no team, nothing to bind": {"", form("body=hi"), 200},
 		} {
-			if code, body := send(c.bind, c.team, c.build); code != c.want {
+			if code, body := send(c.team, c.build); code != c.want {
 				t.Errorf("%s: %d (%q), want %d", name, code, body, c.want)
 			} else if c.want == 409 && !strings.Contains(body, "Reload the page") {
 				t.Errorf("%s: the refusal does not ask for a reload: %q", name, body)
-			} else if c.want == 200 && c.bind && strings.Contains(name, "field names") && !strings.HasPrefix(body, "hi|") {
+			} else if c.want == 200 && strings.Contains(name, "field names") && !strings.HasPrefix(body, "hi|") {
 				t.Errorf("%s: the handler read %q, want its form intact", name, body)
 			}
 		}

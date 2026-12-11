@@ -342,27 +342,19 @@ func TestOnlyTheTwoPathsAnswer(t *testing.T) {
 	}
 }
 
-// The handler never adds or changes anything anywhere in the database: no
-// table, no trigger, no row in any table (the kit's own included), whether
-// it answers usage, expire, or a refusal.
-func TestTheHandlerNeverCreatesOrChangesAnything(t *testing.T) {
+// Usage and refused operations leave application rows unchanged. Expiry
+// removes the target file and retains every neighbour. The kit records usage
+// statistics and expiry tombstones separately in its own catalogue.
+func TestLifecyclePreservesNeighbourFiles(t *testing.T) {
 	e := setup(t)
-	before := fixture.Dump(t, e.db)
+	before := fixture.Rows(t, e.db)
 	e.do(post(usagePath, "team="+fixture.Target))
-	e.do(post(usagePath, "team=ws-b"))
 	r := post(expirePath, "team="+fixture.Target)
 	r.Header.Set("Authorization", "Bearer wrong")
 	e.do(r)
-	if after := fixture.Dump(t, e.db); !sameSet(before, after) {
-		t.Errorf("usage or a refusal changed the database: %v", diff(before, after))
-	}
+	fixture.CheckUnchanged(t, before, fixture.Rows(t, e.db), "usage and refused expiry")
 	e.do(post(expirePath, "team="+fixture.Target))
-	after := fixture.Dump(t, e.db)
-	for k := range after {
-		if !before[k] {
-			t.Errorf("expire added or changed a row: %s", k)
-		}
-	}
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, e.db), fixture.Target)
 }
 
 // Logs carry the operation, the team and the counts at info level, and

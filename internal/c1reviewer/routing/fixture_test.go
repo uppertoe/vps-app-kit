@@ -16,7 +16,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"database/sql"
+
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,11 +32,14 @@ import (
 	"github.com/uppertoe/vps-app-kit/access"
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/signedid"
+	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/router"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 	"github.com/uppertoe/vps-app-kit/webhook"
+	"testing/fstest"
 )
 
 const (
@@ -54,16 +57,15 @@ records:
   - table: requests
     label: Requests
     owner: author_email
-    team: team
     read: private
     change: private
 `
 
-const teamsSchema = `CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, team TEXT, body TEXT NOT NULL);`
+const teamsSchema = `CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, body TEXT NOT NULL);`
 
 // enableTeams loads the teams manifest through ownership.New, as an app
 // does at start-up, and returns the policy and its database.
-func enableTeams(t *testing.T) (*ownership.Policy, *sql.DB) {
+func enableTeams(t *testing.T) (*ownership.Policy, *teamstore.Store) {
 	t.Helper()
 	t.Setenv(ownership.SettingTeam, "true")
 	t.Setenv(gateway.EnvAssertion, "enforce")
@@ -72,18 +74,20 @@ func enableTeams(t *testing.T) (*ownership.Policy, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(teamsSchema); err != nil {
+	st, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: fstest.MapFS{"0001_requests.sql": {Data: []byte(teamsSchema)}}})
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { st.Close(); teamfiles.Clear() })
 	m, err := manifest.Parse([]byte(teamsYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := ownership.New(context.Background(), db, m)
+	p, err := ownership.NewWithStore(context.Background(), db, st, m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, db
+	return p, st
 }
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

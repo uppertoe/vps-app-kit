@@ -5,27 +5,28 @@ data_class: personal
 roles:
   - name: admin
     label: Administrator
-teams:
-  label: Team
 records:
   - table: requests
     label: Requests
     owner: requester_email
-    team: team
     read: managed:admin
     change: managed:admin
-  # The comments on a request, kept in the request's team. Only the
+  # The comments on a request, tied to their parent. Only the
   # request's page lists them, under the request its grant names.
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: team
+  # Only the request page reads these records. No independent create route
+  # can catch a missing parent check on their behalf.
+  - table: attachments
+    label: Attachments
+    child_of: requests
+    parent: request_id
   # Notes on a request that only administrators read and add.
   - table: notes
     label: Internal notes
     child_of: requests
     parent: request_id
-    team: team
     read: role:admin
     change: role:admin

@@ -97,9 +97,9 @@ func TestRepeatsRefused(t *testing.T) {
 // whatever else the app declares.
 func TestEventsWithoutTeamsRefused(t *testing.T) {
 	for _, body := range []string{
-		fixture.Head + fixture.RecordsPlain + "events: [booking.made]\n",
+		fixture.Head + fixture.Records + "events: [booking.made]\n",
 		fixture.Head + "events: [booking.made]\n",
-		fixture.Head + fixture.RecordsPlain + fixture.AllEvents,
+		fixture.Head + fixture.Records + fixture.AllEvents,
 	} {
 		_, err := fixture.ParseYAML(body)
 		if err == nil {
@@ -126,7 +126,7 @@ func TestNullItemsRefused(t *testing.T) {
 // see the findings).
 func TestEmptyListMeansNoEvents(t *testing.T) {
 	for _, line := range []string{"events: []\n", "events:\n", ""} {
-		m, err := fixture.ParseYAML(fixture.Head + fixture.RecordsPlain + line)
+		m, err := fixture.ParseYAML(fixture.Head + fixture.Records + line)
 		if err != nil {
 			t.Errorf("Parse refused %q in an app without teams: %v", line, err)
 			continue

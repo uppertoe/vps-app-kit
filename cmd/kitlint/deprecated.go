@@ -54,8 +54,8 @@ var retiredNames = map[string]map[string]string{
 
 // retiredMethods are the retired methods, by name on any value.
 var retiredMethods = map[string]string{
-	"Tenanted": "TeamScoped", "TenantKey": "TeamKey", "CreateForTenant": "CreateForTeam",
-	"CreateUnderForTenant": "CreateUnderForTeam", "ExpireTenant": "ExpireTeam", "Tenant": "Team",
+	"Tenanted": "TeamScoped", "TenantKey": "TeamKey", "CreateForTenant": "CreateFor in the verified team file",
+	"CreateUnderForTenant": "CreateUnderFor in the verified team file", "ExpireTenant": "ExpireTeam", "Tenant": "Team",
 }
 
 // retiredFields are the retired fields and keys of the kit's structs.
@@ -72,7 +72,7 @@ func checkDeprecated(root string, m *manifest.Manifest) ([]finding, error) {
 		case "tenancy":
 			out = append(out, finding{"app.yaml", "deprecated", "tenancy was removed in " + retiredIn + "; use teams"})
 		case "tenant":
-			out = append(out, finding{"app.yaml", "deprecated", "a record's tenant key was removed in " + retiredIn + "; use team"})
+			out = append(out, finding{"app.yaml", "deprecated", "a record's tenant key was removed in " + retiredIn + "; the team file isolates each record"})
 		}
 	}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

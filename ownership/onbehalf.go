@@ -53,16 +53,13 @@ func (p *Policy) CreateOnBehalf(ctx context.Context, tableName, named string) (G
 	if !used {
 		return Grant{}, ErrNotFound
 	}
-	if err := p.inTeam(t, opCreate, who); err != nil {
-		return Grant{}, err
-	}
 	owner, valid := PlainAddress(named)
 	if !valid {
 		return Grant{}, ErrNotAnAddress
 	}
 	// The record is stored in the team of the person who adds it. The
 	// address named cannot move it into another team.
-	return createGrant(t, owner, who.Email, who.Team, nil), nil
+	return createGrant(t, owner, who.Email, nil), nil
 }
 
 // PlainAddress accepts a bare email address, such as a@example.org, and

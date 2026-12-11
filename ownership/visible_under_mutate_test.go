@@ -13,53 +13,27 @@ import (
 // widened the reach over the whole table but not under the parent; a list
 // through Visible never does.
 func TestMutationReportNamesTheParent(t *testing.T) {
-	p, db := teamChildSetup(t)
-	// Comment 3 is the inconsistent one under request 1; without it, the
-	// parent's key confines the list.
-	if _, err := db.Exec(`DELETE FROM comments WHERE id = 3`); err != nil {
-		t.Fatal(err)
-	}
-	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("KIT_OWNERSHIP_REPORT", report)
-	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:team")
-	g, err := p.Check(as(adminA), "requests", 1, Read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.VisibleUnder(as(adminA), "comments", g); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\tfalse\tparent:requests:read\n") {
-		t.Errorf("the report does not name the parent:\n%s", b)
-	}
-	// The same list through Visible widens.
-	if _, err := p.Visible(as(adminA), "comments"); err != nil {
-		t.Fatal(err)
-	}
-	b, _ = os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\ttrue\n") {
-		t.Errorf("the report does not show Visible widened:\n%s", b)
-	}
-}
-
-// A child under the granted parent that is in another team is reached
-// once the team check is off, so the parent's key does not confine it,
-// and the report says widened, with no parent.
-func TestMutationReportUnderParentStillWidens(t *testing.T) {
 	p, _ := teamChildSetup(t)
 	report := filepath.Join(t.TempDir(), "report")
 	t.Setenv("KIT_OWNERSHIP_REPORT", report)
-	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:team")
-	g, err := p.Check(as(adminA), "requests", 1, Read)
+	t.Setenv("KIT_OWNERSHIP_DISABLE", "comments:parent")
+	g, err := p.Check(as(ownerA), "requests", 1, Read)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.VisibleUnder(as(adminA), "comments", g); err != nil {
+	if _, err := p.VisibleUnder(as(ownerA), "comments", g); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(report)
-	if !strings.Contains(string(b), "comments\tteam\tadmin@example.org\ttrue\n") || strings.Contains(string(b), "parent:") {
-		t.Errorf("the report does not show the list widened under its parent:\n%s", b)
+	if !strings.Contains(string(b), "comments\tparent\towner@example.org\tfalse\tparent:requests:read\n") {
+		t.Errorf("the report does not name the parent:\n%s", b)
+	}
+	// The same list through Visible widens.
+	if _, err := p.Visible(as(ownerA), "comments"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(report)
+	if !strings.Contains(string(b), "comments\tparent\towner@example.org\ttrue\n") {
+		t.Errorf("the report does not show Visible widened:\n%s", b)
 	}
 }

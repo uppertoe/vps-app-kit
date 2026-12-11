@@ -22,7 +22,7 @@ import (
 // can set it. kitlint refuses the tag in a Dockerfile, in a build input and
 // beside GOFLAGS, and refuses a call to As outside cmd/seed and a _test.go file.
 //
-// For an app whose teams keep their records in files, make the team's file
+// For an app that declares teams, make the team's file
 // first, with teamstore's Ensure on the context As returns, as the router does
 // on a request.
 func As(ctx context.Context, id gateway.Identity) context.Context {

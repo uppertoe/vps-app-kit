@@ -39,9 +39,9 @@ func (r *runner) inTeamFile(table string) bool {
 }
 
 // read runs the inspection while the team's file is held. App tables and
-// apps with row storage use the ordinary database.
+// apps without teams use the ordinary database.
 func (r *runner) read(ctx context.Context, table string, who Identity, inspect func(context.Context, teamstore.Reader) error) error {
-	if !r.o.Manifest.TeamFiles() || r.sharedTable(table) {
+	if !r.o.Manifest.TeamScoped() || r.sharedTable(table) {
 		return inspect(ctx, r.o.DB)
 	}
 	if !r.inTeamFile(table) {
@@ -173,9 +173,9 @@ func findMarker(ctx context.Context, rd teamstore.Reader, rec manifest.Record, m
 	if rec.Assignee != nil {
 		assigneeColumn = column(rec.Assignee.Column)
 	}
-	var owner, team, by sql.NullString
-	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.Team), column(rec.RecordedBy), assigneeColumn, parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
-	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &team, &by, &result.assignee, &result.sameParent)
-	result.owner, result.team, result.recordedBy = owner.String, team.String, by.String
+	var owner, by sql.NullString
+	q := "SELECT " + strings.Join([]string{column(rec.Owner), column(rec.RecordedBy), assigneeColumn, parentMatches}, ", ") + ` FROM "` + rec.Table + `" WHERE ` + strings.Join(conds, " OR ") + " LIMIT 1"
+	err = rd.QueryRowContext(ctx, q, args...).Scan(&owner, &by, &result.assignee, &result.sameParent)
+	result.owner, result.recordedBy = owner.String, by.String
 	return result, err
 }

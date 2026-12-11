@@ -50,16 +50,6 @@ type Options struct {
 	// "https://bookings.example.org". Writes from any other origin are
 	// refused. Required.
 	PublicOrigin string
-	// BindTeam makes the router refuse every write on a gated route, in an app
-	// that declares teams, unless the request names the team it was made for
-	// and that is the team the gateway signed: in the form field kit_team
-	// (TeamField) or in the header X-Kit-Team (TeamHeaders). A form opened
-	// under one team, then posted after the person's team changed, or a
-	// hand-written form or fetch that leaves the binding out, is answered 409.
-	// An app whose teams keep their records in files has the binding on
-	// whatever this says, and the router adds the field and the header to its
-	// pages itself (ownership.NewWithStore records that the app is so).
-	BindTeam bool
 	// MaxBody caps every request body except a webhook's. Default 64 KiB.
 	MaxBody int64
 	// MaxWebhookBody caps a webhook body, in the app and in Caddy.
@@ -326,7 +316,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 				if lg == nil {
 					lg = slog.Default()
 				}
-				lg.Error("router: " + gateway.EnvSendsTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every gated request is refused. Add a teams: section and a team: column to each table under records, or remove the setting from the app's settings on the server")
+				lg.Error("router: " + gateway.EnvSendsTeam + "=true says that the server's gateway signs a team claim for this app, but app.yaml declares no teams, so every gated request is refused. Declare teams, move team records into team migrations and build the policy with ownership.NewWithStore, or remove the setting from the app's settings on the server")
 			})
 			rt.opts.Deny(w, r, http.StatusServiceUnavailable)
 			return
@@ -365,7 +355,7 @@ func (rt *Router) gate(level access.Level, h http.Handler) http.Handler {
 			return
 		}
 		files := teamfiles.Store()
-		if (rt.opts.BindTeam || files != nil) && teamScoped && id.Team != "" && !safeMethod(r.Method) {
+		if teamScoped && id.Team != "" && !safeMethod(r.Method) {
 			if !rt.teamBound(r, id.Team) {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusConflict)
@@ -532,7 +522,7 @@ func (rt *Router) teamBound(r *http.Request, team string) bool {
 
 // TeamField returns the hidden form field that binds a form to the team of
 // the request that rendered it. Put it inside every form that writes, in an
-// app whose Options.BindTeam is set. It is empty for a request that names no
+// app that declares teams. It is empty for a request that names no
 // team.
 func TeamField(ctx context.Context) template.HTML {
 	team, _ := verified.Team(ctx)

@@ -4,7 +4,6 @@ subdomain: example
 data_class: personal
 teams:
   label: Team
-  storage: files
 roles:
   - name: admin
     label: Administrator

@@ -87,7 +87,6 @@ records:
   - table: requests
     label: Requests
     owner: author_email
-    team: team
     read: private
     change: private
 `

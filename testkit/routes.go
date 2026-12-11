@@ -80,8 +80,8 @@ func CheckRoutes(m *Matrix, man *manifest.Manifest, routes string, o RouteOption
 		for _, key := range row.Columns {
 			// The Another team column says nothing about a route's
 			// level: its administrator passes every guard the
-			// administrator does, and is kept out by the team condition
-			// in package ownership, which Run checks. ParseMatrix has
+			// administrator does. Run checks that each team reaches its own
+			// file. ParseMatrix has
 			// already refused any cell in it other than no.
 			if key == Outsider {
 				continue

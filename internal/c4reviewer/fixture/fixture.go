@@ -1,20 +1,6 @@
-// target: internal/c4reviewer/fixture/fixture.go (package fixture; not a
-// test file, so the three C4 reviewer test packages can share it)
-//
-// Reviewer fixture for C4 (team lifecycle), written from the design note
-// alone. It builds a teams app whose declared tables cover every shape the
-// lifecycle calls must handle: a parent, its child and grandchild, a
-// baseline table with children in each team, a table with a read flag, an
-// on_behalf table and a table with no owner. It also keeps one undeclared
-// table that happens to have a team-looking column.
-//
-// Every row's body is a unique marker, so a test can say exactly which rows
-// went. Team values include neighbours that a prefix match, a LIKE or a
-// GLOB would confuse with the team being expired, and look-alike values
-// that only a byte-exact comparison keeps apart.
-//
-// Only the adapters in adapters.go name the C4 calls whose signatures the
-// design leaves open. Change them there and leave the tests alone.
+// Package fixture builds a real file for each team, using the same record
+// keys across neighboring team names. Unique markers let lifecycle tests
+// verify exactly which records survived expiry.
 package fixture
 
 import (
@@ -25,11 +11,15 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
+	"github.com/uppertoe/vps-app-kit/internal/teamfiles"
+	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/manifest"
 	"github.com/uppertoe/vps-app-kit/ownership"
 	"github.com/uppertoe/vps-app-kit/sqlitex"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 )
 
 // Target is the team most tests expire.
@@ -46,17 +36,6 @@ const Target = "ws-a"
 //	xws-a   ends with ws-a
 //	ws-b    an ordinary second team
 var Valid = []string{"ws", "ws-a", "ws-ab", "ws_a", "wsxa", "xws-a", "ws-b"}
-
-// LookAlikes are team values stored directly in the database that are
-// not valid identifiers but resemble ws-a. No call may ever count or delete
-// them, because no valid team equals them byte for byte.
-var LookAlikes = []string{
-	"WS-A", "Ws-a", "ws-a ", " ws-a", "ws-a\x00", "ws-a\n", "",
-	"ws‐a", // U+2010 HYPHEN
-	"wѕ-a", // Cyrillic dze for s
-	"ws-а", // Cyrillic a
-	"ｗｓ-a", // full-width ws
-}
 
 // Invalid are team arguments every lifecycle call must refuse with
 // ownership.ErrNoTeam, without counting or deleting anything.
@@ -90,23 +69,18 @@ records:
   - table: requests
     label: Requests
     owner: author_email
-    team: ws
     read: managed:admin
     change: managed:admin
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: ws
   - table: replies
     label: Replies
     child_of: comments
     parent: comment_id
-    team: ws
   - table: resources
     label: Resources
-    team: ws
-    baseline: true
     read: public
     change: role:admin
     reason: Everyone in a team sees the resources they may book
@@ -115,13 +89,11 @@ records:
     owner: booker_email
     child_of: resources
     parent: resource_id
-    team: ws
     read: private
     change: private
   - table: recipes
     label: Recipes
     owner: author_email
-    team: ws
     read: private
     change: private
     read_flag: shared
@@ -129,14 +101,12 @@ records:
   - table: loans
     label: Loans
     owner: borrower_email
-    team: ws
     read: managed:admin
     change: role:admin
     create: on_behalf:admin
     recorded_by: lent_by
   - table: notices
     label: Notices
-    team: ws
     read: public
     change: role:admin
     create: public
@@ -146,28 +116,17 @@ records:
 // Declared lists the team-scoped tables AppYAML declares.
 var Declared = []string{"requests", "comments", "replies", "resources", "bookings", "recipes", "loans", "notices"}
 
-// Schema builds every table. Children reference their parents with
-// ON DELETE CASCADE, as the kit's start-up message recommends. notes is
-// not declared in app.yaml.
-func Schema(onDelete string) string {
-	return fmt.Sprintf(`
-CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) %[1]s, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) %[1]s, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE resources (id INTEGER PRIMARY KEY, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE bookings (id INTEGER PRIMARY KEY, resource_id INTEGER NOT NULL REFERENCES resources(id) %[1]s, booker_email TEXT NOT NULL, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE recipes (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, ws TEXT, shared INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL UNIQUE);
-CREATE TABLE loans (id INTEGER PRIMARY KEY, borrower_email TEXT NOT NULL, lent_by TEXT NOT NULL, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE notices (id INTEGER PRIMARY KEY, ws TEXT, body TEXT NOT NULL UNIQUE);
-CREATE TABLE notes (id INTEGER PRIMARY KEY, ws TEXT, body TEXT NOT NULL UNIQUE);
-`, onDelete)
-}
+const teamSchema = `
+CREATE TABLE requests (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, body TEXT NOT NULL UNIQUE);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL UNIQUE);
+CREATE TABLE replies (id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE, body TEXT NOT NULL UNIQUE);
+CREATE TABLE resources (id INTEGER PRIMARY KEY, body TEXT NOT NULL UNIQUE);
+CREATE TABLE bookings (id INTEGER PRIMARY KEY, resource_id INTEGER NOT NULL REFERENCES resources(id) ON DELETE CASCADE, booker_email TEXT NOT NULL, body TEXT NOT NULL UNIQUE);
+CREATE TABLE recipes (id INTEGER PRIMARY KEY, author_email TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL UNIQUE);
+CREATE TABLE loans (id INTEGER PRIMARY KEY, borrower_email TEXT NOT NULL, lent_by TEXT NOT NULL, body TEXT NOT NULL UNIQUE);
+CREATE TABLE notices (id INTEGER PRIMARY KEY, body TEXT NOT NULL UNIQUE);
 
-// Cascade and NoAction are the two foreign-key actions the fixture builds.
-const (
-	Cascade  = "ON DELETE CASCADE"
-	NoAction = ""
-)
+`
 
 // Env sets what a teams app needs to start.
 func Env(t testing.TB) {
@@ -205,128 +164,107 @@ func Manifest(t testing.TB) *manifest.Manifest {
 	return m
 }
 
-// Setup builds the seeded database with cascading foreign keys and its
-// policy.
-func Setup(t testing.TB) (*ownership.Policy, *sql.DB) {
-	return SetupWith(t, Cascade)
+// Dataset holds the application database and its team store.
+type Dataset struct {
+	App   *sql.DB
+	Files *teamstore.Store
 }
 
-// SetupWith builds the seeded database with the given foreign-key action.
-func SetupWith(t testing.TB, onDelete string) (*ownership.Policy, *sql.DB) {
+func Setup(t testing.TB) (*ownership.Policy, *Dataset) {
 	t.Helper()
 	Env(t)
-	db := OpenDB(t, Schema(onDelete))
-	Seed(t, db)
-	p, err := ownership.New(context.Background(), db, Manifest(t))
+	app := OpenDB(t)
+	store, err := teamstore.New(teamstore.Options{DataDir: t.TempDir(), Migrations: fstest.MapFS{"0001_records.sql": {Data: []byte(teamSchema)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, db
-}
-
-// Seed adds the baseline, then one family of rows for every valid team,
-// every look-alike and NULL. Every child is in its parent's team, except
-// bookings on the baseline resource, which belong to the booking's team
-// as CreateUnder stores them.
-func Seed(t testing.TB, db *sql.DB) {
-	t.Helper()
-	exec(t, db, `INSERT INTO resources(id, ws, body) VALUES (1, NULL, 'res-baseline')`)
-	values := []any{nil}
-	for _, v := range Valid {
-		values = append(values, v)
-	}
-	for _, v := range LookAlikes {
-		values = append(values, v)
-	}
-	for i, v := range values {
-		m := fmt.Sprintf("%d", i) // marker suffix; the team may not be printable
-		req := insert(t, db, `INSERT INTO requests(author_email, ws, body) VALUES ('owner@example.org', ?, ?)`, v, "req-"+m)
-		com := insert(t, db, `INSERT INTO comments(request_id, ws, body) VALUES (?, ?, ?)`, req, v, "com-"+m)
-		insert(t, db, `INSERT INTO replies(comment_id, ws, body) VALUES (?, ?, ?)`, com, v, "rep-"+m)
-		res := insert(t, db, `INSERT INTO resources(ws, body) VALUES (?, ?)`, v, "res-"+m)
-		insert(t, db, `INSERT INTO bookings(resource_id, booker_email, ws, body) VALUES (?, 'owner@example.org', ?, ?)`, res, v, "book-own-"+m)
-		insert(t, db, `INSERT INTO bookings(resource_id, booker_email, ws, body) VALUES (1, 'owner@example.org', ?, ?)`, v, "book-base-"+m)
-		insert(t, db, `INSERT INTO recipes(author_email, ws, shared, body) VALUES ('owner@example.org', ?, 1, ?)`, v, "rec-shared-"+m)
-		insert(t, db, `INSERT INTO recipes(author_email, ws, shared, body) VALUES ('peer@example.org', ?, 0, ?)`, v, "rec-private-"+m)
-		insert(t, db, `INSERT INTO loans(borrower_email, lent_by, ws, body) VALUES ('owner@example.org', 'admin@example.org', ?, ?)`, v, "loan-"+m)
-		insert(t, db, `INSERT INTO notices(ws, body) VALUES (?, ?)`, v, "not-"+m)
-		insert(t, db, `INSERT INTO notes(ws, body) VALUES (?, ?)`, v, "note-"+m)
-	}
-}
-
-func exec(t testing.TB, db *sql.DB, q string, args ...any) {
-	t.Helper()
-	if _, err := db.Exec(q, args...); err != nil {
-		t.Fatalf("%v: %s", err, q)
-	}
-}
-
-func insert(t testing.TB, db *sql.DB, q string, args ...any) int64 {
-	t.Helper()
-	res, err := db.Exec(q, args...)
+	t.Cleanup(func() { store.Close(); teamfiles.Clear() })
+	p, err := ownership.NewWithStore(context.Background(), app, store, Manifest(t))
 	if err != nil {
-		t.Fatalf("%v: %s", err, q)
+		t.Fatal(err)
 	}
-	id, _ := res.LastInsertId()
-	return id
+	data := &Dataset{App: app, Files: store}
+	for _, team := range Valid {
+		data.Seed(t, team)
+	}
+	return p, data
 }
 
-// Exec runs a statement or fails the test.
-func Exec(t testing.TB, db *sql.DB, q string, args ...any) { t.Helper(); exec(t, db, q, args...) }
-
-// Insert runs an INSERT and returns the new row's id.
-func Insert(t testing.TB, db *sql.DB, q string, args ...any) int64 {
+// Seed creates one family of application records in the named team's file.
+func (d *Dataset) Seed(t testing.TB, team string) {
 	t.Helper()
-	return insert(t, db, q, args...)
+	ctx := verified.Mark(context.Background(), team)
+	if err := d.Files.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := d.Files.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO requests VALUES (1,'owner@example.org','request');
+INSERT INTO comments VALUES (1,1,'comment');
+INSERT INTO replies VALUES (1,1,'reply');
+INSERT INTO resources VALUES (1,'resource');
+INSERT INTO bookings VALUES (1,1,'owner@example.org','booking');
+INSERT INTO recipes VALUES (1,'owner@example.org',0,'recipe');
+INSERT INTO loans VALUES (1,'owner@example.org','admin@example.org','loan');
+INSERT INTO notices VALUES (1,'notice');`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Row is one row of a table as the fixture tracks it.
 type Row struct {
 	Table, Body string
-	Team        sql.NullString
+	Team        string
 }
 
 func (r Row) String() string {
-	ws := "NULL"
-	if r.Team.Valid {
-		ws = fmt.Sprintf("%q", r.Team.String)
-	}
-	return fmt.Sprintf("%s/%s(ws=%s)", r.Table, r.Body, ws)
+	return fmt.Sprintf("%s/%s (%s)", r.Table, r.Body, r.Team)
 }
 
-// AllTables lists the declared tables and the undeclared notes table.
-func AllTables() []string { return append(append([]string(nil), Declared...), "notes") }
-
-// Rows returns every row of every fixture table, keyed by table and body.
-func Rows(t testing.TB, db *sql.DB) map[string]Row {
+// Rows snapshots each existing team file and its application rows.
+func Rows(t testing.TB, d *Dataset) map[string]Row {
 	t.Helper()
 	out := map[string]Row{}
-	for _, tbl := range AllTables() {
-		rows, err := db.Query(`SELECT body, ws FROM "` + tbl + `"`)
+	teams, err := d.Files.Teams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, team := range teams {
+		ctx := verified.Mark(context.Background(), team)
+		err := d.Files.Read(ctx, func(rd teamstore.Reader) error {
+			for _, table := range Declared {
+				rows, err := rd.QueryContext(ctx, `SELECT body FROM "`+table+`"`)
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var body string
+					if err := rows.Scan(&body); err != nil {
+						rows.Close()
+						return err
+					}
+					out[team+"/"+table+"/"+body] = Row{Table: table, Body: body, Team: team}
+				}
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				if err := rows.Err(); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for rows.Next() {
-			var r Row
-			r.Table = tbl
-			if err := rows.Scan(&r.Body, &r.Team); err != nil {
-				t.Fatal(err)
-			}
-			out[tbl+"/"+r.Body] = r
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		rows.Close()
 	}
 	return out
 }
 
-// Of reports whether the row's team is exactly team, byte for byte.
-func (r Row) Of(team string) bool { return r.Team.Valid && r.Team.String == team }
-
-// Declares reports whether the row's table is declared in app.yaml.
-func (r Row) Declares() bool { return r.Table != "notes" }
+func (r Row) Of(team string) bool { return r.Team == team }
 
 // Expected counts, per declared table, the rows Expire(team) must delete,
 // from a snapshot taken before.
@@ -334,7 +272,7 @@ func Expected(before map[string]Row, team string) (map[string]int64, int64) {
 	per := map[string]int64{}
 	var total int64
 	for _, r := range before {
-		if r.Declares() && r.Of(team) {
+		if r.Of(team) {
 			per[r.Table]++
 			total++
 		}
@@ -349,7 +287,7 @@ func CheckOnlyTeamGone(t testing.TB, before, after map[string]Row, team string) 
 	var wrongGone, wrongKept, appeared []string
 	for k, r := range before {
 		_, kept := after[k]
-		shouldGo := r.Declares() && r.Of(team)
+		shouldGo := r.Of(team)
 		switch {
 		case shouldGo && kept:
 			wrongKept = append(wrongKept, r.String())
@@ -394,48 +332,6 @@ func CheckUnchanged(t testing.TB, before, after map[string]Row, what string) {
 			t.Errorf("%s added %s", what, r)
 		}
 	}
-}
-
-// Dump returns every row of every table in the database, kit tables and
-// sqlite_master included, as strings, so a test can show that a call added
-// or changed nothing anywhere.
-func Dump(t testing.TB, db *sql.DB) map[string]bool {
-	t.Helper()
-	out := map[string]bool{}
-	names := []string{}
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, n)
-	}
-	rows.Close()
-	names = append(names, "sqlite_master")
-	for _, n := range names {
-		rs, err := db.Query(`SELECT * FROM "` + n + `"`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cols, _ := rs.Columns()
-		for rs.Next() {
-			vals := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range vals {
-				ptrs[i] = &vals[i]
-			}
-			if err := rs.Scan(ptrs...); err != nil {
-				t.Fatal(err)
-			}
-			out[fmt.Sprintf("%s:%q", n, vals)] = true
-		}
-		rs.Close()
-	}
-	return out
 }
 
 // Sum adds a per-table map.

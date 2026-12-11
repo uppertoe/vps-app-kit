@@ -7,7 +7,6 @@ package handler_test
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -48,7 +47,7 @@ func (s *syncBuf) String() string {
 
 type env struct {
 	p   *ownership.Policy
-	db  *sql.DB
+	db  *fixture.Dataset
 	h   http.Handler
 	log *syncBuf
 }
@@ -136,7 +135,7 @@ func noToken(t *testing.T, w *httptest.ResponseRecorder, what string) {
 }
 
 // targetRowsLeft counts the target team's rows in the declared tables.
-func targetRowsLeft(t *testing.T, db *sql.DB) int64 {
+func targetRowsLeft(t *testing.T, db *fixture.Dataset) int64 {
 	t.Helper()
 	_, n := fixture.Expected(fixture.Rows(t, db), fixture.Target)
 	return n

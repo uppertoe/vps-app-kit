@@ -205,35 +205,12 @@ func TestReadReport(t *testing.T) {
 	}
 }
 
-func TestMutationsWithTeams(t *testing.T) {
-	m, err := manifest.Parse([]byte(`name: demo
-title: Demo
-subdomain: demo
-data_class: personal
-teams: {label: Team}
-records:
-  - {table: drafts, label: Drafts, owner: author_email, team: team, read: private, change: private}
-  - {table: notes, label: Notes, team: team, read: public, change: public, reason: Shared within the team}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, mu := range mutations(m, true) {
-		got = append(got, strings.TrimSuffix(mu.table+":"+mu.op, ":"))
-	}
-	want := "drafts drafts:read drafts:list drafts:edit drafts:create drafts:team notes notes:team"
-	if strings.Join(got, " ") != want {
-		t.Errorf("%v\nwant %s", got, want)
-	}
-}
-
 func TestMutationsWithTeamFiles(t *testing.T) {
 	m, err := manifest.Parse([]byte(`name: demo
 title: Demo
 subdomain: demo
 data_class: personal
-teams: {label: Team, storage: files}
+teams: {label: Team}
 records:
   - {table: drafts, label: Drafts, owner: author_email, read: private, change: private}
   - {table: notes, label: Notes, read: public, change: public, reason: Shared within the team}

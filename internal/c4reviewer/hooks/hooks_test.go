@@ -12,7 +12,6 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
@@ -31,11 +30,15 @@ func TestHooksRunAfterCommit(t *testing.T) {
 	var ran atomic.Int32
 	fixture.SetHooks(t, p, func(ctx context.Context, team string) error {
 		ran.Add(1)
-		qctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
 		var n int64
-		if err := db.QueryRowContext(qctx, `SELECT count(*) FROM requests WHERE ws = ?`, team).Scan(&n); err != nil {
+		teams, err := db.Files.Teams()
+		if err != nil {
 			return err
+		}
+		for _, present := range teams {
+			if present == team {
+				n++
+			}
 		}
 		seen.Store(n)
 		return nil
@@ -86,7 +89,9 @@ func TestHooksDoNotRunWhenNothingWasCommitted(t *testing.T) {
 		fixture.Expire(bg, p, bad)
 	}
 	fixture.Usage(bg, p, fixture.Target)
-	fixture.Exec(t, db, `CREATE TRIGGER boom BEFORE DELETE ON requests WHEN OLD.ws = 'ws-a' BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	if _, err := db.App.Exec(`CREATE TRIGGER boom BEFORE INSERT ON kit_team_tombstone BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := fixture.Expire(bg, p, fixture.Target); err == nil {
 		t.Fatal("Expire succeeded through the trigger")
 	}

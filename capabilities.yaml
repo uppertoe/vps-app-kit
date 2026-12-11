@@ -79,7 +79,7 @@ capabilities:
     tests:
       - teams/teams_test.go
       - ownership/eachteam_test.go
-      - ownership/expire_fk_test.go
+      - internal/c4reviewer/expire/expire_test.go
     decision: [vps-base-template:design-docs/decisions/team-model.md]
 
   - id: circuit.team-rename-aliases
@@ -100,8 +100,8 @@ capabilities:
   - id: circuit.team-files
     name: One SQLite file per team
     kind: capability
-    summary: Each team's records live in a SQLite file of their own, and a request or job receives only the handle of its own team's file.
-    aka: [file per team, teamstore, team storage, data separation, row level scoping]
+    summary: Every app declaring teams keeps team records in one SQLite file per team. Requests and jobs access the file of their verified team.
+    aka: [file per team, teamstore, team storage, data separation]
     code:
       - teamstore
       - internal/teamfiles

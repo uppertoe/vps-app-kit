@@ -34,16 +34,12 @@
 //	parent  a child table's link to its parent (child_of in app.yaml), so
 //	        that a child record is reached under its own rule alone,
 //	        whoever may reach the record it belongs to
-//	team  the team condition, on a table of an app that declares
-//	        teams, so that every person reaches every team's records;
-//	        for an app whose teams keep their records in files, the
-//	        file the lookup opens, which becomes the first team's whatever
-//	        team asks
+//	team    the file used for a lookup in a team table, always opening the
+//	        first team's file regardless of the requesting team
 //
-// A child table that leaves a mode to its parent has no check of its own
-// for that mode, so only its parent link is switched off for it. A table of
-// an app that declares teams always has a check to switch off, the team
-// condition, even when it is public for reading and changing.
+// A child table that inherits a mode has no independent check for that
+// mode. Every table in a team file has a file-selection check, including
+// tables with public read and change rules.
 //
 // Each run ends in one of five ways:
 //
@@ -203,7 +199,7 @@ func main() {
 func tables(m *manifest.Manifest) []string {
 	var out []string
 	for _, r := range m.Records {
-		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || r.Team != "" || (m.TeamFiles() && !r.AppScope()) {
+		if r.IsChild() || r.Read != manifest.ModePublic || r.Change != manifest.ModePublic || (m.TeamScoped() && !r.AppScope()) {
 			out = append(out, r.Table)
 		}
 	}
@@ -251,7 +247,7 @@ func mutations(m *manifest.Manifest, ops bool) []mutation {
 			case "team":
 				// With teams in files there is no team column: the arm is the
 				// file the lookup is handed.
-				has = r.Team != "" || (m.TeamFiles() && !r.AppScope())
+				has = m.TeamScoped() && !r.AppScope()
 			}
 			if has {
 				out = append(out, mutation{table: table, op: op})
@@ -384,7 +380,7 @@ func classify(m mutation, testErr error, out string, report []reached) result {
 // parentRuns names the runs of a parent's checks that must be caught for a
 // child's run to be guarded by that parent: the run of every check on the
 // parent, the run of the check that made the Grant (read or edit), and,
-// when the child's team condition was switched off, the parent's team
+// when the child's file selection was switched off, the parent's team
 // run. A run that is not in the list is left out, so without -ops only the
 // run of every check on the parent counts.
 func parentRuns(m mutation, under string, listed map[string]bool) []string {

@@ -23,7 +23,7 @@ const teamRoutesGood = "GET    /requests            role user\nPOST   /requests/
 
 func teamRoutesManifest(t *testing.T) *manifest.Manifest {
 	t.Helper()
-	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nroles:\n  - {name: admin, label: Administrator}\nteams:\n  label: Team\nrecords:\n  - {table: requests, label: Requests, owner: author_email, team: team, read: managed:admin, change: managed:admin}\n"))
+	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nroles:\n  - {name: admin, label: Administrator}\nteams:\n  label: Team\nrecords:\n  - {table: requests, label: Requests, owner: author_email, read: managed:admin, change: managed:admin}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

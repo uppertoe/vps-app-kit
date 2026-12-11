@@ -2,13 +2,16 @@ package ownership
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/verified"
 	"github.com/uppertoe/vps-app-kit/jobs"
+	"github.com/uppertoe/vps-app-kit/teamstore"
 )
 
 // vctx is a context as the router builds it: the identity, and the verified
@@ -20,8 +23,11 @@ func vctx(id gateway.Identity) context.Context {
 // Work that concerns every team runs once in each, with only that team
 // verified, however the caller's own context is marked.
 func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
-	p, db := teamSetup(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	p, st, db := filesSetup(t, "ws-a", "ws-b", "ws-empty")
+	addRequest(t, st, ownerA, "one", "first")
+	addRequest(t, st, ownerA, "two", "second")
+	addRequest(t, st, ownerB, "one", "third")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	q, err := jobs.New(ctx, db, jobs.Options{})
 	if err != nil {
@@ -31,25 +37,32 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 	q.Handle("stats", func(jctx context.Context, j jobs.Job) error {
 		team, _ := verified.Team(jctx)
 		var n int
-		if err := db.QueryRowContext(jctx, `SELECT count(*) FROM requests WHERE team = ?`, team).Scan(&n); err != nil {
+		if err := st.Read(jctx, func(rd teamstore.Reader) error {
+			return rd.QueryRowContext(jctx, `SELECT count(*) FROM requests`).Scan(&n)
+		}); err != nil {
 			return err
 		}
-		got <- strings.Join([]string{j.Team, team, string(rune('0' + n))}, ":")
+		got <- fmt.Sprintf("%s:%s:%d", j.Team, team, n)
 		return nil
 	})
 	// Called with no team in the context, it queues one job for each team,
-	// and none for the baseline's NULL.
+	// including teams whose files currently hold no rows.
 	n, err := p.EnqueueEachTeam(context.Background(), q, "stats", nil)
-	if err != nil || n != 2 {
+	if err != nil || n != 3 {
 		t.Fatalf("queued %d (%v)", n, err)
 	}
 	go q.Run(ctx)
 	var seen []string
-	for i := 0; i < 2; i++ {
-		seen = append(seen, <-got)
+	for i := 0; i < 3; i++ {
+		select {
+		case item := <-got:
+			seen = append(seen, item)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for a team job; completed %v", seen)
+		}
 	}
 	sort.Strings(seen)
-	if strings.Join(seen, ",") != "ws-a:ws-a:2,ws-b:ws-b:1" {
+	if strings.Join(seen, ",") != "ws-a:ws-a:2,ws-b:ws-b:1,ws-empty:ws-empty:0" {
 		t.Fatalf("jobs saw %v", seen)
 	}
 	// A second call queues nothing new while keyed jobs are pending.
@@ -60,7 +73,7 @@ func TestEnqueueEachTeamRunsOnceInEachTeam(t *testing.T) {
 
 // A request or a job of one team cannot start work in every other.
 func TestEnqueueEachTeamRefusesATeamContext(t *testing.T) {
-	p, db := teamSetup(t)
+	p, _, db := filesSetup(t, "ws-a", "ws-b")
 	q, err := jobs.New(context.Background(), db, jobs.Options{})
 	if err != nil {
 		t.Fatal(err)

@@ -42,7 +42,7 @@ func TestJobsTableUnchanged(t *testing.T) {
 // key is the only new key.
 func TestManifestsWithoutEventsUnchanged(t *testing.T) {
 	for _, body := range []string{
-		fixture.Head + fixture.RecordsPlain,
+		fixture.Head + fixture.Records,
 		fixture.Head + fixture.Teams + fixture.Records,
 		fixture.Head,
 	} {
@@ -65,7 +65,7 @@ func TestNoEventsMeansNoKindAndNoRequest(t *testing.T) {
 		ep := fixture.NewEndpoint(t, fixture.Behaviour{})
 		db := fixture.OpenDB(t)
 		q, _ := fixture.NewQueue(t, db, 1)
-		body := fixture.Head + fixture.RecordsPlain
+		body := fixture.Head + fixture.Records
 		if teamScoped {
 			body = fixture.Head + fixture.Teams + fixture.Records
 		}
@@ -111,7 +111,7 @@ func TestNoEventsIgnoresTheEnvironment(t *testing.T) {
 	t.Setenv("EVENTS_TOKEN", "short")
 	db := fixture.OpenDB(t)
 	q, _ := fixture.NewQueue(t, db, 1)
-	m, err := fixture.ParseYAML(fixture.Head + fixture.RecordsPlain)
+	m, err := fixture.ParseYAML(fixture.Head + fixture.Records)
 	if err != nil {
 		t.Fatal(err)
 	}

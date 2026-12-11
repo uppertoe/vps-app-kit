@@ -109,7 +109,7 @@ func tableRefRe(table string) *regexp.Regexp {
 // package's proof for one table, when one of their arguments names that
 // table: a policy's Visible, VisibleUnder, Check and Create calls, and a grant's or
 // scope's Where, WhereAs, Owner and Record.
-var proofMethods = map[string]bool{"Visible": true, "VisibleUnder": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true, "CreateForTeam": true,
+var proofMethods = map[string]bool{"Visible": true, "VisibleUnder": true, "Check": true, "Create": true, "CreateUnder": true, "CreateOnBehalf": true, "CreateFor": true,
 	"Grant": true, "Where": true, "WhereAs": true, "WhereContext": true, "WhereAsContext": true, "UnderContext": true, "Owner": true, "Record": true}
 
 // aliasRe matches SQL that gives a table another name, such as
@@ -344,7 +344,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 					return true
 				}
 				if s, err := strconv.Unquote(lit.Value); err == nil && changeRe.MatchString(s) {
-					add(lit, fmt.Sprintf("%s takes an ownership.Scope and changes rows; a Scope is for reading, and admits records no grant may change, such as another person's under a role or a shared baseline row; change one record with a Grant from Check(..., ownership.Edit) and Grant.Where", fn.Name.Name))
+					add(lit, fmt.Sprintf("%s takes an ownership.Scope and changes rows; a Scope is for reading, and admits records no grant may change, such as another person's under a read role; change one record with a Grant from Check(..., ownership.Edit) and Grant.Where", fn.Name.Name))
 				}
 				return true
 			})
@@ -369,7 +369,7 @@ func lintOwnershipFile(path, rel string, refs map[string]*regexp.Regexp, openToA
 					return true
 				}
 				id, ok := sel.X.(*ast.Ident)
-				return ok && (sel.Sel.Name == "Scope" || sel.Sel.Name == "ScopeIn") && unrestricted[id.Name] != ""
+				return ok && sel.Sel.Name == "Scope" && unrestricted[id.Name] != ""
 			}
 			return false
 		}
