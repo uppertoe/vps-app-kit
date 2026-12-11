@@ -46,18 +46,18 @@ func readUnder(t *testing.T, p *Policy, ctx context.Context, table string, g Gra
 	}
 }
 
-// Switching off the comments' team condition widens the owner's reach over
-// the whole table (comment 3, in ws-b), but not under request 1, so the line
+// Switching off the comments' parent condition widens the owner's reach over
+// the whole table (comment 2, under a different parent), but not under request 1, so the line
 // says not widened and names the parent.
 func TestMutationVisibleUnderGuardedLine(t *testing.T) {
 	p, _ := underSetup(t)
 	g := mustCheck(t, p, as(ownerA), "requests", 1, Read)
-	report := mutateUnder(t, "comments:team")
+	report := mutateUnder(t, "comments:parent")
 	readUnder(t, p, as(ownerA), "comments", g)
 	lines := reportLines(t, report, "comments")
 	found := false
 	for _, f := range lines {
-		if f[1] != "team" {
+		if f[1] != "parent" {
 			continue
 		}
 		found = true
@@ -66,7 +66,7 @@ func TestMutationVisibleUnderGuardedLine(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("no team line for comments:\n%q", lines)
+		t.Errorf("no parent-operation line for comments:\n%q", lines)
 	}
 }
 
@@ -74,7 +74,7 @@ func TestMutationVisibleUnderGuardedLine(t *testing.T) {
 func TestMutationVisibleUnderEditGrant(t *testing.T) {
 	p, _ := underSetup(t)
 	g := mustCheck(t, p, as(ownerA), "requests", 1, Edit)
-	report := mutateUnder(t, "comments:team")
+	report := mutateUnder(t, "comments:parent")
 	readUnder(t, p, as(ownerA), "comments", g)
 	for _, f := range reportLines(t, report, "comments") {
 		if len(f) == 5 && f[4] != "parent:requests:edit" {
@@ -87,7 +87,7 @@ func TestMutationVisibleUnderEditGrant(t *testing.T) {
 // the line as widened, with no parent field.
 func TestMutationPlainVisibleStaysWidened(t *testing.T) {
 	p, _ := underSetup(t)
-	report := mutateUnder(t, "comments:team")
+	report := mutateUnder(t, "comments:parent")
 	if _, err := p.Visible(as(ownerA), "comments"); err != nil {
 		t.Fatal(err)
 	}
@@ -99,52 +99,6 @@ func TestMutationPlainVisibleStaysWidened(t *testing.T) {
 		if len(f) != 4 || f[3] != "true" {
 			t.Errorf("plain Visible wrote %q, want widened with four fields", strings.Join(f, "\\t"))
 		}
-	}
-}
-
-// (e) Another team's child row under the granted parent is reached once
-// the team condition is off, so the line under the parent is widened.
-func TestMutationVisibleUnderOddTeamChildWidens(t *testing.T) {
-	p, db := underSetup(t)
-	if _, err := db.Exec(`INSERT INTO comments(id, request_id, team, body) VALUES (9, 1, 'ws-b', 'odd')`); err != nil {
-		t.Fatal(err)
-	}
-	g := mustCheck(t, p, as(ownerA), "requests", 1, Read)
-	report := mutateUnder(t, "comments:team")
-	readUnder(t, p, as(ownerA), "comments", g)
-	widened := false
-	for _, f := range reportLines(t, report, "comments") {
-		if f[1] == "team" && f[3] == "true" {
-			widened = true
-		}
-	}
-	if !widened {
-		t.Errorf("the odd-team comment under request 1 did not read as widened:\n%q", reportLines(t, report, "comments"))
-	}
-}
-
-// A grant replayed by another team's administrator is not laundered: with
-// the team condition off, adminB reaches comment 1 under request 1, which
-// the team condition would have refused, so the line is widened.
-func TestMutationVisibleUnderReplayedGrantWidens(t *testing.T) {
-	p, _ := underSetup(t)
-	g := mustCheck(t, p, as(adminA), "requests", 1, Read)
-	report := mutateUnder(t, "comments:team")
-	if _, err := p.VisibleUnder(as(adminB), "comments", g); err != nil {
-		return // refusing the replay outright is also right
-	}
-	seen := false
-	for _, f := range reportLines(t, report, "comments") {
-		if f[2] != "admin-b@example.org" {
-			continue
-		}
-		seen = true
-		if f[3] != "true" {
-			t.Errorf("the replayed grant's line is %q, want widened", strings.Join(f, "\\t"))
-		}
-	}
-	if !seen {
-		t.Error("the replayed grant wrote no line for admin-b")
 	}
 }
 

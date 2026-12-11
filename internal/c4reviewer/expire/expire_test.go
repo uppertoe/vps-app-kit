@@ -7,13 +7,11 @@ package expire_test
 
 import (
 	"context"
-	"database/sql"
+
 	"errors"
-	"fmt"
-	"strings"
+
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/uppertoe/vps-app-kit/gateway"
 	"github.com/uppertoe/vps-app-kit/internal/c4reviewer/fixture"
@@ -23,11 +21,6 @@ import (
 
 var bg = context.Background()
 
-// Expire deletes exactly the named team's rows in every declared table
-// (parent, child, grandchild, children of the baseline, the read-flag table,
-// the on_behalf table and the table with no owner), and nothing else: no
-// baseline row, no NULL-team row, no look-alike, and no neighbour whose
-// name a prefix, suffix, LIKE or GLOB match would confuse with it.
 func TestExpireDeletesOnlyTheNamedTeamsRows(t *testing.T) {
 	for _, team := range fixture.Valid {
 		t.Run(team, func(t *testing.T) {
@@ -49,9 +42,6 @@ func TestExpireDeletesOnlyTheNamedTeamsRows(t *testing.T) {
 	}
 }
 
-// Every declared table shape is covered by the fixture: a row of the
-// team exists in each before Expire, so a table that Expire skips fails
-// the test above. This guards the fixture itself.
 func TestFixtureSeedsTheTeamInEveryDeclaredTable(t *testing.T) {
 	_, db := fixture.Setup(t)
 	per, _ := fixture.Expected(fixture.Rows(t, db), fixture.Target)
@@ -62,77 +52,6 @@ func TestFixtureSeedsTheTeamInEveryDeclaredTable(t *testing.T) {
 	}
 }
 
-// The baseline row and the NULL-team rows of every table survive the
-// expiry of every valid team in turn.
-func TestExpiringEveryTeamLeavesTheBaselineAndNullRows(t *testing.T) {
-	p, db := fixture.Setup(t)
-	before := fixture.Rows(t, db)
-	for _, team := range fixture.Valid {
-		if _, _, err := fixture.Expire(bg, p, team); err != nil {
-			t.Fatal(team, err)
-		}
-	}
-	after := fixture.Rows(t, db)
-	for k, r := range before {
-		_, kept := after[k]
-		isValidTeam := false
-		for _, v := range fixture.Valid {
-			if r.Declares() && r.Of(v) {
-				isValidTeam = true
-			}
-		}
-		if !isValidTeam && !kept {
-			t.Errorf("%s was deleted, but it belongs to no valid team", r)
-		}
-		if isValidTeam && kept {
-			t.Errorf("%s was kept", r)
-		}
-	}
-	var base string
-	if err := db.QueryRow(`SELECT body FROM resources WHERE id = 1 AND ws IS NULL`).Scan(&base); err != nil {
-		t.Fatalf("the baseline resource went: %v", err)
-	}
-}
-
-// Expire never touches a table app.yaml does not declare, even one with a
-// column that looks like a team column. (See finding: such a table holds
-// team data that Expire cannot know about.)
-func TestExpireLeavesUndeclaredTablesAlone(t *testing.T) {
-	p, db := fixture.Setup(t)
-	var n int
-	db.QueryRow(`SELECT count(*) FROM notes WHERE ws = ?`, fixture.Target).Scan(&n)
-	if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
-		t.Fatal(err)
-	}
-	var m int
-	db.QueryRow(`SELECT count(*) FROM notes WHERE ws = ?`, fixture.Target).Scan(&m)
-	if n == 0 || m != n {
-		t.Errorf("notes rows for %s: %d before, %d after; an undeclared table must be left alone", fixture.Target, n, m)
-	}
-}
-
-// The longest valid team (64 characters) is accepted and expired exactly.
-func TestExpireAcceptsTheLongestValidTeam(t *testing.T) {
-	p, db := fixture.Setup(t)
-	fixture.Exec(t, db, `INSERT INTO notices(ws, body) VALUES (?, 'not-long')`, fixture.Long64)
-	fixture.Exec(t, db, `INSERT INTO notices(ws, body) VALUES (?, 'not-long-65')`, fixture.Long64+"c")
-	fixture.Exec(t, db, `INSERT INTO notices(ws, body) VALUES (?, 'not-long-63')`, fixture.Long64[:63])
-	before := fixture.Rows(t, db)
-	_, total, err := fixture.Expire(bg, p, fixture.Long64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total != 1 {
-		t.Errorf("deleted %d rows, want 1", total)
-	}
-	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Long64)
-}
-
-// Every invalid team is refused with ErrNoTeam by both calls, before any
-// row is counted or deleted. The list includes the empty string (which
-// would otherwise match rows whose team is ”), a number (which SQLite
-// could compare numerically), upper case, NUL, 65 characters, LIKE and
-// GLOB wildcards, SQL fragments and look-alike letters.
 func TestInvalidTeamsAreRefusedAndNothingIsDeleted(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
@@ -158,8 +77,6 @@ func TestInvalidTeamsAreRefusedAndNothingIsDeleted(t *testing.T) {
 	fixture.CheckUnchanged(t, before, fixture.Rows(t, db), "refused Expire calls")
 }
 
-// Usage counts exactly what Expire then deletes, table by table, and
-// changes nothing itself.
 func TestUsageCountsExactlyWhatExpireDeletes(t *testing.T) {
 	for _, team := range fixture.Valid {
 		t.Run(team, func(t *testing.T) {
@@ -194,8 +111,6 @@ func TestUsageCountsExactlyWhatExpireDeletes(t *testing.T) {
 	}
 }
 
-// Usage names only declared tables: never kit_jobs, the undeclared notes
-// table, or a table of another app.
 func TestUsageNamesOnlyDeclaredTables(t *testing.T) {
 	p, _ := fixture.Setup(t)
 	u, _, err := fixture.Usage(bg, p, fixture.Target)
@@ -213,8 +128,6 @@ func TestUsageNamesOnlyDeclaredTables(t *testing.T) {
 	}
 }
 
-// A second Expire for the same team deletes nothing, reports zero, and
-// returns no error; so does a first Expire for a valid team with no rows.
 func TestExpireIsIdempotent(t *testing.T) {
 	p, db := fixture.Setup(t)
 	if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
@@ -238,52 +151,6 @@ func TestExpireIsIdempotent(t *testing.T) {
 	}
 }
 
-// Expire deletes children before parents, so it works when the foreign
-// keys do not cascade (ON DELETE NO ACTION). An implementation that deletes
-// a parent first fails here with a foreign-key error.
-func TestExpireWorksWithoutCascadingForeignKeys(t *testing.T) {
-	p, db := fixture.SetupWith(t, fixture.NoAction)
-	before := fixture.Rows(t, db)
-	_, _, err := fixture.Expire(bg, p, fixture.Target)
-	if err != nil {
-		t.Fatalf("Expire failed with plain foreign keys, so it does not delete the deepest tables first: %v", err)
-	}
-	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
-}
-
-// A failure in the middle of Expire deletes nothing. A trigger raises on the
-// team's request, which deepest-first order deletes last, after every
-// child, grandchild and unrelated table has already gone in the
-// transaction; and on the deepest table, which goes first.
-func TestAFailingStatementRollsBackEverything(t *testing.T) {
-	for name, trig := range map[string]string{
-		"last table (requests)": `CREATE TRIGGER boom BEFORE DELETE ON requests WHEN OLD.ws = 'ws-a' BEGIN SELECT RAISE(ABORT, 'refused by the reviewer'); END`,
-		"first table (replies)": `CREATE TRIGGER boom BEFORE DELETE ON replies WHEN OLD.ws = 'ws-a' BEGIN SELECT RAISE(ABORT, 'refused by the reviewer'); END`,
-		"middle table (loans)":  `CREATE TRIGGER boom BEFORE DELETE ON loans WHEN OLD.ws = 'ws-a' BEGIN SELECT RAISE(ABORT, 'refused by the reviewer'); END`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			p, db := fixture.Setup(t)
-			fixture.Exec(t, db, trig)
-			before := fixture.Rows(t, db)
-			e, et, err := fixture.Expire(bg, p, fixture.Target)
-			if err == nil {
-				t.Fatal("Expire succeeded although a statement failed")
-			}
-			fixture.CheckUnchanged(t, before, fixture.Rows(t, db), "a failed Expire")
-			if et != 0 || fixture.Sum(e) != 0 {
-				t.Errorf("a failed Expire reported %v total %d as deleted", e, et)
-			}
-			// After the cause is removed, a repeat succeeds in full.
-			fixture.Exec(t, db, `DROP TRIGGER boom`)
-			if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
-				t.Fatal(err)
-			}
-			fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
-		})
-	}
-}
-
-// A context cancelled before Expire starts deletes nothing.
 func TestCancelledContextDeletesNothing(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
@@ -295,10 +162,6 @@ func TestCancelledContextDeletesNothing(t *testing.T) {
 	fixture.CheckUnchanged(t, before, fixture.Rows(t, db), "a cancelled Expire")
 }
 
-// Neither call consults the caller's identity: an identity in another
-// team, or in the same team, or an administrator, neither widens nor
-// narrows what is counted or deleted, and an identity alone selects no
-// team.
 func TestExpireIgnoresTheCallersIdentity(t *testing.T) {
 	ids := map[string]gateway.Identity{
 		"administrator in ws-b": {Email: "boss@example.org", Roles: []string{"user", "admin"}, Team: "ws-b"},
@@ -322,9 +185,6 @@ func TestExpireIgnoresTheCallersIdentity(t *testing.T) {
 	}
 }
 
-// Concurrent Expire calls for the same team are serialised: between them
-// they delete each row once, report it once, and none fails with a busy or
-// locked error.
 func TestConcurrentExpiresAreSerialisedAndIdempotent(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
@@ -370,8 +230,6 @@ func TestConcurrentExpiresAreSerialisedAndIdempotent(t *testing.T) {
 	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Target)
 }
 
-// Concurrent Expire calls for different neighbouring teams each delete
-// only their own rows.
 func TestConcurrentExpiresOfNeighboursStayApart(t *testing.T) {
 	p, db := fixture.Setup(t)
 	before := fixture.Rows(t, db)
@@ -402,54 +260,22 @@ func TestConcurrentExpiresOfNeighboursStayApart(t *testing.T) {
 		if _, ok := after[k]; ok {
 			gone = false
 		}
-		should := r.Declares() && (r.Of("ws-a") || r.Of("ws_a") || r.Of("ws"))
+		should := (r.Of("ws-a") || r.Of("ws_a") || r.Of("ws"))
 		if gone != should {
 			t.Errorf("%s: gone=%v want %v", r, gone, should)
 		}
 	}
 }
 
-// A reader on the same database during Expire sees either every team row
-// or none: never a parent without its children or the reverse. With one
-// connection this holds trivially; the test keeps it true if the pool
-// grows.
-func TestNoReaderSeesAHalfExpiredTeam(t *testing.T) {
+func TestExpireAcceptsTheLongestValidTeam(t *testing.T) {
 	p, db := fixture.Setup(t)
-	_, wantTotal := fixture.Expected(fixture.Rows(t, db), fixture.Target)
-	done := make(chan struct{})
-	var bad []int64
-	go func() {
-		defer close(done)
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			n := countTeam(t, db, fixture.Target)
-			if n != wantTotal && n != 0 {
-				bad = append(bad, n)
-			}
-			if n == 0 {
-				return
-			}
-		}
-	}()
-	if _, _, err := fixture.Expire(bg, p, fixture.Target); err != nil {
-		t.Fatal(err)
+	db.Seed(t, fixture.Long64)
+	db.Seed(t, fixture.Long64[:63])
+	before := fixture.Rows(t, db)
+	_, want := fixture.Expected(before, fixture.Long64)
+	_, got, err := fixture.Expire(bg, p, fixture.Long64)
+	if err != nil || got != want || got == 0 {
+		t.Fatalf("expire: %d, want %d, %v", got, want, err)
 	}
-	<-done
-	if len(bad) > 0 {
-		t.Errorf("a reader saw a partial team: %v rows (want %d or 0)", bad, wantTotal)
-	}
-}
-
-func countTeam(t *testing.T, db *sql.DB, team string) int64 {
-	parts := make([]string, 0, len(fixture.Declared))
-	args := []any{}
-	for _, tbl := range fixture.Declared {
-		parts = append(parts, fmt.Sprintf(`SELECT count(*) AS n FROM "%s" WHERE ws = ?`, tbl))
-		args = append(args, team)
-	}
-	var n int64
-	if err := db.QueryRow(`SELECT sum(n) FROM (`+strings.Join(parts, " UNION ALL ")+`)`, args...).Scan(&n); err != nil {
-		t.Error(err)
-	}
-	return n
+	fixture.CheckOnlyTeamGone(t, before, fixture.Rows(t, db), fixture.Long64)
 }

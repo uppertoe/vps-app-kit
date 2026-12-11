@@ -80,10 +80,11 @@ func TestFilesMatrix(t *testing.T) {
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			return r
 		}),
-		"request.add":   testkit.Create("requests", func(marker string) *http.Request { return form("/requests", marker) }),
-		"request.close": testkit.OnRecord("requests", func(key string) *http.Request { return form("/requests/"+key+"/close", "") }),
-		"comment.read":  testkit.OnRecord("comments", func(key string) *http.Request { return get("/comments/" + key) }),
-		"comment.add":   testkit.CreateUnder("comments", func(parent, marker string) *http.Request { return form("/requests/"+parent+"/comments", marker) }),
+		"request.add":    testkit.Create("requests", func(marker string) *http.Request { return form("/requests", marker) }),
+		"request.close":  testkit.OnRecord("requests", func(key string) *http.Request { return form("/requests/"+key+"/close", "") }),
+		"request.delete": testkit.OnRecord("requests", func(key string) *http.Request { return form("/requests/"+key+"/delete", "") }),
+		"comment.read":   testkit.OnRecord("comments", func(key string) *http.Request { return get("/comments/" + key) }),
+		"comment.add":    testkit.CreateUnder("comments", func(parent, marker string) *http.Request { return form("/requests/"+parent+"/comments", marker) }),
 	})
 }
 

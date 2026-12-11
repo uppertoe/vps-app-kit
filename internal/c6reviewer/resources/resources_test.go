@@ -392,7 +392,7 @@ func TestResourceStructureRefused(t *testing.T) {
 	for why, body := range map[string]string{
 		"33 resources":   fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\n" + many.String(),
 		"no events":      fixture.Head + fixture.Teams + fixture.Records + "resources: {dinghy: a dinghy}\n",
-		"no teams":       fixture.Head + fixture.RecordsPlain + "events: [booking.made]\nresources: {dinghy: a dinghy}\n",
+		"no teams":       fixture.Head + fixture.Records + "events: [booking.made]\nresources: {dinghy: a dinghy}\n",
 		"a repeated key": fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources:\n  dinghy: a dinghy\n  dinghy: the dinghy\n",
 		"a list":         fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources: [dinghy, clubroom]\n",
 		"a scalar":       fixture.Head + fixture.Teams + fixture.Records + "events: [booking.made]\nresources: dinghy\n",

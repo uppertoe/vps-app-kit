@@ -26,16 +26,11 @@
 // request keeps the team of the person who made it, in a column of its
 // own, never in the payload. The worker runs the job with an identity that
 // names that team and nobody else (gateway.From in the handler), so the
-// job's ownership calls are confined to the team: it reads the team's
-// records whose read mode is public, those flagged for sharing by a read
-// flag, and the shared baseline. The identity
-// names no person either: it holds no address and no role, whether Enqueue
-// or ownership's EnqueueEachTeam queued the job, so the private, managed and
-// role rules refuse inside a handler. A job that must read or change other
-// records of its team uses an ownership.Unrestricted value, with ScopeIn,
-// GrantIn and CreateForTeam given Job.Team. A job that must add a record for
-// a named person takes the grant from CreateForTeam the same way. The queue never
-// reads a team from a payload, and a Key is unique within a team.
+// job opens its team's file through Store.Read or Store.Tx. The handler
+// has no person or role. Work that needs to see every person's records in
+// that file uses a declared ownership.Unrestricted value with a published
+// reason. The queue never reads a team from a payload. A Key is unique
+// within a team.
 //
 // The payload and the error text are stored in the database. Keep the
 // payload to identifiers (a record's ID, not its contents), and never put

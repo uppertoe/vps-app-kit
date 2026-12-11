@@ -37,7 +37,7 @@ func TestLifecycleForTeamFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nteams: {label: Team, storage: files}\nrecords:\n  - {table: requests, label: Requests, owner: author_email, read: private, change: private}\n"))
+	m, err := manifest.Parse([]byte("name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\nteams: {label: Team}\nrecords:\n  - {table: requests, label: Requests, owner: author_email, read: private, change: private}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

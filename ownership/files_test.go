@@ -30,7 +30,6 @@ roles:
     label: Administrator
 teams:
   label: Team
-  storage: files
 records:
   - table: requests
     label: Requests
@@ -48,6 +47,21 @@ records:
     read: public
     change: role:admin
 `
+
+func TestRecordsPageListsOnlyTeamFileTablesUnderTeamHeading(t *testing.T) {
+	m, err := manifest.Parse([]byte(filesManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(Page(m), "## Records kept apart for each team\n\n")
+	if !ok {
+		t.Fatal("missing team heading")
+	}
+	rows, _, _ := strings.Cut(after, "\n\n")
+	if rows != "- Requests\n- Comments" {
+		t.Fatalf("team tables: %q", rows)
+	}
+}
 
 var filesMigrations = fstest.MapFS{
 	"0001_requests.sql": {Data: []byte(`

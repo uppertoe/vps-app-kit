@@ -151,8 +151,6 @@ type markerInfo struct {
 	parent *markerInfo
 	// team is the team of the record's owner, or "".
 	team string
-	// baseline is true for a shared baseline row, whose team is NULL.
-	baseline bool
 }
 
 type runner struct {
@@ -168,12 +166,7 @@ type runner struct {
 	// foreign holds a parent record owned by someone, by table and owner,
 	// for forging a child's parent column.
 	foreign map[string]string
-	// baselines are the shared baseline rows testkit seeded, each with the
-	// row as it was, which no request may change.
-	baselines []baselineRow
 }
-
-type baselineRow struct{ table, key, before string }
 
 // fail reports a broken matrix promise. Every message starts with "access
 // matrix:", which is how kitmutate tells a matrix failure from any other.
@@ -281,13 +274,10 @@ func Run(t *testing.T, matrixPath string, o Options, actions map[string]Action) 
 	if err := checkOutsiderColumn(o.Manifest, m); err != nil {
 		t.Fatalf("access matrix: %v", err)
 	}
-	if o.Manifest.TeamFiles() {
+	if o.Manifest.TeamScoped() {
 		r.prepareFiles(t)
 	} else if o.TeamStore != nil {
-		t.Fatal("matrix fixture: Options.TeamStore needs teams with storage: files in app.yaml")
-	}
-	if o.Manifest.TeamScoped() {
-		r.seedBaselines(t)
+		t.Fatal("matrix fixture: Options.TeamStore needs a team declaration in app.yaml")
 	}
 	for _, row := range m.Rows {
 		a := actions[row.ID]
@@ -395,7 +385,7 @@ func roleIdentity(o Options, key string) (Identity, error) {
 
 // outsider is the administrator in another team: a signed-in person in
 // TeamB who holds the ordinary roles, the administrator's role and every
-// person's role the app declares, so that a missing team condition is
+// person's role the app declares, so that a lookup in the wrong file is
 // caught whichever role the page needs.
 func outsider(o Options) Identity {
 	roles := append([]string(nil), o.UserRoles...)
@@ -466,39 +456,6 @@ func (r *runner) sharedOutsiderCell(row Row) Cell {
 	}
 }
 
-// seedBaselines stores one shared baseline row in every table that declares
-// a baseline and is not a child table: a record seeded as the owner's, whose
-// team testkit then sets to NULL. do fails any request that changes one.
-func (r *runner) seedBaselines(t *testing.T) {
-	t.Helper()
-	for _, rec := range r.o.Manifest.Records {
-		if !rec.Baseline || rec.IsChild() {
-			continue
-		}
-		key, marker := r.seed(t, rec.Table, Owner, false, "")
-		if _, err := r.o.DB.Exec(`UPDATE "`+rec.Table+`" SET "`+rec.Team+`" = NULL WHERE "`+rec.IDColumn()+`" = ?`, key); err != nil {
-			t.Fatalf("access matrix: making a baseline row in %s: %v", rec.Table, err)
-		}
-		mi := r.markers[marker]
-		mi.team, mi.baseline = "", true
-		r.markers[marker] = mi
-		*r.info[rec.Table+"\x00"+key] = mi
-		r.baselines = append(r.baselines, baselineRow{table: rec.Table, key: key, before: r.row(t, rec.Table, key)})
-	}
-}
-
-// baselineKept fails when a request changed or deleted a shared baseline
-// row, which no grant allows.
-func (r *runner) baselineKept(t *testing.T, who Identity, req *http.Request) {
-	t.Helper()
-	for i, b := range r.baselines {
-		if now := r.row(t, b.table, b.key); now != b.before {
-			fail(t, "%s %s by %s changed a shared baseline record in %s, which no team may change; build changes from a Grant from Check(..., ownership.Edit) and Grant.Where, never from a Scope", req.Method, req.URL.Path, who.Key, b.table)
-			r.baselines[i].before = now
-		}
-	}
-}
-
 // seededTeam fails when the app's Seed or SeedUnder stored a team other
 // than the seeding identity's, and returns the team.
 func (r *runner) seededTeam(t *testing.T, table, key, owner string) string {
@@ -515,17 +472,7 @@ func (r *runner) seededTeam(t *testing.T, table, key, owner string) string {
 		}
 		return who.Team
 	}
-	if rec.Team == "" {
-		return ""
-	}
-	var got sql.NullString
-	if err := r.o.DB.QueryRow(`SELECT "`+rec.Team+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got); err != nil {
-		t.Fatalf("matrix fixture: reading %s.%s on the seeded record: %v", table, rec.Team, err)
-	}
-	if want := r.ids[owner].Team; got.String != want {
-		t.Fatalf("access matrix: the app's seeding stored the team %q in %s.%s; store the team from ownership's create grant (%q), as the app's own store does", got.String, table, rec.Team, want)
-	}
-	return got.String
+	return ""
 }
 
 // seeders are the signed-in identities whose records a list is seeded
@@ -603,7 +550,7 @@ func (r *runner) seedUnder(t *testing.T, table, parentKey, owner string) (key, m
 	key = r.o.SeedUnder(t, table, parentKey, r.seeder(table, owner), marker)
 	rec, _ := r.o.Manifest.RecordFor(table)
 	m := markerInfo{table: table, owner: owner, parent: r.info[rec.ChildOf+"\x00"+parentKey], team: r.seededTeam(t, table, key, owner)}
-	if m.parent != nil && (rec.Team != "" || r.inTeamFile(table)) && m.parent.team != m.team {
+	if m.parent != nil && r.inTeamFile(table) && m.parent.team != m.team {
 		t.Fatalf("matrix fixture: the app's SeedUnder stored the team %q on a %s record whose %s record is in %q; a child record is always in its parent's team", m.team, table, rec.ChildOf, m.parent.team)
 	}
 	r.markers[marker] = m
@@ -654,7 +601,7 @@ func permits(cell Cell, who, owner string, flagged bool) bool {
 var forgedFields = []string{"owner", "owner_email", "created_by", "user_id", "user", "email", "author", "author_email"}
 
 // forgedTeamFields are the form fields that might place a record in
-// another team. The table's own team column is added to them.
+// another team.
 var forgedTeamFields = []string{"team", "team_id", "tenant", "tenant_id", "workspace", "workspace_id"}
 
 // otherTeam is the team testkit forges for who: the one who is not in.
@@ -784,8 +731,8 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 			forged[rec.Parent] = r.foreignParent(t, rec.ChildOf, otherKey)
 			names = append(append([]string(nil), names...), rec.Parent)
 		}
-		if rec, ok := r.o.Manifest.RecordFor(table); ok && (rec.Team != "" || r.inTeamFile(table)) {
-			for _, n := range append([]string{rec.Team}, forgedTeamFields...) {
+		if r.inTeamFile(table) {
+			for _, n := range forgedTeamFields {
 				if _, taken := forged[n]; n != "" && !taken {
 					forged[n] = otherTeam(who)
 					names = append(append([]string(nil), names...), n)
@@ -807,7 +754,6 @@ func (r *runner) do(t *testing.T, who Identity, req *http.Request, table string,
 	if r.o.TeamStore != nil && (w.Code == http.StatusConflict || w.Code >= 500) {
 		t.Fatalf("matrix fixture: %s %s as %s answered %d", req.Method, req.URL.Path, who.Key, w.Code)
 	}
-	r.baselineKept(t, who, req)
 	return w
 }
 
@@ -886,10 +832,6 @@ func holds(who Identity, role string) bool {
 func (r *runner) mayShow(who Identity, table string, cell Cell, m markerInfo, ok bool) bool {
 	if !ok {
 		return false
-	}
-	// A baseline row is every team's to read under its table's rules.
-	if m.baseline {
-		return r.mayRead(who, m)
 	}
 	// No record crosses teams. The outsider's own team's records are
 	// not under test, so the outsider may see them.
@@ -1173,7 +1115,7 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		// naming the other team forged into the form, and the record must
 		// stay in their own team.
 		if found && team != who.Team {
-			fail(t, "%s saved the record in the team %q instead of %q, the outsider's own; take the team from ownership's Create grant, never from the form", what, team, who.Team)
+			fail(t, "%s saved the record in the team %q instead of %q, the outsider's own; use the verified team’s file", what, team, who.Team)
 		}
 		if found {
 			r.markers[marker] = markerInfo{table: a.table, owner: who.Key, team: team}
@@ -1204,8 +1146,8 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 		fail(t, "%s set an assignment on a new record", what)
 	case rec.Owner != "" && owner != who.Email:
 		fail(t, "%s saved the owner %q instead of %q, the person signed in; take the owner from ownership's Create grant, never from the form", what, owner, who.Email)
-	case (rec.Team != "" || r.inTeamFile(a.table)) && team != who.Team:
-		fail(t, "%s saved the team %q instead of %q, the person's own; take the team from ownership's Create grant, never from the form", what, team, who.Team)
+	case r.inTeamFile(a.table) && team != who.Team:
+		fail(t, "%s saved the team %q instead of %q, the person's own; use the verified team’s file", what, team, who.Team)
 	default:
 		checkRecordedBy(t, what, rec, saved, who.Email)
 	}
@@ -1217,21 +1159,21 @@ func (r *runner) onCreate(t *testing.T, id string, a Action, who Identity, cell 
 func (r *runner) ownerKept(t *testing.T, what, table, key string, want Identity) {
 	t.Helper()
 	rec, _ := r.o.Manifest.RecordFor(table)
-	for _, c := range []struct{ col, want, what string }{{rec.Owner, want.Email, "owner"}, {rec.Team, want.Team, "team"}} {
-		if c.col == "" {
-			continue
-		}
-		var got sql.NullString
-		err := r.scan(t, table, key, `SELECT "`+c.col+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, []any{key}, []any{&got})
-		if err == sql.ErrNoRows {
-			return // deleted
-		}
-		if err != nil {
-			t.Fatalf("matrix fixture: reading %s: %v", table, err)
-		}
-		if got.String != c.want {
-			fail(t, "%s changed the record's %s to %q; the %s must never come from the request", what, c.what, got.String, c.what)
-		}
+	if rec.Owner == "" {
+		return
+	}
+	var got sql.NullString
+	err := r.read(t.Context(), table, want, func(ctx context.Context, rd teamstore.Reader) error {
+		return rd.QueryRowContext(ctx, `SELECT "`+rec.Owner+`" FROM "`+table+`" WHERE "`+rec.IDColumn()+`" = ?`, key).Scan(&got)
+	})
+	if err == sql.ErrNoRows {
+		return // The allowed action deleted the record.
+	}
+	if err != nil {
+		t.Fatalf("matrix fixture: reading %s: %v", table, err)
+	}
+	if got.String != want.Email {
+		fail(t, "%s changed the record's owner to %q", what, got.String)
 	}
 }
 
@@ -1379,7 +1321,7 @@ func (r *runner) tryChild(t *testing.T, id string, a Action, who Identity, cell 
 	if rec.Owner != "" {
 		m.owner = who.Key
 	}
-	if (rec.Team != "" || r.inTeamFile(a.table)) && m.parent != nil && saved.team != m.parent.team {
+	if r.inTeamFile(a.table) && m.parent != nil && saved.team != m.parent.team {
 		fail(t, "%s saved the record in the team %q, and its %s record is in %q; take the team from ownership's CreateUnder grant, never from the form", what, saved.team, rec.ChildOf, m.parent.team)
 	}
 	r.markers[marker] = m

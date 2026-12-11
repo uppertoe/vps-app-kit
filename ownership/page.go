@@ -113,23 +113,19 @@ func Page(m *manifest.Manifest) string {
 	w("")
 	w("A break-glass card and a device on the organisation's network name nobody, so they never reach records kept for one person.")
 	if m.TeamScoped() {
-		// The wording was approved by the owner on 2026-12-07 (STRINGS.md),
-		// with the teams label in place of "team" and the app's
-		// record names in place of "Resources".
-		label := strings.ToLower(cell(m.Teams.Label))
-		w("")
-		w("## Records kept apart for each " + label)
-		w("")
-		w("Every kind of record above belongs to one " + label + ". Nobody reaches the records of another " + label + ", whatever role they hold, except where the app reads across everyone's records, as listed below.")
-		var shared []string
+		var tables []string
 		for _, r := range m.Records {
-			if r.Baseline {
-				shared = append(shared, cell(r.Label))
+			if !r.AppScope() {
+				tables = append(tables, cell(r.Label))
 			}
 		}
-		if len(shared) > 0 {
+		if len(tables) > 0 {
 			w("")
-			w("These records also hold a shared baseline that every " + label + " can read and none can change: " + strings.Join(shared, ", ") + ".")
+			w("## Records kept apart for each " + strings.ToLower(cell(m.Teams.Label)))
+			w("")
+			for _, name := range tables {
+				w("- " + name)
+			}
 		}
 	}
 	var reasons []string

@@ -21,9 +21,7 @@
 //	requests:edit-own      the sender on a sender-only action
 //	notes:parent   a child table's link to its parent, so that a child
 //	               record is reached under its own rule alone
-//	drafts:team  the team condition, on every operation and every
-//	               parent up the chain, so that a person reaches every
-//	               team's records as though they were their own team's
+//	drafts:team    a lookup in the first team's file for every request
 //
 // While a check is switched off, package ownership appends a line to the
 // file named in KIT_OWNERSHIP_REPORT each time a request reaches it: the
@@ -53,6 +51,8 @@ import (
 )
 
 const (
+	// opTeam selects the first team file for a lookup in a team table.
+	opTeam     = "team"
 	envDisable = "KIT_OWNERSHIP_DISABLE"
 	envReport  = "KIT_OWNERSHIP_REPORT"
 )

@@ -131,7 +131,7 @@ func TestTeamFilesOnTheRouter(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 
-	// The first request of a team makes its file, with Options.BindTeam unset.
+	// The first request of a team makes its file.
 	w := do("GET", "/page", "ws-a", "")
 	if w.Code != 200 || teams() != "ws-a" {
 		t.Fatalf("the first request: %d, teams %q", w.Code, teams())

@@ -189,11 +189,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ownership.ErrNoTeam):
 			status = http.StatusBadRequest
-		case errors.Is(err, ownership.ErrNotTeamFiles):
+		case errors.Is(err, ownership.ErrNotTeamScoped):
 			status = http.StatusNotFound
-		case errors.Is(err, ownership.ErrChildElsewhere):
-			// Retrying will not help until the records are corrected.
-			status = http.StatusConflict
 		}
 		http.Error(w, http.StatusText(status), status)
 		return

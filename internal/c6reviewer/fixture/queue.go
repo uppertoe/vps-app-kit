@@ -45,17 +45,6 @@ const Records = `records:
   - table: bookings
     label: Bookings
     owner: member_email
-    team: team
-    read: managed:admin
-    change: managed:admin
-`
-
-// RecordsPlain is Records without the team column, for an app with no
-// teams.
-const RecordsPlain = `records:
-  - table: bookings
-    label: Bookings
-    owner: member_email
     read: managed:admin
     change: managed:admin
 `

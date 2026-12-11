@@ -31,28 +31,28 @@ func scopeKeys(t *testing.T, db *sql.DB, sc Scope, table string) string {
 // Grant names, inside the scope's own condition.
 func TestVisibleUnderNarrowsToTheParent(t *testing.T) {
 	p, db := teamChildSetup(t)
-	if _, err := db.Exec(`INSERT INTO requests(id, author_email, team, body) VALUES (3, 'owner@example.org', 'ws-a', 'a2');
-		INSERT INTO comments(id, request_id, team, body) VALUES (4, 3, 'ws-a', 'c-a2')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO requests(id, author_email, body) VALUES (3, 'owner@example.org', 'a2');
+		INSERT INTO comments(id, request_id, body) VALUES (4, 3, 'c-a2')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []Action{Read, Edit} {
-		g, err := p.Check(as(adminA), "requests", 1, a)
+		g, err := p.Check(as(ownerA), "requests", 1, a)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sc, err := p.VisibleUnder(as(adminA), "comments", g)
+		sc, err := p.VisibleUnder(as(ownerA), "comments", g)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := scopeKeys(t, db, sc, "comments"); got != "1" {
-			t.Errorf("%v: comments under request 1 are %q, want 1 (not 4, under request 3, nor 3, in another team)", a, got)
+			t.Errorf("%v: comments under request 1 are %q, want 1 (4 belongs to request 3)", a, got)
 		}
 		cond, _, _ := sc.Where("comments")
 		if !strings.Contains(cond, `"comments"."request_id" = ?`) {
 			t.Errorf("the scope's condition does not name the parent's key: %s", cond)
 		}
 	}
-	if got := visibleKeys(t, p, db, as(adminA), "comments"); got != "1,4" {
+	if got := visibleKeys(t, p, db, as(ownerA), "comments"); got != "1,4" {
 		t.Errorf("Visible changed: %q", got)
 	}
 }

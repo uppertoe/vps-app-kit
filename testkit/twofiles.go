@@ -11,7 +11,7 @@ import (
 )
 
 // TwoFilesOptions configures TwoFiles, the check for an app whose teams keep
-// their records in files (teams.storage: files in app.yaml).
+// their records in files (teams in app.yaml).
 type TwoFilesOptions struct {
 	// Handler is the app's router, built over a teamstore.Store whose files
 	// are in a temporary directory, and over the policy from

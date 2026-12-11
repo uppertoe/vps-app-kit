@@ -37,24 +37,20 @@ records:
     label: Replies
     child_of: comments
     parent: comment_id
-    team: team
   - table: comments
     label: Comments
     child_of: requests
     parent: request_id
-    team: team
     read: role:admin
     change: role:admin
   - table: requests
     label: Requests
     owner: author_email
-    team: team
     read: managed:admin
     change: managed:admin
   - table: resources
     label: Resources
     owner: author_email
-    team: team
     read: private
     change: private
 `

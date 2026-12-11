@@ -21,7 +21,6 @@ roles:
     label: Administrator
 teams:
   label: Team
-  storage: files
 records:
   - table: requests
     label: Requests
@@ -150,12 +149,8 @@ func TestCheckScopeRefuses(t *testing.T) {
 
 func TestCheckScopeNeedsFileStorage(t *testing.T) {
 	s := newStore(t, nil)
-	rows := strings.Replace(filesManifest, "  storage: files\n", "", 1)
-	rows = strings.Replace(rows, "    scope: app\n", "", 1)
-	rows = strings.ReplaceAll(rows, "    read: managed:admin\n", "    team: team\n    read: managed:admin\n")
-	rows = strings.Replace(rows, "    read: public\n", "    team: team\n    read: public\n", 1)
-	if err := s.CheckScope(context.Background(), appDB(t), parse(t, rows)); err == nil {
-		t.Error("CheckScope accepted an app that keeps teams in rows")
+	if err := s.CheckScope(context.Background(), appDB(t), &manifest.Manifest{}); err == nil {
+		t.Fatal("accepted a manifest without teams")
 	}
 	if err := s.CheckScope(context.Background(), appDB(t), nil); err == nil {
 		t.Error("CheckScope accepted no manifest")

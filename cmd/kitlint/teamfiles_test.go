@@ -15,7 +15,6 @@ subdomain: demo
 data_class: personal
 teams:
   label: Team
-  storage: files
 records:
   - table: requests
     label: Requests
@@ -116,10 +115,10 @@ func routes(rt interface{ HandleFunc(string, any, any) }, s *S) {
 	}
 }
 
-func TestTeamFilesOnlyForFileStorage(t *testing.T) {
-	rows := strings.Replace(strings.Replace(teamFilesManifest, "  storage: files\n", "", 1), "    owner: author_email\n", "    owner: author_email\n    team: team\n", 1)
-	got := lintTeamFilesApp(t, rows, map[string]string{"x.go": "package x\nvar q = \"CREATE TABLE t (a)\"\nvar r = \"ATTACH x\"\n"})
+func TestTeamFilesOnlyForDeclaredTeams(t *testing.T) {
+	plain := strings.Replace(teamFilesManifest, "teams:\n  label: Team\n", "", 1)
+	got := lintTeamFilesApp(t, plain, map[string]string{"x.go": "package x\nvar q = \"CREATE TABLE t (a)\"\nvar r = \"ATTACH x\"\n"})
 	if len(got) != 0 {
-		t.Errorf("an app that keeps teams in rows got %v", got)
+		t.Errorf("an app without teams got %v", got)
 	}
 }

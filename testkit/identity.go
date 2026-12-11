@@ -74,7 +74,7 @@ type Identity struct {
 	// CardLabel is the break-glass card's label, for Card.
 	CardLabel string
 	// Team is the team the gateway names, or "" for none. Seed must
-	// use its verified context for a team file, or store it in the team column for rows.
+	// use its verified context to open the team file.
 	Team string
 }
 

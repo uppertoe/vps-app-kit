@@ -114,64 +114,22 @@ that the matrix would notice it missing.
 
 ## Records kept apart for each team
 
-Some apps serve several groups of people who must never see one another's
-records, such as the teams of a public demonstration or the teams of a
-shared service. An app declares this once in its manifest, under `teams`,
-with a plain word for one team, and every table under `records` then names
-the column that holds its team.
+An app declares `teams` with its word for a team. Every team gets its own
+SQLite file. A request or job can open the file of the team verified by
+the gateway. Within that file, the declared owner, role and parent rules
+decide which records the person may read or change. Two teams can use
+the same record identifier without sharing a record.
 
-```yaml
-teams:
-  label: Team
-records:
-  - table: requests
-    label: Requests
-    owner: author_email
-    team: team
-    read: managed:admin
-    change: managed:admin
-```
+The server sets `GATEWAY_SENDS_TEAM=true` and `GATEWAY_ASSERTION=enforce`
+for the app. The router verifies the signed claim. A team sent by a form
+or header can bind a write to a previously displayed page, but cannot
+select a different file. Jobs carry the verified team and no person.
+Use the identity's `TeamKey` for stores outside SQLite.
 
-The team is a second condition beside the owner. Every check, list, count
-and export that the `ownership` package builds is confined to the person's
-team before the owner and role rules apply, so an administrator reaches
-every record in their own team and none in another. A record of another
-team answers 404, exactly as a missing record does. Adding a record gives a
-grant that carries the person's team, and the store saves that team with
-the owner. Only `Unrestricted` reaches across teams, and its reason is
-published on the records page.
-
-The team comes only from the sign-in gateway, as the `team` claim in the
-signed identity assertion, which the app verifies with the gateway's
-published key. It never comes from a header, a form, a query or a cookie the
-app sets: the router deletes any `Remote-Tenant` header on every route, and
-reads the claim only once the kit has loaded a manifest that declares
-teams, so the app has nothing to set by hand and every other app is
-unaffected by it. A person whose assertion carries no team reaches no
-team's records, and a claim that is not a team identifier is refused.
-An app that declares teams refuses to start until the server confirms,
-with the setting `GATEWAY_SENDS_TEAM=true`, that its gateway signs a
-team claim for this app, and until it enforces the signed assertion with
-`GATEWAY_ASSERTION=enforce`.
-
-A child table keeps a team column of its own, and its records are added
-in the team of the parent they belong to. A record added by a webhook or a
-job takes its team from the app's own data through `Unrestricted`'s
-`CreateForTeam`, and a job enqueued from a request runs in the team of
-the person who made the request.
-
-A team identifier begins with a letter, and the team column must be
-declared `TEXT`. With numeric affinity, SQLite would store `100`, `0100` and
-`1e2` as one number, and three teams would share their records, so the kit
-refuses to start with any other column type.
-
-A table may also declare `baseline: true`. Its rows with no team are then a
-shared baseline that every team reads under the table's read rule and none
-can change, such as the resources a booking app starts with. A scope for a
-list includes the baseline, so it is for reading only, and a change is always
-built from one record's grant. Keys for a cache
-or any other store outside the database are built with the identity's
-`TeamKey`, so one team's cached answer is never served to another.
+A table explicitly declared `scope: app` with a reason lives in the
+shared app database. Use this for a catalogue that every team must
+share. Public or role-based rules govern access to it. A child table
+and its parent must live in the same scope.
 
 ## The access matrix
 
@@ -199,11 +157,7 @@ attacker would try, without the author writing them:
   owner must still be the person signed in;
 - the same requests as htmx fragments, which are often built by different
   code;
-- form fields that name another team, after which the stored team must
-  still be the person's own;
-- a shared baseline row in every baseline table, which no request may change;
-- records stored under teams that look like numbers, which must come back
-  exactly as written and appear to nobody;
+- the same record identifiers and different markers in separate team files;
 - and a search of every response for a marker from any record its reader may
   not see, including every record of another team.
 
@@ -227,7 +181,7 @@ table, so it runs the tests once for each table, and each app therefore runs
 it weekly and on each release rather than on every push. Asked to, it also
 switches off one operation at a time: showing one record, a list or an
 export, a change or a deletion, adding a record, the role a mode names, and
-the team condition.
+the lookup of the verified team's file.
 A deletion is a change to package ownership, and an export is a list, so
 each of those shares a run. A child table's link to its parent is switched off in a
 run of its own.

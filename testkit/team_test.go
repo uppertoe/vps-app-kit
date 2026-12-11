@@ -9,7 +9,7 @@ import (
 
 func TestOutsiderColumn(t *testing.T) {
 	head := "name: demo\ntitle: Demo\nsubdomain: demo\ndata_class: personal\n"
-	teamScoped, err := manifest.Parse([]byte(head + "teams: {label: Team}\nrecords:\n  - {table: a, label: A, owner: o, team: w, read: private, change: private}\n"))
+	teamScoped, err := manifest.Parse([]byte(head + "teams: {label: Team}\nrecords:\n  - {table: a, label: A, owner: o, read: private, change: private}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

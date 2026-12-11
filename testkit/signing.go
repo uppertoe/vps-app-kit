@@ -204,7 +204,6 @@ func (r *runner) sendProbe(t *testing.T, what string, who Identity, a Action, ta
 	}
 
 	w := r.send(req)
-	r.baselineKept(t, who, req)
 	if allowed(w.Code) {
 		if want != 0 {
 			fail(t, "%s answered %d; the request must be refused with %d", what, w.Code, want)

@@ -58,8 +58,8 @@ func looksLikeATeam(column string) bool {
 // The team files' tables are read from a scratch file that the check migrates
 // and then deletes, so it needs no team to exist.
 func (s *Store) CheckScope(ctx context.Context, appDB *sql.DB, m *manifest.Manifest) error {
-	if m == nil || !m.TeamFiles() {
-		return errors.New("teamstore: CheckScope needs an app.yaml whose teams.storage is files")
+	if m == nil || !m.TeamScoped() {
+		return errors.New("teamstore: CheckScope needs an app.yaml that declares teams")
 	}
 	appTables, err := tablesOf(ctx, appDB)
 	if err != nil {

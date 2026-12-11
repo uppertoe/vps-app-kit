@@ -118,7 +118,7 @@ func check(dir, base, migrations string) (result, error) {
 
 // checkAll is check for an app with more than one folder of migrations: the
 // app's database, and, when its teams keep their records in files
-// (teams.storage: files), the migrations run on each team's file. The
+// (teams in app.yaml), the migrations run on each team's file. The
 // previous release runs against each team's file as migrated by this
 // release's team migrations, as it runs against the app's database.
 func checkAll(dir, base string, folders ...string) (result, error) {

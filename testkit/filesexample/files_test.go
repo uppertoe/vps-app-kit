@@ -52,7 +52,7 @@ func buildWithPolicy(t *testing.T, leaky bool, openMax int) (testkit.Options, *o
 	}
 	st, err := teamstore.New(teamstore.Options{OpenMax: openMax, DataDir: t.TempDir(), Migrations: fstest.MapFS{
 		"0001_requests.sql": {Data: []byte(`CREATE TABLE requests (id TEXT PRIMARY KEY, author_email TEXT NOT NULL, entered_by TEXT NOT NULL, body TEXT NOT NULL);
- CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id), body TEXT NOT NULL);`)},
+ CREATE TABLE comments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE, body TEXT NOT NULL);`)},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -154,21 +154,25 @@ func buildWithPolicy(t *testing.T, leaky bool, openMax int) (testkit.Options, *o
 			fmt.Fprintf(w, "%s %s", table, key)
 		})
 	}
-	rt.HandleFunc("POST /requests/{id}/close", user, func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		g, err := p.Check(ctx, "requests", r.PathValue("id"), ownership.Edit)
-		if err != nil {
+	edit := func(statement string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			g, err := p.Check(ctx, "requests", r.PathValue("id"), ownership.Edit)
+			if err != nil {
+				respond(w, err)
+				return
+			}
+			cond, args, err := g.Where("requests", ownership.Edit)
+			if err == nil {
+				err = st.Tx(ctx, func(tx *sql.Tx) error {
+					return ownership.Changed(tx.Exec(statement+" WHERE "+cond, args...))
+				})
+			}
 			respond(w, err)
-			return
 		}
-		cond, args, err := g.Where("requests", ownership.Edit)
-		if err == nil {
-			err = st.Tx(ctx, func(tx *sql.Tx) error {
-				return ownership.Changed(tx.Exec(`UPDATE requests SET body = 'closed' WHERE `+cond, args...))
-			})
-		}
-		respond(w, err)
-	})
+	}
+	rt.HandleFunc("POST /requests/{id}/close", user, edit(`UPDATE requests SET body = 'closed'`))
+	rt.HandleFunc("POST /requests/{id}/delete", user, edit(`DELETE FROM requests`))
 	rt.HandleFunc("POST /requests/{id}/comments", user, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		g, err := p.CreateUnder(ctx, "comments", r.PathValue("id"))

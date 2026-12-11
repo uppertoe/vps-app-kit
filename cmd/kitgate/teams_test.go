@@ -58,7 +58,6 @@ teams:
 records:
   - table: notes
     label: Notes
-    team: team
     read: public
     change: public
     reason: Shared within a team

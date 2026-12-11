@@ -159,7 +159,7 @@ func deleteJobs(ctx context.Context, tx *sql.Tx, team string) error {
 // (package teams) and is how an administrator gets a deleted team back.
 func (p *Policy) Clear(ctx context.Context, team string) (Usage, error) {
 	if p == nil || p.store == nil {
-		return Usage{}, ErrNotTeamFiles
+		return Usage{}, ErrNotTeamScoped
 	}
 	if !gateway.ValidTeam(team) {
 		return Usage{}, ErrNoTeam
@@ -171,9 +171,4 @@ func (p *Policy) Clear(ctx context.Context, team string) (Usage, error) {
 	}
 	p.store.Revive(verified.LifecycleKey, team)
 	return Usage{Tables: map[string]int64{}}, nil
-}
-
-// teamsWithFiles lists the teams that have a file, for EnqueueEachTeam.
-func (p *Policy) teamsWithFiles() ([]string, error) {
-	return p.store.Teams()
 }

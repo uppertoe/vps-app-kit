@@ -34,7 +34,7 @@ var jobStates = []string{"queued", "running", "done", "failed"}
 type queueFixture struct {
 	q     *jobs.Queue
 	p     *ownership.Policy
-	db    *sql.DB
+	db    *fixture.Dataset
 	add   func(team, state, key string) int64
 	count func(where string, args ...any) int
 }
@@ -42,7 +42,7 @@ type queueFixture struct {
 func newQueue(t *testing.T) queueFixture {
 	t.Helper()
 	p, db := fixture.Setup(t)
-	q, err := jobs.New(bg, db, jobs.Options{Poll: 5 * time.Millisecond, Log: quiet()})
+	q, err := jobs.New(bg, db.App, jobs.Options{Poll: 5 * time.Millisecond, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +56,13 @@ func newQueue(t *testing.T) queueFixture {
 			t.Fatal(err)
 		}
 		if state != "queued" {
-			fixture.Exec(t, db, `UPDATE kit_jobs SET state = ? WHERE id = ?`, state, id)
+			if _, err := db.App.Exec(`UPDATE kit_jobs SET state = ? WHERE id = ?`, state, id); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return id
 	}
-	count := func(where string, args ...any) int { return countJobs(t, db, where, args...) }
+	count := func(where string, args ...any) int { return countJobs(t, db.App, where, args...) }
 	return queueFixture{q, p, db, add, count}
 }
 
@@ -152,16 +154,10 @@ func TestARunningJobCannotReviveAnExpiredTeam(t *testing.T) {
 		once.Do(func() { close(started) })
 		<-release
 		defer close(finished)
-		g, err := f.p.Create(ctx, "notices")
-		if err != nil {
-			return nil // refused: the outcome this test wants
-		}
-		team, err := g.Team("notices")
-		if err != nil {
-			return nil
-		}
-		_, err = f.db.ExecContext(ctx, `INSERT INTO notices(ws, body) VALUES (?, 'revived')`, team)
-		return err
+		return f.db.Files.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO notices(body) VALUES ('revived')`)
+			return err
+		})
 	})
 	if _, _, err := f.q.Enqueue(inTeam(fixture.Target), "revive", nil); err != nil {
 		t.Fatal(err)
@@ -184,19 +180,18 @@ func TestARunningJobCannotReviveAnExpiredTeam(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the job did not finish")
 	}
-	var n int
-	f.db.QueryRow(`SELECT count(*) FROM notices WHERE ws = ?`, fixture.Target).Scan(&n)
-	if n != 0 {
-		t.Errorf("a job still running at expiry wrote %d notice(s) back into %s after Expire returned", n, fixture.Target)
+	teams, err := f.db.Files.Teams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range teams {
+		if name == fixture.Target {
+			t.Fatal("the expired file was recreated")
+		}
 	}
 }
 
-// An app that uses the job queue and forgets to register ExpireTeam with
-// OnExpire still loses the team's jobs: the queue lives in the same
-// database as the declared tables, so the kit can reach it without the app.
-// (Stricter reading; see findings. If the kit decides that the app wires
-// the queue itself, kitlint or testkit.Lifecycle must catch the omission
-// instead, and this test moves there.)
+// Expire removes the team's jobs from the shared queue without an app hook.
 func TestExpireReachesTheJobQueueWithoutAppWiring(t *testing.T) {
 	f := newQueue(t)
 	f.add(fixture.Target, "queued", "")

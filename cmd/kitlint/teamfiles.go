@@ -15,7 +15,7 @@ import (
 )
 
 // The checks for an app whose teams keep their records in files
-// (teams.storage: files). Each is a finding, since each is a way past the
+// (teams in app.yaml). Each is a finding, since each is a way past the
 // file that a team's handle is:
 //
 //   - table-creating SQL outside the migrations, because a table made at run
@@ -40,7 +40,7 @@ var (
 )
 
 func checkTeamFiles(root string, m *manifest.Manifest) ([]finding, error) {
-	if !m.TeamFiles() {
+	if !m.TeamScoped() {
 		return nil, nil
 	}
 	var out []finding
