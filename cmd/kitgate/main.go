@@ -67,7 +67,7 @@ const (
 	defaultCaddyImage  = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 	// A TCP forwarder that stands for the organisation's network: requests through
 	// it reach Caddy from insideAddr, which the gateway is told is a network.
-	defaultSocatImage = "alpine/socat:1.8.1.3@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771"
+	defaultSocatImage = "alpine/socat:1.8.1.3@sha256:2443f596b9f49110a2c7de7d55cf64f5398caa1943b9552ff11469afab3137ed"
 	insideNetwork     = "kitgate"
 	domain            = "e2e.test"
 )
