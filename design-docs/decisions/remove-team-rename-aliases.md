@@ -14,7 +14,7 @@ policy or change the authority of a team claim.
 
 Remove the deprecated Go names and fields, package `tenancy`, the old `tenancy`
 and record `tenant` keys in `app.yaml`, and the `GATEWAY_SENDS_TENANT` fallback.
-Also remove the explicitly deprecated `KIT_TENANT_TOKEN` setting and the two
+Also remove the explicitly deprecated tenant token setting and the two
 `/_kit/tenant/usage` and `/_kit/tenant/expire` routes. Old configuration is
 recognised only to refuse it with a replacement name. An app with no team
 settings remains supported; an obsolete setting must not silently turn a team
